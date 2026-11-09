@@ -1,0 +1,71 @@
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * @parity/product-sdk-cash-conversion — an asset on Asset Hub becoming CASH on People, and back.
+ *
+ * The package hard-codes no network and no asset. It reads the network from a Trinity stack
+ * descriptor, takes the chains as typed APIs the caller connected through the host, and asks
+ * Asset Hub whether a top-up can arrive in a given asset.
+ *
+ * ```ts
+ * import { canFund, conversionNetwork, readAssetFacts } from "@parity/product-sdk-cash-conversion";
+ *
+ * const network = conversionNetwork(descriptor);
+ * if (!network.ok) throw network.error;
+ * const usdt = await readAssetFacts(client.assetHub, assetHubLocal(1984));
+ * if (usdt.ok && canFund(usdt.value)) {
+ *     console.log(`a top-up can arrive in ${usdt.value.symbol}`);
+ * }
+ * ```
+ *
+ * @packageDocumentation
+ */
+
+export { CashConversionError, NoCashTransferError, StackDescriptorError } from "./errors.js";
+
+export {
+    ASSETS_PALLET_INSTANCE,
+    NATIVE,
+    assetHubLocal,
+    assetHubLocalFromSibling,
+    canFund,
+    isNative,
+    localAssetId,
+    priceNativeFeeIn,
+    readAssetFacts,
+} from "./asset.js";
+export type {
+    AssetFacts,
+    AssetHubAssetReads,
+    AssetHubFeeQuotes,
+    FeeQuoteOptions,
+    Location,
+    ReadOptions,
+} from "./asset.js";
+
+export { conversionNetwork } from "./stack.js";
+export type {
+    ConversionChain,
+    ConversionNetwork,
+    StackAsset,
+    StackChain,
+    StackDescriptor,
+} from "./stack.js";
+
+export { peopleAssetBalance, peopleNativeBalance } from "./people.js";
+export type { PeopleBalanceReads } from "./people.js";
+
+export { chooseCashTransfer } from "./cash-transfer.js";
+export type { CashTransfer, UnsafeApiSource } from "./cash-transfer.js";
+
+export {
+    creditedTo,
+    forwardedTo,
+    siblingOrigin,
+    signedOrigin,
+    trappedIn,
+    xcmErrorName,
+} from "./xcm-dry-run.js";
+
+export { describeDispatchError, psmRefusalKind } from "./dispatch-error.js";
+export type { PsmRefusalKind } from "./dispatch-error.js";
