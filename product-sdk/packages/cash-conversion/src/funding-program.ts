@@ -108,16 +108,49 @@ export type Versioned = { type: string; value: unknown };
 type RuntimeResult<T> = { success: true; value: T } | { success: false; value: unknown };
 
 /**
- * A transaction the runtime can price, with the call it carries. The fee is priced for a
+ * What a transaction says beyond its call, priced or submitted: the asset the dispatch fee is
+ * charged in, the native when absent.
+ */
+export interface TxOptions {
+    asset?: Location;
+}
+
+/** A transaction's outcome in a block it was found in. */
+export interface Inclusion {
+    txHash: string;
+    /** Whether the dispatch succeeded. A failed one rolled back whole and still paid its fee. */
+    ok: boolean;
+    /** The events the transaction emitted, in order. */
+    events: ReadonlyArray<{ type: string; value: { type: string; value?: unknown } }>;
+    block: { hash: string; number: number };
+    /** Why the dispatch failed, when `ok` is false. */
+    dispatchError?: unknown;
+}
+
+/** What a watched submit reports, as papi does. Only the events that carry an outcome are spelt out. */
+export type TxWatchEvent =
+    | ({ type: "inBestBlock" | "finalized" } & Inclusion)
+    | { type: "created" | "broadcasted" | "notInBestBlock"; txHash: string };
+
+/** A submitted transaction being watched: papi's observable, as far as funding uses it. */
+export interface TxWatch {
+    subscribe(observer: {
+        next(event: TxWatchEvent): void;
+        error(error: unknown): void;
+        complete(): void;
+    }): { unsubscribe(): void };
+}
+
+/**
+ * A transaction the runtime can price and take, with the call it carries. The fee is priced for a
  * transaction creator, as papi builds signed transactions: the account's own, or a fake one of
- * its key type, since the fee does not depend on the balance.
+ * its key type, since the fee does not depend on the balance. A submit signs with the account's
+ * own and broadcasts at every subscription.
  */
 export interface ProgramTx {
     decodedCall: Call;
-    getEstimatedFees(
-        creator: CommonSignerTxCreator,
-        options?: { asset?: Location },
-    ): Promise<bigint>;
+    getEstimatedFees(creator: CommonSignerTxCreator, options?: TxOptions): Promise<bigint>;
+    createSubmitAndWatch(creator: CommonSignerTxCreator, options?: TxOptions): TxWatch;
 }
 
 /** What `DryRunApi.dry_run_call` reports about a call. */
@@ -200,6 +233,27 @@ export const FEE_MARGIN_BPS = 1_000n;
 /** `fee` plus FEE_MARGIN_BPS of it, rounded up, so a one-unit fee still gains a unit. */
 export function withFeeMargin(fee: bigint): bigint {
     return fee + (fee * FEE_MARGIN_BPS + 9_999n) / 10_000n;
+}
+
+/**
+ * What a deposit leaves to convert once the dispatch fee is charged and `heldBack` stays out of
+ * the conversion: an asset's min_balance, which keeps the account alive, with the allowance for
+ * the program's own fees. Throws `DepositBelowFeesError`, named by `what`, when that is nothing.
+ */
+export function convertibleOf(args: {
+    what: string;
+    deposit: bigint;
+    dispatchFee: bigint;
+    heldBack: bigint;
+}): bigint {
+    const convertible = args.deposit - args.dispatchFee - args.heldBack;
+    if (convertible <= 0n) {
+        const dispatch = args.dispatchFee === 0n ? "" : `the dispatch fee ${args.dispatchFee} and `;
+        throw new DepositBelowFeesError(
+            `${args.what}: ${args.deposit} does not cover ${dispatch}the ${args.heldBack} held back for fees`,
+        );
+    }
+    return convertible;
 }
 
 type Fungible = { id: Location; fun: { type: "Fungible"; value: bigint } };
@@ -1009,24 +1063,24 @@ export function estimateAssetProgramFees(args: {
     const what = "asset program fee estimate";
     return attempt(async () => {
         const minBalance = await minBalanceOf(args.api, args.asset, what);
-        // The program carved from the deposit with the dispatch fee and the min_balance kept back.
-        // Only the amounts' encoded lengths matter to the fees read off it, and the dry run below
-        // needs floors the exchanges cannot miss.
+        // The program carved from the deposit with the allowance and the min_balance kept back,
+        // and no dispatch fee, which is priced on this program below. Only the amounts' encoded
+        // lengths matter to the fees read off it, and the dry run below needs floors the exchanges
+        // cannot miss.
         const probe = (
             feeAllowance: bigint,
-            dispatchAsset: bigint,
             floors: { native: bigint; cash: bigint },
             maxWeight: Weight,
         ) => {
-            const withdraw = args.depositAsset - dispatchAsset - minBalance;
-            if (withdraw <= feeAllowance) {
-                throw new DepositBelowFeesError(
-                    `${what}: ${args.depositAsset} of the asset does not cover the ${minBalance + feeAllowance} held back for fees`,
-                );
-            }
+            const spend = convertibleOf({
+                what,
+                deposit: args.depositAsset,
+                dispatchFee: 0n,
+                heldBack: minBalance + feeAllowance,
+            });
             return buildAssetFundingProgram({
                 asset: args.asset,
-                withdrawAsset: withdraw,
+                withdrawAsset: spend + feeAllowance,
                 payFeesAsset: feeAllowance,
                 minNativeOut: floors.native,
                 minUnderlyingOut: floors.cash,
@@ -1041,7 +1095,7 @@ export function estimateAssetProgramFees(args: {
         // Only the instruction list matters for the weight, and an allowance that clears, so a
         // quarter of the deposit. The placeholder ceiling is never dispatched.
         const noFloors = { native: 1n, cash: 1n };
-        const rough = probe(args.depositAsset / 4n, 0n, noFloors, FUNDING_PROGRAM_MAX_WEIGHT);
+        const rough = probe(args.depositAsset / 4n, noFloors, FUNDING_PROGRAM_MAX_WEIGHT);
         const { maxWeight, localFee: localExternal } = await weighAndPrice(
             args.api,
             rough.message,
@@ -1058,7 +1112,7 @@ export function estimateAssetProgramFees(args: {
                 : await realForwardedProgram(
                       args.api,
                       args.api.tx.PolkadotXcm.execute(
-                          probe(args.depositAsset / 4n, 0n, noFloors, maxWeight),
+                          probe(args.depositAsset / 4n, noFloors, maxWeight),
                       ).decodedCall,
                       args.network,
                       args.dryRunFrom,
@@ -1086,7 +1140,6 @@ export function estimateAssetProgramFees(args: {
             args.api.tx.PolkadotXcm.execute(
                 probe(
                     localExternal + deliveryExternal,
-                    0n,
                     { native: args.minNativeOut, cash: args.minUnderlyingOut },
                     maxWeight,
                 ),
@@ -1147,17 +1200,18 @@ export function estimateDotUsdProgramFees(args: {
     return attempt(async () => {
         const underlying = args.network.cash.location;
         const minBalance = await minBalanceOf(args.api, underlying, what);
-        // The program carved from the deposit with the dispatch fee and the min_balance kept back.
-        // Only the amounts' encoded lengths matter to the fees read off it.
-        const probe = (feeAllowance: bigint, dispatchUnderlying: bigint, maxWeight: Weight) => {
-            const withdraw = args.depositUnderlying - dispatchUnderlying - minBalance;
-            if (withdraw <= feeAllowance) {
-                throw new DepositBelowFeesError(
-                    `${what}: ${args.depositUnderlying} of the underlying does not cover the ${minBalance + feeAllowance} held back for fees`,
-                );
-            }
+        // The program carved from the deposit with the allowance and the min_balance kept back,
+        // and no dispatch fee, which is priced on this program below. Only the amounts' encoded
+        // lengths matter to the fees read off it.
+        const probe = (feeAllowance: bigint, maxWeight: Weight) => {
+            const send = convertibleOf({
+                what,
+                deposit: args.depositUnderlying,
+                dispatchFee: 0n,
+                heldBack: minBalance + feeAllowance,
+            });
             return buildDotUsdFundingProgram({
-                withdrawUnderlying: withdraw,
+                withdrawUnderlying: send + feeAllowance,
                 payFeesUnderlying: feeAllowance,
                 remoteFeesCash: args.remoteFeesCash,
                 beneficiaryHex: args.beneficiaryHex,
@@ -1169,7 +1223,7 @@ export function estimateDotUsdProgramFees(args: {
 
         // Only the instruction list matters for the weight, and an allowance that clears, so a
         // quarter of the deposit. The placeholder ceiling is never dispatched.
-        const rough = probe(args.depositUnderlying / 4n, 0n, FUNDING_PROGRAM_MAX_WEIGHT);
+        const rough = probe(args.depositUnderlying / 4n, FUNDING_PROGRAM_MAX_WEIGHT);
         const { maxWeight, localFee: localExternal } = await weighAndPrice(
             args.api,
             rough.message,
@@ -1184,9 +1238,8 @@ export function estimateDotUsdProgramFees(args: {
                 ? null
                 : await realForwardedProgram(
                       args.api,
-                      args.api.tx.PolkadotXcm.execute(
-                          probe(args.depositUnderlying / 4n, 0n, maxWeight),
-                      ).decodedCall,
+                      args.api.tx.PolkadotXcm.execute(probe(args.depositUnderlying / 4n, maxWeight))
+                          .decodedCall,
                       args.network,
                       args.dryRunFrom,
                   )) ??
@@ -1210,7 +1263,7 @@ export function estimateDotUsdProgramFees(args: {
         // compact encoding's length. The submit prices the program it sends once more.
         const dispatch = await priceDispatchFee(
             args.api,
-            args.api.tx.PolkadotXcm.execute(probe(localExternal + deliveryExternal, 0n, maxWeight)),
+            args.api.tx.PolkadotXcm.execute(probe(localExternal + deliveryExternal, maxWeight)),
             args.feePayer,
             underlying,
         );

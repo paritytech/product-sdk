@@ -69,6 +69,13 @@ export class ProgramRejectedError extends CashConversionError {
 }
 
 /**
+ * `cause` as an error: itself when it is one, so a caller can still tell its class, and a
+ * `CashConversionError` carrying it when a rejection gave something else.
+ */
+export const asError = (cause: unknown): Error =>
+    cause instanceof Error ? cause : new CashConversionError(String(cause), { cause });
+
+/**
  * Runs `work` and puts what it returns or throws on a `Result`. A thrown `CashConversionError` passes
  * through unchanged, so callers can still narrow it; anything else becomes one with the original
  * as its cause.

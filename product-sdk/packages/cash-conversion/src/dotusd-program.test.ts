@@ -195,6 +195,16 @@ describe("estimateDotUsdProgramFees", () => {
         for (const args of seen.executed) {
             expect(args.max_weight).toEqual({ ref_time: 2_904_318_000n, proof_size: 23_335n });
         }
+        // The program it prices is carved from the deposit: everything but the min_balance is
+        // withdrawn, which keeps the account alive, and the measured fees go to the fees register.
+        const priced = seen.executed.at(-1)!;
+        expect(instruction(priced, "WithdrawAsset")).toEqual([
+            { id: CASH_LOCATION, fun: { type: "Fungible", value: input.depositUnderlying - 1n } },
+        ]);
+        expect((instruction(priced, "PayFees") as { asset: Fungible }).asset).toEqual({
+            id: CASH_LOCATION,
+            fun: { type: "Fungible", value: 5_095n + 75_455n },
+        });
         expect(fees).toEqual({
             localExternal: 5_095n,
             deliveryExternal: 75_455n,
