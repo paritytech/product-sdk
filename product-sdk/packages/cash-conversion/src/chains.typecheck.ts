@@ -17,15 +17,19 @@ import type { polkadot_asset_hub } from "@parity/product-sdk-descriptors/polkado
 import type { TypedApi } from "polkadot-api";
 import type { AssetHubAssetReads, AssetHubFeeQuotes, Location } from "./asset.js";
 import type { PeopleBalanceReads } from "./people.js";
+import type { PsmReads } from "./route.js";
 
 type AssetHubApi = AssetHubAssetReads & AssetHubFeeQuotes;
 type PaseoAssetHub = TypedApi<typeof paseo_asset_hub>;
 
 function assetHub(_api: AssetHubApi): void {}
+function psm(_api: PsmReads): void {}
 function people(_api: PeopleBalanceReads): void {}
 
 assetHub({} as PaseoAssetHub);
 assetHub({} as TypedApi<typeof polkadot_asset_hub>);
+psm({} as PaseoAssetHub);
+psm({} as TypedApi<typeof polkadot_asset_hub>);
 people({} as TypedApi<typeof paseo_individuality>);
 
 // Assignments in both directions: `Location` is the generated type, not a subtype of it.

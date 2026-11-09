@@ -16,6 +16,7 @@ import {
     localAssetId,
     priceNativeFeeIn,
     readAssetFacts,
+    sameLocation,
 } from "./asset.js";
 import { CashConversionError } from "./errors.js";
 
@@ -150,6 +151,29 @@ describe("locations", () => {
         expect(isNative(NATIVE)).toBe(true);
         expect(isNative(USDT)).toBe(false);
         expect(isNative(KSM)).toBe(false);
+    });
+
+    it("compares locations by their data, so one decoded from chain matches one written here", () => {
+        expect(sameLocation(USDT, assetHubLocal(1984))).toBe(true);
+        expect(sameLocation(USDT, assetHubLocal(1337))).toBe(false);
+        expect(sameLocation(NATIVE, { parents: 1, interior: { type: "Here" } as never })).toBe(
+            true,
+        );
+        expect(sameLocation(NATIVE, { ...NATIVE, parents: 0 })).toBe(false);
+        expect(sameLocation(KSM, { ...KSM })).toBe(true);
+        const byGenesis = (hash: string): Location => ({
+            parents: 2,
+            interior: {
+                type: "X1",
+                value: { type: "GlobalConsensus", value: { type: "ByGenesis", value: hash } },
+            },
+        });
+        expect(
+            sameLocation(byGenesis(`0x${"AB".repeat(32)}`), byGenesis(`0x${"ab".repeat(32)}`)),
+        ).toBe(true);
+        expect(
+            sameLocation(byGenesis(`0x${"ab".repeat(32)}`), byGenesis(`0x${"cd".repeat(32)}`)),
+        ).toBe(false);
     });
 });
 

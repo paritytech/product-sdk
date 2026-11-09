@@ -33,6 +33,7 @@ export {
     localAssetId,
     priceNativeFeeIn,
     readAssetFacts,
+    sameLocation,
 } from "./asset.js";
 export type {
     AssetFacts,
@@ -51,6 +52,33 @@ export type {
     StackChain,
     StackDescriptor,
 } from "./stack.js";
+
+export {
+    MINT_MARGIN_FLOOR_CASH,
+    REDEEM_MARGIN_FLOOR_CASH,
+    ROUTE_MARGIN_BPS,
+    chooseRoute,
+    depositAssetOf,
+    isAssetPoolRoute,
+    mintHeadroom,
+    mintingOpen,
+    readRedeemCapacity,
+    recordedRoute,
+    wholeCash,
+    withMargin,
+} from "./route.js";
+export type {
+    AssetPoolRoute,
+    ConversionRoute,
+    DotUsdRoute,
+    PoolRoute,
+    PsmReads,
+    PsmRoute,
+    RouteQuery,
+} from "./route.js";
+
+export { pickRoute } from "./route-pick.js";
+export type { RouteAnswer, RouteDecline, RoutePick } from "./route-pick.js";
 
 export { peopleAssetBalance, peopleNativeBalance } from "./people.js";
 export type { PeopleBalanceReads } from "./people.js";
