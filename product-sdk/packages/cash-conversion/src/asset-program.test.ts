@@ -11,7 +11,6 @@ import { NATIVE, assetHubLocal } from "./asset.js";
 import { DepositBelowFeesError } from "./errors.js";
 import {
     FUNDING_PROGRAM_MAX_WEIGHT,
-    type Pool,
     buildAssetFundingProgram,
     estimateAssetProgramFees,
     forwardedProgramStandIn,
@@ -41,13 +40,10 @@ const USDT = assetHubLocal(1984);
 const BENEFICIARY_HEX = `0x${"07".repeat(32)}`;
 /** Stands in for the account's transaction creator; the recording api only records it. */
 const FEE_PAYER = { creator: "fake" } as unknown as CommonSignerTxCreator;
-const ASSET_POOL: Pool = { native: NATIVE, underlying: USDC };
-const POOL: Pool = { native: NATIVE, underlying: CASH_LOCATION };
 /** USDC's min_balance on Paseo Asset Hub Next, as the scripted chain answers it. */
 const MIN_BALANCE = 70_000n;
 const PROGRAM = {
-    assetPool: ASSET_POOL,
-    pool: POOL,
+    asset: USDC,
     withdrawAsset: 5_012_345n,
     payFeesAsset: 12_345n,
     minNativeOut: 47_000_000_000n,
@@ -289,8 +285,6 @@ describe("estimateAssetProgramFees", () => {
     const input = {
         network: NETWORK,
         asset: USDC,
-        assetPool: ASSET_POOL,
-        pool: POOL,
         beneficiaryHex: BENEFICIARY_HEX,
         depositAsset: 5_400_000n,
         minNativeOut: 41_000_000_000n,
@@ -390,18 +384,15 @@ describe("estimateAssetProgramFees", () => {
         }
     });
 
-    it("reads the asset under its own id and pays in it, whichever asset feeds the program", async () => {
+    it("reads the asset under its own id, pays in it and carves the program from it, whichever asset feeds the program", async () => {
         const { api, seen } = recordingApi();
-        unwrapOk(
-            await estimateAssetProgramFees({
-                api,
-                ...input,
-                asset: USDT,
-                assetPool: { native: NATIVE, underlying: USDT },
-            }),
-        );
+        unwrapOk(await estimateAssetProgramFees({ api, ...input, asset: USDT }));
         expect(seen.assetRead).toBe(1984);
         expect(seen.feeOptions).toEqual({ asset: USDT });
+        const withdrawn = (args: ExecuteArgs) =>
+            (instruction(args, "WithdrawAsset") as Fungible[]).map((asset) => asset.id);
+        expect(withdrawn({ message: seen.weighed!, max_weight: undefined })).toEqual([USDT]);
+        expect(seen.executed.map(withdrawn)).toEqual([[USDT]]);
     });
 
     it("refuses a deposit that does not cover what is held back, an asset Asset Hub does not know, and an unpriceable dispatch", async () => {

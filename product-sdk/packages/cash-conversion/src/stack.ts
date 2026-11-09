@@ -49,7 +49,6 @@ export interface ConversionNetwork {
     people: ConversionChain;
     /** The asset CASH is backed by: the stack's payment asset, in Asset Hub's pallet-assets. */
     cash: {
-        assetHubId: number;
         /** As Asset Hub keys it. */
         location: Location;
         /** As People keys it: through Asset Hub, its reserve. */
@@ -102,7 +101,6 @@ export function conversionNetwork(
         assetHub: assetHub.value,
         people: people.value,
         cash: {
-            assetHubId: cash.id,
             location: assetHubLocal(cash.id),
             locationOnPeople: assetHubLocalFromSibling(assetHub.value.paraId, cash.id),
         },

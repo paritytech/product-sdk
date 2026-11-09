@@ -33,7 +33,10 @@ export const MINT_MARGIN_FLOOR_CASH = 1n;
  */
 export const REDEEM_MARGIN_FLOOR_CASH = 20n;
 
-/** The PSM tier: `external` is delivered and minted against, at the Permill `feeRate`. */
+/**
+ * The PSM tier: `external` is delivered and minted against, a unit of it for a unit of CASH, at
+ * the Permill `feeRate`.
+ */
 export type PsmRoute = {
     readonly tier: "psm";
     readonly external: Location;
@@ -86,7 +89,10 @@ export interface RouteQuery {
 }
 
 type PsmInstance = { max_debt: bigint; min_swap_amount: bigint; internal_decimals: number };
-type PsmApproval = { status: { type: "AllEnabled" | "MintingDisabled" | "AllDisabled" } };
+type PsmApproval = {
+    status: { type: "AllEnabled" | "MintingDisabled" | "AllDisabled" };
+    decimals: number;
+};
 type Entry<V> = { value: V };
 
 /**
@@ -217,7 +223,8 @@ export function mintHeadroom(input: {
 
 /**
  * The PSM route for this external when the four checks of the routing rule pass against the live
- * PSM, null when any fails or when the fee it charges is the whole amount.
+ * PSM, null when any fails, when the pair's decimals differ, or when the fee it charges is the
+ * whole amount.
  */
 async function eligiblePsmRoute(
     api: PsmReads,
@@ -234,6 +241,9 @@ async function eligiblePsmRoute(
     ]);
     // 1. An instance exists for the internal asset and the external is approved on it.
     if (instance === undefined || approval === undefined) return null;
+    // A swap is sized a unit of the external for a unit of the internal, which holds only for a
+    // pair of the same decimals.
+    if (approval.decimals !== instance.internal_decimals) return null;
     // 2. The circuit breaker: minting needs the pair fully open, redemption survives a minting
     //    halt.
     const status = approval.status.type;

@@ -90,7 +90,7 @@ describe("conversionNetwork", () => {
         expect(unwrapOk(conversionNetwork(PASEO_NEXT_V2))).toStrictEqual({
             assetHub: { genesisHash: PASEO_NEXT_V2.chains[1].genesisHash, paraId: 1500 },
             people: { genesisHash: PASEO_NEXT_V2.chains[2].genesisHash, paraId: 1502 },
-            cash: { assetHubId: 50000413, ...cashLocations(1500, 50000413) },
+            cash: cashLocations(1500, 50000413),
             coinage: { instance: 0 },
             // Paseo's runtimes name signed accounts under Polkadot, the network they mirror.
             relayNetwork: { type: "Polkadot", value: undefined },
@@ -101,7 +101,7 @@ describe("conversionNetwork", () => {
         expect(unwrapOk(conversionNetwork(POLKADOT))).toStrictEqual({
             assetHub: { genesisHash: POLKADOT.chains[1].genesisHash, paraId: 1000 },
             people: { genesisHash: POLKADOT.chains[2].genesisHash, paraId: 1004 },
-            cash: { assetHubId: 7873, ...cashLocations(1000, 7873) },
+            cash: cashLocations(1000, 7873),
             coinage: { instance: 0 },
             relayNetwork: { type: "Polkadot", value: undefined },
         });

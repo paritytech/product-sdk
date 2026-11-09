@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 import { conversionNetwork } from "./stack.js";
 import { TRAP_SCAN_MAX, findTrap, trapKey, trapScanSpan } from "./trap.js";
 
+const CASH_ID = 50000413;
 const NETWORK = unwrapOk(
     conversionNetwork({
         network: "paseo",
@@ -18,7 +19,7 @@ const NETWORK = unwrapOk(
             { role: "AssetHub", genesisHash: "0xa", paraId: 1500 },
             { role: "People", genesisHash: "0xb", paraId: 1502 },
         ],
-        assets: [{ role: "payment", chain: "AssetHub", pallet: "Assets", id: 50000413 }],
+        assets: [{ role: "payment", chain: "AssetHub", pallet: "Assets", id: CASH_ID }],
         coinage: { chain: "People", instance: 0 },
     }),
 );
@@ -67,7 +68,7 @@ function pairEncoding(): Uint8Array {
         4, // Junction::PalletInstance
         50,
         5, // Junction::GeneralIndex
-        ...compact(BigInt(NETWORK.cash.assetHubId)),
+        ...compact(BigInt(CASH_ID)),
         0, // Fungibility::Fungible
         ...compact(AMOUNT),
     ];

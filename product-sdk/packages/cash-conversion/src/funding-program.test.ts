@@ -12,7 +12,6 @@ import { NATIVE } from "./asset.js";
 import { DepositBelowFeesError } from "./errors.js";
 import {
     FUNDING_PROGRAM_MAX_WEIGHT,
-    type Pool,
     buildFundingProgram,
     claimer,
     destinationEarmark,
@@ -41,7 +40,6 @@ const NETWORK = unwrapOk(
     }),
 );
 const CASH_LOCATION = NETWORK.cash.location;
-const POOL: Pool = { native: NATIVE, underlying: CASH_LOCATION };
 const BENEFICIARY = new Uint8Array(32).fill(7);
 const BENEFICIARY_HEX = `0x${"07".repeat(32)}`;
 const FEE_PAYER = { creator: "fake" } as unknown as CommonSignerTxCreator;
@@ -49,7 +47,6 @@ const BUY = 5_100_000n;
 const BUFFER = 100_000n;
 
 const PROGRAM = {
-    pool: POOL,
     withdrawNative: 50_000_000_000n,
     payFeesNative: 2_000_000_000n,
     minUnderlyingOut: BUY,
@@ -95,12 +92,31 @@ describe("buildFundingProgram", () => {
         expect(exchange.maximal).toBe(true);
         const transfer = instruction(args, "InitiateTransfer") as {
             destination: unknown;
-            remote_fees: { type: string; value: { value: Fungible[] } };
+            remote_fees: unknown;
+            assets: unknown;
             remote_xcm: Instruction[];
         };
         expect(transfer.destination).toEqual(peopleDest(NETWORK));
-        expect(transfer.remote_fees.type).toBe("Teleport");
-        expect(transfer.remote_fees.value.value[0]!.fun.value).toBe(BUFFER);
+        expect(transfer.remote_fees).toEqual({
+            type: "Teleport",
+            value: {
+                type: "Definite",
+                value: [{ id: CASH_LOCATION, fun: { type: "Fungible", value: BUFFER } }],
+            },
+        });
+        // The transfer names the CASH as Asset Hub keys it, so nothing else leaves the holding.
+        expect(transfer.assets).toEqual([
+            {
+                type: "Teleport",
+                value: {
+                    type: "Wild",
+                    value: {
+                        type: "AllOf",
+                        value: { id: CASH_LOCATION, fun: { type: "Fungible", value: undefined } },
+                    },
+                },
+            },
+        ]);
         expect(transfer.remote_xcm.map((i) => i.type)).toEqual([
             "SetHints",
             "RefundSurplus",
@@ -224,7 +240,6 @@ function recordingApi(
 describe("estimateFundingProgramFees", () => {
     const input = {
         network: NETWORK,
-        pool: POOL,
         beneficiaryHex: BENEFICIARY_HEX,
         nativeBalance: 50_000_000_000n,
         minUnderlyingOut: BUY,

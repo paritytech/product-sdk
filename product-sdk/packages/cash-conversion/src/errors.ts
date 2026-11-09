@@ -3,9 +3,11 @@
 /**
  * Errors raised by `@parity/product-sdk-cash-conversion`.
  *
- * Exported functions return a `Result`, so these arrive on the `err` channel rather than as
- * throws. Narrow with `isErrorOf(e, NoCashTransferError)` from `@parity/result`, or recognise
- * any SDK error with `isSdkError(e)` from `@parity/product-sdk-errors`.
+ * A chain read that can fail returns a `Result`, so these arrive on the `err` channel rather than
+ * as throws. The sizing and ordering helpers that read nothing throw a `CashConversionError` for an
+ * argument no caller should pass. Narrow with `isErrorOf(e, NoCashTransferError)` from
+ * `@parity/result`, or recognise any SDK error with `isSdkError(e)` from
+ * `@parity/product-sdk-errors`.
  */
 import type { SdkError } from "@parity/product-sdk-errors";
 import { type Result, err, normalizeError, ok } from "@parity/result";

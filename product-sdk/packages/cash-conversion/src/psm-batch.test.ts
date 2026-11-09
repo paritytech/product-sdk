@@ -49,7 +49,6 @@ const NETWORK = unwrapOk(
 const CASH_LOCATION = NETWORK.cash.location;
 const CASH_ON_PEOPLE = NETWORK.cash.locationOnPeople;
 const USDT = assetHubLocal(1984);
-const DECIMALS = { internal: 6, external: 6 };
 
 const CASH = 1_000_000n; // one CASH, 6 decimals
 const ROUTE: PsmRoute = { tier: "psm", external: USDT, feeRate: 5_000 };
@@ -102,14 +101,14 @@ describe("sizePsmMint", () => {
         for (const feeRate of feeRates) {
             const route = { ...ROUTE, feeRate };
             for (const target of targets) {
-                const { externalIn, cashMinted } = sizePsmMint(target, route, DECIMALS);
+                const { externalIn, cashMinted } = sizePsmMint(target, route);
                 // The pallet's payout for this mint reaches the target...
                 expect(psmMintOut(externalIn, feeRate)).toBe(cashMinted);
                 expect(cashMinted).toBeGreaterThanOrEqual(target);
                 // ...and one unit less does not.
                 expect(psmMintOut(externalIn - 1n, feeRate)).toBeLessThan(target);
-                // With equal decimals the payout steps by at most one per unit in, so the smallest
-                // mint that reaches the target lands it exactly.
+                // The payout steps by at most one per unit in, so the smallest mint that reaches
+                // the target lands it exactly.
                 expect(cashMinted).toBe(target);
             }
         }
@@ -119,30 +118,21 @@ describe("sizePsmMint", () => {
         // 200 CASH-units at 0.5%: the fee on 200 is 1, but the fee on 201 is ceil(1.005) = 2.
         const naive = 200n + permillMulCeil(200n, 5_000);
         expect(psmMintOut(naive, 5_000)).toBe(199n);
-        expect(sizePsmMint(200n, ROUTE, DECIMALS)).toEqual({ externalIn: 202n, cashMinted: 200n });
+        expect(sizePsmMint(200n, ROUTE)).toEqual({ externalIn: 202n, cashMinted: 200n });
         // Where the ceiling does not bite the two agree.
-        expect(sizePsmMint(199n, ROUTE, DECIMALS)).toEqual({ externalIn: 200n, cashMinted: 199n });
+        expect(sizePsmMint(199n, ROUTE)).toEqual({ externalIn: 200n, cashMinted: 199n });
     });
 
     it("carries no headroom: 5.1 CASH at 0.5% is 5.125629 USDT, not a percent more", () => {
-        expect(sizePsmMint(5_100_000n, ROUTE, DECIMALS)).toEqual({
+        expect(sizePsmMint(5_100_000n, ROUTE)).toEqual({
             externalIn: 5_125_629n,
             cashMinted: 5_100_000n,
         });
-        expect(sizePsmMint(0n, ROUTE, DECIMALS)).toEqual({ externalIn: 0n, cashMinted: 0n });
-    });
-
-    it("scales the external to its own decimals, rounding the mint's input up", () => {
-        // An external with 2 decimals for a 6-decimal CASH: 5.1 CASH at 0.5% needs 5.125629 of
-        // external value, so 5.13 of the external, which mints 5.104350 CASH.
-        expect(sizePsmMint(5_100_000n, ROUTE, { internal: 6, external: 2 })).toEqual({
-            externalIn: 513n,
-            cashMinted: 5_104_350n,
-        });
+        expect(sizePsmMint(0n, ROUTE)).toEqual({ externalIn: 0n, cashMinted: 0n });
     });
 
     it("refuses a rate that keeps nothing", () => {
-        expect(() => sizePsmMint(CASH, { ...ROUTE, feeRate: Number(PERMILL) }, DECIMALS)).toThrow(
+        expect(() => sizePsmMint(CASH, { ...ROUTE, feeRate: Number(PERMILL) })).toThrow(
             /keeps nothing/,
         );
     });
@@ -534,8 +524,11 @@ describe("estimatePsmBatchFees", () => {
             },
         });
         expect(deliveryAsset).toEqual(usdtV5);
+        // It carries what a mint of the whole deposit pays out: 5,300,000 less its 0.5% fee.
         const travelling = (standIn as { value: Instruction[] }).value[0]!.value as Fungible[];
-        expect(travelling[0]!.id).toEqual(CASH_ON_PEOPLE);
+        expect(travelling).toEqual([
+            { id: CASH_ON_PEOPLE, fun: { type: "Fungible", value: 5_273_500n } },
+        ]);
         // The dispatch is priced on the final batch, with the fee-asset option, then converted at
         // the pool's exact-out price with its fee included.
         expect(seen.feeCreator).toBe(FEE_PAYER);
@@ -551,6 +544,12 @@ describe("estimatePsmBatchFees", () => {
         expect((seen.mint as { external_amount: bigint }).external_amount).toBe(
             input.depositExternal - fees.minBalanceExternal - 4_250n,
         );
+        // The probe withdraws the allowance and the CASH that mint pays out: 5,225,750 less its
+        // 0.5% fee, rounded up. More than the mint pays would fail the dry run it stands in for.
+        expect(final.message.value[0]!.value).toEqual([
+            { id: USDT, fun: { type: "Fungible", value: 4_250n } },
+            { id: CASH_LOCATION, fun: { type: "Fungible", value: 5_199_621n } },
+        ]);
         expect(seen.quote).toEqual([USDT, NATIVE, 900_000_000n, true, { at: "best" }]);
         // No account given: no dry run.
         expect(seen.dryRun).toBeUndefined();

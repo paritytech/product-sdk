@@ -67,19 +67,12 @@ export function permillMulCeil(amount: bigint, rate: number): bigint {
 }
 
 /**
- * The CASH a mint pays out for `cashIn` CASH worth of the external: the amount minus the fee the
- * pallet takes on it.
+ * The CASH a mint pays out for `externalIn` of the external: the amount minus the fee the pallet
+ * takes on it. A unit of the external is a unit of CASH: `chooseRoute` passes over a pair whose
+ * decimals differ.
  */
-export function psmMintOut(cashIn: bigint, feeRate: number): bigint {
-    return cashIn - permillMulCeil(cashIn, feeRate);
-}
-
-/** `amount` in `from` decimals, in `to` decimals. Rounds up, so a figure that must be reached is. */
-function scaleUnits(amount: bigint, from: number, to: number): bigint {
-    const shift = to - from;
-    if (shift >= 0) return amount * 10n ** BigInt(shift);
-    const divisor = 10n ** BigInt(-shift);
-    return (amount + divisor - 1n) / divisor;
+export function psmMintOut(externalIn: bigint, feeRate: number): bigint {
+    return externalIn - permillMulCeil(externalIn, feeRate);
 }
 
 /**
@@ -97,27 +90,16 @@ export function psmGrossFor(net: bigint, feeRate: number): bigint {
     return (net * PERMILL + keep - 1n) / keep;
 }
 
-/** The decimals of the PSM pair, as its instance and approval records carry them. */
-export type PsmDecimals = { internal: number; external: number };
-
 /**
- * The mint that pays out at least `cashOut`, by `psmGrossFor`. `cashMinted` is what that mint pays
- * out, at least `cashOut`.
+ * The mint that pays out at least `cashOut`, by `psmGrossFor`, a unit of the external being a unit
+ * of CASH as in `psmMintOut`. `cashMinted` is what that mint pays out, at least `cashOut`.
  */
 export function sizePsmMint(
     cashOut: bigint,
     route: PsmRoute,
-    decimals: PsmDecimals,
 ): { externalIn: bigint; cashMinted: bigint } {
-    const cashIn = psmGrossFor(cashOut, route.feeRate);
-    const externalIn = scaleUnits(cashIn, decimals.internal, decimals.external);
-    return {
-        externalIn,
-        cashMinted: psmMintOut(
-            scaleUnits(externalIn, decimals.external, decimals.internal),
-            route.feeRate,
-        ),
-    };
+    const externalIn = psmGrossFor(cashOut, route.feeRate);
+    return { externalIn, cashMinted: psmMintOut(externalIn, route.feeRate) };
 }
 
 export interface PsmBatchArgs {
@@ -174,9 +156,9 @@ export function buildPsmBatch(api: AssetHubProgramApi, args: PsmBatchArgs): PsmB
 }
 
 /**
- * Every cost of the batch, measured against the batch itself, all in the external. Fails when the
- * runtime declines a read, and with `DepositBelowFeesError` when the deposit does not cover what is
- * held back from the mint.
+ * Every cost of the batch, measured against the batch itself: all in the external, the dispatch in
+ * the native as well. Fails when the runtime declines a read, and with `DepositBelowFeesError` when
+ * the deposit does not cover what is held back from the mint.
  */
 export function estimatePsmBatchFees(args: {
     api: AssetHubProgramApi;

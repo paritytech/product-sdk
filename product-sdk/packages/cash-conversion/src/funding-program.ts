@@ -177,13 +177,11 @@ export interface PeopleProgramApi {
     };
 }
 
-/** A pool's two assets as Asset Hub keys them. */
-export type Pool = { native: Location; underlying: Location };
-
 /**
- * Fallback weight ceiling for execute(), used only when the runtime will not weigh the program.
- * Its over-charge is refunded to an account that is empty by then, so prefer the estimator's
- * weight.
+ * The weight ceiling a program declares before the runtime has weighed it: the estimators' first
+ * probe, and a builder called without one. Its over-charge is refunded after the program has run,
+ * on the pool tier fed with the native to an account emptied by then, so submit with the
+ * estimator's weight.
  */
 export const FUNDING_PROGRAM_MAX_WEIGHT: Weight = {
     ref_time: 8_000_000_000n,
@@ -328,8 +326,10 @@ const refundToAccount = (beneficiaryHex: string): Instruction => ({
 
 /**
  * The destination fee allowance: the sized over-buy, or 1% of the target when that is more. The
- * remote RefundSurplus returns the unused part, while an allowance too small to execute on traps
- * the transfer at the destination.
+ * remote RefundSurplus returns the unused part. An allowance People finds too small stops the
+ * forwarded program at its PayFees, before the transfer is received: the allowance alone is
+ * trapped, under Asset Hub's origin, and the CASH sent is credited to no one, so no claim by the
+ * account takes it back.
  */
 export function destinationEarmark(underlyingOut: bigint, remoteFeeBuffer: bigint): bigint {
     const onePercent = underlyingOut / 100n;
@@ -353,7 +353,6 @@ type Landing = {
  */
 export function buildFundingProgram(
     args: Landing & {
-        pool: Pool;
         /** Native withdrawn into the holding: the balance minus the dispatch fee. */
         withdrawNative: bigint;
         /** Local execution plus delivery, in native. */
@@ -367,7 +366,7 @@ export function buildFundingProgram(
         maxWeight?: Weight;
     },
 ): ExecuteArgs {
-    const cash = (value: bigint) => fungible(args.pool.underlying, value);
+    const cash = (value: bigint) => fungible(args.network.cash.location, value);
     return {
         message: {
             type: "V5",
@@ -445,10 +444,8 @@ export function buildPsmFundingProgram(
  */
 export function buildAssetFundingProgram(
     args: Landing & {
-        /** The asset/native pool keys, `underlying` being the asset. */
-        assetPool: Pool;
-        /** The native/CASH pool keys. */
-        pool: Pool;
+        /** The asset the account holds, which has a pool with the native. */
+        asset: Location;
         /**
          * Asset withdrawn into the holding: the spend plus the fee allowance. The asset's
          * min_balance stays on the account.
@@ -470,8 +467,8 @@ export function buildAssetFundingProgram(
         maxWeight: Weight;
     },
 ): ExecuteArgs {
-    const asset = (value: bigint) => fungible(args.assetPool.underlying, value);
-    const cash = (value: bigint) => fungible(args.pool.underlying, value);
+    const asset = (value: bigint) => fungible(args.asset, value);
+    const cash = (value: bigint) => fungible(args.network.cash.location, value);
     return {
         message: {
             type: "V5",
@@ -617,8 +614,9 @@ export function forwardedProgramStandIn(
 
 /**
  * The real program People will receive, taken from a dry run of the actual call. Requires an
- * origin that already holds what the call withdraws. Null when the dry run cannot produce it: a
- * runtime without the API, or one that rejects this call shape.
+ * origin that already holds what the call withdraws. Null when the dry run does not produce it: a
+ * runtime without the API, a read that does not answer, or a call that forwards nothing to People,
+ * as one that fails before its send does.
  */
 export async function realForwardedProgram(
     api: AssetHubProgramApi,
@@ -821,7 +819,6 @@ export async function priceDelivery(
 export function estimateFundingProgramFees(args: {
     api: AssetHubProgramApi;
     network: ConversionNetwork;
-    pool: Pool;
     beneficiaryHex: string;
     /**
      * The native the program will withdraw, at its real magnitude: the dispatch fee has a per-byte
@@ -849,7 +846,6 @@ export function estimateFundingProgramFees(args: {
     return attempt(async () => {
         const probe = (payFeesNative: bigint, minUnderlyingOut: bigint, maxWeight?: Weight) =>
             buildFundingProgram({
-                pool: args.pool,
                 withdrawNative: args.nativeBalance,
                 payFeesNative,
                 minUnderlyingOut,
@@ -973,19 +969,15 @@ export async function minBalanceOf(
 }
 
 /**
- * Every cost of the asset-fed pool tier's program, measured against the program itself, all in the
- * asset. Fails when the runtime declines a read, and with `DepositBelowFeesError` when the deposit
- * does not cover what is held back.
+ * Every cost of the asset-fed pool tier's program, measured against the program itself: all in the
+ * asset, the dispatch in the native as well. Fails when the runtime declines a read, and with
+ * `DepositBelowFeesError` when the deposit does not cover what is held back.
  */
 export function estimateAssetProgramFees(args: {
     api: AssetHubProgramApi;
     network: ConversionNetwork;
-    /** The asset the account holds and pays with. */
+    /** The asset the account holds and pays with, which has a pool with the native. */
     asset: Location;
-    /** The asset/native pool keys, `underlying` being the asset. */
-    assetPool: Pool;
-    /** The native/CASH pool keys. */
-    pool: Pool;
     beneficiaryHex: string;
     /**
      * The asset the program is carved from, at its real magnitude: the dispatch fee has a per-byte
@@ -1033,8 +1025,7 @@ export function estimateAssetProgramFees(args: {
                 );
             }
             return buildAssetFundingProgram({
-                assetPool: args.assetPool,
-                pool: args.pool,
+                asset: args.asset,
                 withdrawAsset: withdraw,
                 payFeesAsset: feeAllowance,
                 minNativeOut: floors.native,
@@ -1124,9 +1115,9 @@ export function estimateAssetProgramFees(args: {
 }
 
 /**
- * Every cost of the dotUSD tier's program, measured against the program itself, all in the
- * underlying. Fails when the runtime declines a read, and with `DepositBelowFeesError` when the
- * deposit does not cover what is held back.
+ * Every cost of the dotUSD tier's program, measured against the program itself: all in the
+ * underlying, the dispatch in the native as well. Fails when the runtime declines a read, and with
+ * `DepositBelowFeesError` when the deposit does not cover what is held back.
  */
 export function estimateDotUsdProgramFees(args: {
     api: AssetHubProgramApi;

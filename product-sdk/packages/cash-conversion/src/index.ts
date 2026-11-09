@@ -8,7 +8,12 @@
  * Asset Hub whether a top-up can arrive in a given asset.
  *
  * ```ts
- * import { canFund, conversionNetwork, readAssetFacts } from "@parity/product-sdk-cash-conversion";
+ * import {
+ *     assetHubLocal,
+ *     canFund,
+ *     conversionNetwork,
+ *     readAssetFacts,
+ * } from "@parity/product-sdk-cash-conversion";
  *
  * const network = conversionNetwork(descriptor);
  * if (!network.ok) throw network.error;
@@ -123,7 +128,6 @@ export type {
     FundingProgramFees,
     Instruction,
     PeopleProgramApi,
-    Pool,
     ProgramTx,
     PsmMintArgs,
     Versioned,
@@ -142,7 +146,7 @@ export {
     psmMintOut,
     sizePsmMint,
 } from "./psm-batch.js";
-export type { PsmBatch, PsmBatchArgs, PsmDecimals } from "./psm-batch.js";
+export type { PsmBatch, PsmBatchArgs } from "./psm-batch.js";
 
 export { TRAP_SCAN_MAX, findTrap, trapKey, trapScanSpan, trappedCash } from "./trap.js";
 export type { PeopleCodecs, PeopleTrapReads, Trap } from "./trap.js";

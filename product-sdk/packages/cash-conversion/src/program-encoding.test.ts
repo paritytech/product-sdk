@@ -54,7 +54,6 @@ const KSM: Location = {
     },
 };
 const ROUTE: PsmRoute = { tier: "psm", external: USDT, feeRate: 5_000 };
-const POOL = { native: NATIVE, underlying: NETWORK.cash.location };
 const BENEFICIARY_HEX = `0x${"07".repeat(32)}`;
 /** The beneficiary's account under Asset Hub's own SS58 prefix, as a decoded origin prints it. */
 const ACCOUNT = AccountId(0).dec(new Uint8Array(32).fill(7));
@@ -298,7 +297,6 @@ describe.each(TRANSFERS)("what Asset Hub reads of a %s", (transfer) => {
             await estimateFundingProgramFees({
                 ...landing,
                 api,
-                pool: POOL,
                 nativeBalance: 50_000_000_000n,
                 minUnderlyingOut: 5_100_000n,
                 remoteFeesCash: 100_000n,
@@ -326,8 +324,6 @@ describe.each(TRANSFERS)("what Asset Hub reads of a %s", (transfer) => {
                     ...landing,
                     api,
                     asset,
-                    assetPool: { native: NATIVE, underlying: asset },
-                    pool: POOL,
                     depositAsset: 5_400_000n,
                     minNativeOut: 41_000_000_000n,
                     minUnderlyingOut: 5_100_000n,
@@ -406,7 +402,6 @@ describe("the claimer a program names", () => {
                     ...landing,
                     network,
                     api,
-                    pool: POOL,
                     nativeBalance: 50_000_000_000n,
                     minUnderlyingOut: 5_100_000n,
                     remoteFeesCash: 100_000n,
@@ -434,7 +429,6 @@ describe.each(TRANSFERS)("what People reads of a %s", (transfer) => {
         const execArgs = buildFundingProgram({
             network: NETWORK,
             beneficiaryHex: BENEFICIARY_HEX,
-            pool: POOL,
             withdrawNative: 50_000_000_000n,
             payFeesNative: 2_000_000_000n,
             minUnderlyingOut: 5_100_000n,

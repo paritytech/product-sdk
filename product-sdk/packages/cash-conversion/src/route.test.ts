@@ -301,10 +301,24 @@ describe("chooseRoute", () => {
     it("the floor is a whole CASH in the underlying's own decimals, not six", async () => {
         const cash = wholeCash(1n, 2);
         const instance = { max_debt: 100n * cash, min_swap_amount: cash, internal_decimals: 2 };
-        const twoLeft = scriptedPsm({ instance, debts: [98n * cash] }).api;
+        const approval: Approval = { status: { type: "AllEnabled" }, decimals: 2 };
+        const twoLeft = scriptedPsm({ instance, approval, debts: [98n * cash] }).api;
         expect(await choose(twoLeft, mint(cash))).toEqual(PSM_AT_DEFAULT_FEE);
-        const underTwo = scriptedPsm({ instance, debts: [98n * cash + 1n] }).api;
+        const underTwo = scriptedPsm({ instance, approval, debts: [98n * cash + 1n] }).api;
         expect(await choose(underTwo, mint(cash))).toEqual(POOL_FED_USDT);
+    });
+
+    it("a pair whose decimals differ is the pool, minting or redeeming: a swap is sized a unit for a unit", async () => {
+        const debts = [30n * CASH];
+        for (const decimals of [2, 18]) {
+            const approval: Approval = { status: { type: "AllEnabled" }, decimals };
+            const uneven = scriptedPsm({ approval, debts }).api;
+            expect(await choose(uneven, mint(CASH))).toEqual(POOL_FED_USDT);
+            expect(await choose(uneven, redeem(CASH))).toEqual(POOL_FED_USDT);
+        }
+        const even = scriptedPsm({ debts }).api;
+        expect(await choose(even, mint(CASH))).toEqual(PSM_AT_DEFAULT_FEE);
+        expect(await choose(even, redeem(CASH))).toEqual(PSM_AT_DEFAULT_FEE);
     });
 
     it("check 4: below the instance's minimum swap is the pool, whatever the headroom", async () => {
