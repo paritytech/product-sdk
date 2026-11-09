@@ -14,23 +14,28 @@
 import type { paseo_asset_hub } from "@parity/product-sdk-descriptors/paseo-asset-hub";
 import type { paseo_individuality } from "@parity/product-sdk-descriptors/paseo-individuality";
 import type { polkadot_asset_hub } from "@parity/product-sdk-descriptors/polkadot-asset-hub";
-import type { TypedApi } from "polkadot-api";
+import type { TypedApi, getTypedCodecs } from "polkadot-api";
 import type { AssetHubAssetReads, AssetHubFeeQuotes, Location } from "./asset.js";
+import type { AssetHubProgramApi, Call, PeopleProgramApi, PsmMintArgs } from "./funding-program.js";
 import type { PeopleBalanceReads } from "./people.js";
 import type { PsmReads } from "./route.js";
+import type { PeopleCodecs, PeopleTrapReads } from "./trap.js";
 
 type AssetHubApi = AssetHubAssetReads & AssetHubFeeQuotes;
 type PaseoAssetHub = TypedApi<typeof paseo_asset_hub>;
+type PaseoPeople = TypedApi<typeof paseo_individuality>;
 
 function assetHub(_api: AssetHubApi): void {}
-function psm(_api: PsmReads): void {}
-function people(_api: PeopleBalanceReads): void {}
+function psm(_api: PsmReads & AssetHubProgramApi): void {}
+function people(_api: PeopleBalanceReads & PeopleProgramApi & PeopleTrapReads): void {}
+function peopleCodecs(_codecs: PeopleCodecs): void {}
 
 assetHub({} as PaseoAssetHub);
 assetHub({} as TypedApi<typeof polkadot_asset_hub>);
 psm({} as PaseoAssetHub);
 psm({} as TypedApi<typeof polkadot_asset_hub>);
-people({} as TypedApi<typeof paseo_individuality>);
+people({} as PaseoPeople);
+peopleCodecs({} as Awaited<ReturnType<typeof getTypedCodecs<typeof paseo_individuality>>>);
 
 // Assignments in both directions: `Location` is the generated type, not a subtype of it.
 type GeneratedLocation = Parameters<
@@ -38,6 +43,13 @@ type GeneratedLocation = Parameters<
 >[0];
 export const toGenerated: GeneratedLocation = {} as Location;
 export const fromGenerated: Location = {} as GeneratedLocation;
+
+// What a consumer hands back to a real typed API must fit it: a decoded call into
+// Utility.batch_all, and the mint's arguments into Psm.mint.
+export const toBatchCall: Parameters<
+    PaseoAssetHub["tx"]["Utility"]["batch_all"]
+>[0]["calls"][number] = {} as Call;
+export const toMint: Parameters<PaseoAssetHub["tx"]["Psm"]["mint"]>[0] = {} as PsmMintArgs;
 
 // @ts-expect-error Asset Hub keys pallet-assets by u32, People by location
 people({} as PaseoAssetHub);

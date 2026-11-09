@@ -12,6 +12,7 @@ import { type StackDescriptor, conversionNetwork } from "./stack.js";
 
 /** Paseo Next v2. */
 const PASEO_NEXT_V2: StackDescriptor = {
+    network: "paseo",
     chains: [
         {
             genesisHash: "0x374057be67b355151f271ff70c3db98308c62c8adc48dc6724b6a009a1a014fd",
@@ -39,6 +40,7 @@ const PASEO_NEXT_V2: StackDescriptor = {
 
 /** Polkadot, as PCF signs it. */
 const POLKADOT: StackDescriptor = {
+    network: "polkadot",
     chains: [
         {
             genesisHash: "0x91b171bb158e2d3848fa23a9f1c25182fb8e20313b2c1eb49219da7a70ce90c3",
@@ -90,6 +92,8 @@ describe("conversionNetwork", () => {
             people: { genesisHash: PASEO_NEXT_V2.chains[2].genesisHash, paraId: 1502 },
             cash: { assetHubId: 50000413, ...cashLocations(1500, 50000413) },
             coinage: { instance: 0 },
+            // Paseo's runtimes name signed accounts under Polkadot, the network they mirror.
+            relayNetwork: { type: "Polkadot", value: undefined },
         });
     });
 
@@ -99,8 +103,50 @@ describe("conversionNetwork", () => {
             people: { genesisHash: POLKADOT.chains[2].genesisHash, paraId: 1004 },
             cash: { assetHubId: 7873, ...cashLocations(1000, 7873) },
             coinage: { instance: 0 },
+            relayNetwork: { type: "Polkadot", value: undefined },
         });
     });
+
+    it("names Kusama's network by name, and any other by its relay's genesis", () => {
+        expect(
+            unwrapOk(conversionNetwork({ ...POLKADOT, network: "kusama" })).relayNetwork,
+        ).toEqual({
+            type: "Kusama",
+            value: undefined,
+        });
+        expect(
+            unwrapOk(conversionNetwork({ ...POLKADOT, network: "westend" })).relayNetwork,
+        ).toEqual({
+            type: "ByGenesis",
+            value: POLKADOT.chains[0].genesisHash,
+        });
+        const error = unwrapErr(
+            conversionNetwork({
+                ...POLKADOT,
+                network: "westend",
+                chains: POLKADOT.chains.slice(1),
+            }),
+        );
+        expect(error.message).toMatch(/no Relay chain/);
+    });
+
+    it.each([
+        ["too short", "0x91b171bb"],
+        ["too long", `0x${"91".repeat(33)}`],
+        ["not hex", `0x${"zz".repeat(32)}`],
+        ["without its 0x", "91".repeat(32)],
+    ])(
+        "refuses to name a network by a relay genesis that is %s: a location carries exactly 32 bytes",
+        (_, genesisHash) => {
+            const [relay, ...parachains] = POLKADOT.chains;
+            const chains = [{ ...relay, genesisHash }, ...parachains];
+            const error = unwrapErr(conversionNetwork({ ...POLKADOT, network: "westend", chains }));
+            expect(isErrorOf(error, StackDescriptorError)).toBe(true);
+            expect(error.message).toMatch(/genesis hash is not 32 bytes/);
+            // A named network never reads the relay's genesis, so a malformed one does not matter.
+            expect(conversionNetwork({ ...POLKADOT, chains }).ok).toBe(true);
+        },
+    );
 
     it.each<[string, StackDescriptor, RegExp]>([
         [

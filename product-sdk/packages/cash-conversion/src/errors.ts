@@ -8,6 +8,7 @@
  * any SDK error with `isSdkError(e)` from `@parity/product-sdk-errors`.
  */
 import type { SdkError } from "@parity/product-sdk-errors";
+import { type Result, err, normalizeError, ok } from "@parity/result";
 
 /**
  * Base class for errors raised by `@parity/product-sdk-cash-conversion`. Carries any failure the more
@@ -36,5 +37,44 @@ export class NoCashTransferError extends CashConversionError {
     constructor(options?: ErrorOptions) {
         super("this network does not let CASH move between Asset Hub and People", options);
         this.name = "NoCashTransferError";
+    }
+}
+
+/**
+ * The deposit does not cover what a program keeps out of the conversion for its own fees. A
+ * caller pricing a deposit already on the account reads it as nothing to convert.
+ */
+export class DepositBelowFeesError extends CashConversionError {
+    constructor(message: string, options?: ErrorOptions) {
+        super(message, options);
+        this.name = "DepositBelowFeesError";
+    }
+}
+
+/**
+ * Asset Hub's dry run rejected the call. Carries the dispatch error so a caller can act on its
+ * kind, as the pipeline does for the PSM's refusals of a mint.
+ */
+export class ProgramRejectedError extends CashConversionError {
+    constructor(
+        readonly dispatchError: unknown,
+        reason: string,
+        options?: ErrorOptions,
+    ) {
+        super(`not submitted: Asset Hub rejects the program: ${reason}`, options);
+        this.name = "ProgramRejectedError";
+    }
+}
+
+/**
+ * Runs `work` and puts what it returns or throws on a `Result`. A thrown `CashConversionError` passes
+ * through unchanged, so callers can still narrow it; anything else becomes one with the original
+ * as its cause.
+ */
+export async function attempt<T>(work: () => Promise<T>): Promise<Result<T, CashConversionError>> {
+    try {
+        return ok(await work());
+    } catch (cause) {
+        return err(normalizeError(cause, CashConversionError));
     }
 }

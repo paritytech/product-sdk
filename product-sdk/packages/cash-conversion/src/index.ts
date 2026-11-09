@@ -21,7 +21,13 @@
  * @packageDocumentation
  */
 
-export { CashConversionError, NoCashTransferError, StackDescriptorError } from "./errors.js";
+export {
+    CashConversionError,
+    DepositBelowFeesError,
+    NoCashTransferError,
+    ProgramRejectedError,
+    StackDescriptorError,
+} from "./errors.js";
 
 export {
     ASSETS_PALLET_INSTANCE,
@@ -33,6 +39,7 @@ export {
     localAssetId,
     priceNativeFeeIn,
     readAssetFacts,
+    readMinBalance,
     sameLocation,
 } from "./asset.js";
 export type {
@@ -40,7 +47,10 @@ export type {
     AssetHubAssetReads,
     AssetHubFeeQuotes,
     FeeQuoteOptions,
+    Junction,
+    Junctions,
     Location,
+    NetworkId,
     ReadOptions,
 } from "./asset.js";
 
@@ -79,6 +89,63 @@ export type {
 
 export { pickRoute } from "./route-pick.js";
 export type { RouteAnswer, RouteDecline, RoutePick } from "./route-pick.js";
+
+export {
+    FEE_MARGIN_BPS,
+    FUNDING_PROGRAM_MAX_WEIGHT,
+    buildAssetFundingProgram,
+    buildDotUsdFundingProgram,
+    buildFundingProgram,
+    buildPsmFundingProgram,
+    claimer,
+    destinationEarmark,
+    dryRunFundingProgram,
+    estimateAssetProgramFees,
+    estimateDestinationFeeCash,
+    estimateDotUsdProgramFees,
+    estimateFundingProgramFees,
+    extractFungibleAmount,
+    forwardedProgramStandIn,
+    peopleDest,
+    priceDispatchFee,
+    realForwardedProgram,
+    receivedIn,
+    sortedAssets,
+    withFeeMargin,
+} from "./funding-program.js";
+export type {
+    AssetHubProgramApi,
+    AssetLegFees,
+    Call,
+    CallDryRun,
+    DryRunLanding,
+    ExecuteArgs,
+    FundingProgramFees,
+    Instruction,
+    PeopleProgramApi,
+    Pool,
+    ProgramTx,
+    PsmMintArgs,
+    Versioned,
+    VersionedXcm,
+    Weight,
+    XcmDryRun,
+} from "./funding-program.js";
+
+export {
+    PERMILL,
+    buildPsmBatch,
+    dryRunPsmBatch,
+    estimatePsmBatchFees,
+    permillMulCeil,
+    psmGrossFor,
+    psmMintOut,
+    sizePsmMint,
+} from "./psm-batch.js";
+export type { PsmBatch, PsmBatchArgs, PsmDecimals } from "./psm-batch.js";
+
+export { TRAP_SCAN_MAX, findTrap, trapKey, trapScanSpan, trappedCash } from "./trap.js";
+export type { PeopleCodecs, PeopleTrapReads, Trap } from "./trap.js";
 
 export { peopleAssetBalance, peopleNativeBalance } from "./people.js";
 export type { PeopleBalanceReads } from "./people.js";

@@ -217,7 +217,7 @@ export function mintHeadroom(input: {
 
 /**
  * The PSM route for this external when the four checks of the routing rule pass against the live
- * PSM, null when any fails.
+ * PSM, null when any fails or when the fee it charges is the whole amount.
  */
 async function eligiblePsmRoute(
     api: PsmReads,
@@ -250,6 +250,8 @@ async function eligiblePsmRoute(
         psm.PsmDebt.getEntries(internal, options),
         fee.getValue(internal, external, options),
     ]);
+    // A fee of the whole amount pays nothing out, so no gross reaches a net through it.
+    if (feeRate >= 1e6) return null;
     // 3. Headroom for the amount plus the margin: what a mint may still add, or what a redeem may
     //    still take back once this provider's own in-flight redeems have taken theirs.
     const reserved = query.reserved ?? 0n;
@@ -328,8 +330,9 @@ const shown = (value: unknown): string =>
  * The route a saved session carries, and the only way a worker learns a job's tier: this takes
  * no chain, so a resumed job cannot re-decide. The record's tier must be one of the three, an
  * external must have a location's shape and not be the native, and a PSM record must carry its
- * Permill fee, since that is the call's `max_fee`; anything else is refused rather than guessed.
- * A pool record whose external is null, absent or the native is the native pool.
+ * Permill fee, since that is the call's `max_fee`, and one short of the whole amount, since a fee
+ * of all of it pays nothing out; anything else is refused rather than guessed. A pool record whose
+ * external is null, absent or the native is the native pool.
  */
 export function recordedRoute(record: unknown): Result<ConversionRoute, CashConversionError> {
     if (typeof record !== "object" || record === null) {
@@ -365,9 +368,16 @@ export function recordedRoute(record: unknown): Result<ConversionRoute, CashConv
     if (isNative(external)) {
         return err(new CashConversionError("psm route with the native as its external"));
     }
-    if (typeof feeRate !== "number" || !Number.isInteger(feeRate) || feeRate < 0 || feeRate > 1e6) {
+    if (
+        typeof feeRate !== "number" ||
+        !Number.isInteger(feeRate) ||
+        feeRate < 0 ||
+        feeRate >= 1e6
+    ) {
         return err(
-            new CashConversionError(`psm route without a Permill fee rate: '${shown(feeRate)}'`),
+            new CashConversionError(
+                `psm route without a Permill fee rate short of the whole amount: '${shown(feeRate)}'`,
+            ),
         );
     }
     return ok({ tier: "psm", external, feeRate });

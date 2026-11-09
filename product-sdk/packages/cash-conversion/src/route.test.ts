@@ -26,6 +26,7 @@ import { conversionNetwork } from "./stack.js";
 
 const NETWORK = unwrapOk(
     conversionNetwork({
+        network: "paseo",
         chains: [
             { role: "AssetHub", genesisHash: "0xa", paraId: 1500 },
             { role: "People", genesisHash: "0xb", paraId: 1502 },
@@ -314,6 +315,19 @@ describe("chooseRoute", () => {
         expect(await choose(redeemable, redeem(CASH))).toEqual(PSM_AT_DEFAULT_FEE);
     });
 
+    it("a fee of the whole amount is the pool: no gross reaches a net through it", async () => {
+        expect(await choose(scriptedPsm({ mintingFee: 1_000_000 }).api, mint(CASH))).toEqual(
+            POOL_FED_USDT,
+        );
+        expect(await choose(scriptedPsm({ mintingFee: 999_999 }).api, mint(CASH))).toEqual({
+            tier: "psm",
+            external: USDT,
+            feeRate: 999_999,
+        });
+        const redeemable = scriptedPsm({ redemptionFee: 1_000_000, debts: [30n * CASH] }).api;
+        expect(await choose(redeemable, redeem(CASH))).toEqual(POOL_FED_USDT);
+    });
+
     it("the native and the underlying need no PSM read: the pool and the dotUSD tier", async () => {
         const { api, reads } = scriptedPsm();
         expect(await choose(api, mint(50n * CASH, NATIVE))).toEqual(POOL);
@@ -425,8 +439,10 @@ describe("recordedRoute", () => {
         refused({}, /unknown conversion tier 'undefined'/);
         refused({ tier: "teleport" }, /unknown conversion tier 'teleport'/);
         refused({ tier: "pool", external: "USDT" }, /not a location: 'USDT'/);
-        refused({ tier: "psm", external: USDT }, /fee rate: 'undefined'/);
-        refused({ tier: "psm", external: USDT, feeRate: 0.5 }, /fee rate: '0.5'/);
+        refused({ tier: "psm", external: USDT }, /fee rate short of the whole amount: 'undefined'/);
+        refused({ tier: "psm", external: USDT, feeRate: 0.5 }, /whole amount: '0.5'/);
+        // A whole Permill keeps nothing, so no mint could be sized against it.
+        refused({ tier: "psm", external: USDT, feeRate: 1_000_000 }, /whole amount: '1000000'/);
         refused(
             { tier: "psm", external: { parents: 0 }, feeRate: 5_000 },
             /external asset location: '\{"parents":0\}'/,

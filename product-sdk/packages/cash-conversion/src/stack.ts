@@ -6,7 +6,8 @@
  * no network; the caller passes the descriptor of the one it runs on.
  */
 import { type Result, err, ok } from "@parity/result";
-import { type Location, assetHubLocal, assetHubLocalFromSibling } from "./asset.js";
+import type { SizedHex } from "polkadot-api";
+import { type Location, type NetworkId, assetHubLocal, assetHubLocalFromSibling } from "./asset.js";
 import { StackDescriptorError } from "./errors.js";
 
 /** A chain of a stack descriptor, as the Trinity stack RFC defines it. */
@@ -29,6 +30,8 @@ export interface StackAsset {
  * satisfies it, so a descriptor read with that package passes as it is.
  */
 export interface StackDescriptor {
+    /** The ecosystem, as hosts report it to products: `polkadot`, `kusama` or `paseo`. */
+    network: string;
     chains: readonly StackChain[];
     assets?: readonly StackAsset[];
     coinage?: { chain: string; instance: number };
@@ -54,11 +57,19 @@ export interface ConversionNetwork {
     };
     /** The instance of pallet-coinage on People. */
     coinage: { instance: number };
+    /**
+     * The network id People and Asset Hub name a signed account under, which a claim of trapped
+     * assets must match exactly. Polkadot's and Kusama's runtimes name their own; Paseo's name
+     * Polkadot, as the network they mirror; any other stack is named by its relay's genesis.
+     */
+    relayNetwork: NetworkId;
 }
 
 /**
  * The network facts of `descriptor`. Fails when it lacks an Asset Hub or People chain with a
- * parachain id, a payment asset in Asset Hub's pallet-assets, or Coinage on People.
+ * parachain id, a payment asset in Asset Hub's pallet-assets, Coinage on People, or, on a
+ * network other than Polkadot, Kusama and Paseo, a relay chain with a 32-byte genesis hash to
+ * name it by.
  */
 export function conversionNetwork(
     descriptor: StackDescriptor,
@@ -67,6 +78,8 @@ export function conversionNetwork(
     if (!assetHub.ok) return assetHub;
     const people = chain(descriptor, "People");
     if (!people.ok) return people;
+    const relayNetwork = relayNetworkOf(descriptor);
+    if (!relayNetwork.ok) return relayNetwork;
 
     const payment = descriptor.assets?.filter((asset) => asset.role === "payment") ?? [];
     if (payment.length !== 1) {
@@ -94,7 +107,28 @@ export function conversionNetwork(
             locationOnPeople: assetHubLocalFromSibling(assetHub.value.paraId, cash.id),
         },
         coinage: { instance: descriptor.coinage.instance },
+        relayNetwork: relayNetwork.value,
     });
+}
+
+function relayNetworkOf(descriptor: StackDescriptor): Result<NetworkId, StackDescriptorError> {
+    switch (descriptor.network) {
+        case "polkadot":
+        case "paseo":
+            return ok({ type: "Polkadot", value: undefined });
+        case "kusama":
+            return ok({ type: "Kusama", value: undefined });
+    }
+    const relay = descriptor.chains.find((candidate) => candidate.role === "Relay");
+    if (relay === undefined) {
+        return err(new StackDescriptorError("the stack has no Relay chain to name the network by"));
+    }
+    if (!/^0x[0-9a-fA-F]{64}$/.test(relay.genesisHash)) {
+        return err(
+            new StackDescriptorError("the stack's Relay chain genesis hash is not 32 bytes"),
+        );
+    }
+    return ok({ type: "ByGenesis", value: relay.genesisHash as SizedHex<32> });
 }
 
 function chain(

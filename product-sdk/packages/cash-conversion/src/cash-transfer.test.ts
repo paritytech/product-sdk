@@ -14,6 +14,7 @@ const OTHER_API = ["0xdd718d5cc53262d4", 1];
 
 const NETWORK = unwrapOk(
     conversionNetwork({
+        network: "paseo",
         chains: [
             { role: "AssetHub", genesisHash: "0xa", paraId: 1000 },
             { role: "People", genesisHash: "0xb", paraId: 1004 },
