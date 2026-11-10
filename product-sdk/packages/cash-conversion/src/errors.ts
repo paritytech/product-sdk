@@ -11,6 +11,7 @@
  */
 import type { SdkError } from "@parity/product-sdk-errors";
 import { type Result, err, normalizeError, ok } from "@parity/result";
+import type { HexString } from "polkadot-api";
 
 /**
  * Base class for errors raised by `@parity/product-sdk-cash-conversion`. Carries any failure the more
@@ -65,6 +66,73 @@ export class ProgramRejectedError extends CashConversionError {
     ) {
         super(`not submitted: Asset Hub rejects the program: ${reason}`, options);
         this.name = "ProgramRejectedError";
+    }
+}
+
+/**
+ * The caller gave something no chain read could mend: an amount or a count out of range, or terms
+ * that are not the route's. Calling again with the same input fails the same way.
+ */
+export class CashConversionInputError extends CashConversionError {
+    constructor(message: string, options?: ErrorOptions) {
+        super(message, options);
+        this.name = "CashConversionInputError";
+    }
+}
+
+/**
+ * Ends a run: the transfer arrived on People and left the account short of the target, because
+ * People's fee took more than the buffer sent along for it.
+ */
+export class FundingShortfallError extends CashConversionError {
+    constructor(
+        readonly arrived: bigint,
+        readonly needed: bigint,
+        options?: ErrorOptions,
+    ) {
+        super(
+            `funding shortfall: ${arrived} of ${needed} CASH arrived on People, since its fee took more than the buffer sent along for it`,
+            options,
+        );
+        this.name = "FundingShortfallError";
+    }
+}
+
+/**
+ * Ends the conversion: the program left the CASH in People's trap, keyed to the account, and a
+ * claim signed by the account takes it back. The run turns into that recovery.
+ */
+export class FundingTrappedError extends CashConversionError {
+    constructor(
+        /** The CASH the trap holds, which the claim must name exactly. */
+        readonly amount: bigint,
+        /** The key People counts the trap under. */
+        readonly key: HexString,
+        /** The account's public key, the claimer the program named. */
+        readonly claimerHex: string,
+        options?: ErrorOptions,
+    ) {
+        super(`funding trapped: ${amount} CASH is in People's trap ${key}`, options);
+        this.name = "FundingTrappedError";
+    }
+}
+
+/**
+ * Ends a run with the deposit still on the account: the chain would not take the conversion, and
+ * it is not sent through another tier instead. `unavailable`: the PSM refused the mint as many
+ * times over the run as the caller allows, paused or over its ceiling, and a later run may find
+ * it open. `will-not-serve`: the PSM refused the swap as quoted, which the same route and amount
+ * would meet again. `rejected`: the program was rejected at inclusion with the same answer as
+ * many times in a row as the caller allows, each costing its dispatch fee.
+ */
+export class FundingHeldError extends CashConversionError {
+    constructor(
+        readonly reason: string,
+        readonly kind: "unavailable" | "will-not-serve" | "rejected",
+        options?: ErrorOptions,
+    ) {
+        super(`funding held (${kind}): ${reason}`, options);
+        this.name = "FundingHeldError";
     }
 }
 

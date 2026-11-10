@@ -28,7 +28,11 @@
 
 export {
     CashConversionError,
+    CashConversionInputError,
     DepositBelowFeesError,
+    FundingHeldError,
+    FundingShortfallError,
+    FundingTrappedError,
     NoCashTransferError,
     ProgramRejectedError,
     StackDescriptorError,
@@ -157,7 +161,20 @@ export {
 } from "./psm-batch.js";
 export type { PsmBatch, PsmBatchArgs } from "./psm-batch.js";
 
-export { SLIPPAGE_BPS, quoteDepositValue, sizeFunding } from "./sizing.js";
+export { freshTickState, tickOnce } from "./pipeline.js";
+export type {
+    AssetHubChainReads,
+    ConversionFact,
+    FundingBalances,
+    FundingStep,
+    TickApi,
+    TickInput,
+    TickOutcome,
+    TickPeopleApi,
+    TickState,
+} from "./pipeline.js";
+
+export { quoteDepositValue, sizeFunding } from "./sizing.js";
 export type {
     AssetSizing,
     AssetTerms,

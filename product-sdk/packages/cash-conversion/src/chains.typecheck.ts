@@ -23,6 +23,7 @@ import type {
 } from "./asset.js";
 import type { AssetHubProgramApi, Call, PeopleProgramApi, PsmMintArgs } from "./funding-program.js";
 import type { PeopleBalanceReads } from "./people.js";
+import type { TickApi, TickPeopleApi } from "./pipeline.js";
 import type { PsmReads } from "./route.js";
 import type { PeopleCodecs, PeopleTrapReads } from "./trap.js";
 
@@ -31,8 +32,10 @@ type PaseoAssetHub = TypedApi<typeof paseo_asset_hub>;
 type PaseoPeople = TypedApi<typeof paseo_individuality>;
 
 function assetHub(_api: AssetHubApi): void {}
-function psm(_api: PsmReads & AssetHubProgramApi): void {}
-function people(_api: PeopleBalanceReads & PeopleProgramApi & PeopleTrapReads): void {}
+function psm(_api: PsmReads & AssetHubProgramApi & TickApi): void {}
+function people(
+    _api: PeopleBalanceReads & PeopleProgramApi & PeopleTrapReads & TickPeopleApi,
+): void {}
 function peopleCodecs(_codecs: PeopleCodecs): void {}
 
 assetHub({} as PaseoAssetHub);

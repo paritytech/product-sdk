@@ -28,7 +28,13 @@ import {
     quoteExactOut,
 } from "./asset.js";
 import type { CashTransfer } from "./cash-transfer.js";
-import { CashConversionError, DepositBelowFeesError, attempt, okValue } from "./errors.js";
+import {
+    CashConversionError,
+    CashConversionInputError,
+    DepositBelowFeesError,
+    attempt,
+    okValue,
+} from "./errors.js";
 import {
     type AssetHubProgramApi,
     type AssetLegFees,
@@ -43,15 +49,6 @@ import {
 import { estimatePsmBatchFees, psmMintOut, sizePsmMint } from "./psm-batch.js";
 import { type ConversionRoute, type PsmRoute, isAssetPoolRoute } from "./route.js";
 import type { ConversionNetwork } from "./stack.js";
-
-/**
- * Headroom a deposit is asked above the pool's live quote, in basis points. Applied once, when the
- * deposit is sized: the conversion gate checks the plain quote, so this is how far the pool may
- * move against the deposit between sizing and converting before it stops clearing the gate. The
- * surplus is converted with the rest, so the buyer never receives less than the target and
- * receives up to this much more. Pool tiers only: the PSM's rate does not move.
- */
-export const SLIPPAGE_BPS = 100n;
 
 /** `amount` plus `slippageBps` of it, rounded down: the headroom a deposit is asked with. */
 export function withHeadroom(amount: bigint, slippageBps: bigint): bigint {
@@ -250,15 +247,20 @@ export function sizeFunding(
         route: ConversionRoute;
         /** The CASH that must reach the account on People. */
         target: bigint;
-        /** The headroom asked over a pool's quote. Pool tiers only. `SLIPPAGE_BPS` when absent. */
-        slippageBps?: bigint;
+        /**
+         * Headroom the deposit is asked above the pool's live quote, in basis points. Applied once,
+         * here: the conversion gate checks the plain quote, so this is how far the pool may move
+         * against the deposit between sizing and converting before it stops clearing the gate.
+         * The surplus is converted with the rest, so the buyer never receives less than the target
+         * and receives up to this much more. Pool tiers only: the PSM's rate does not move.
+         */
+        slippageBps: bigint;
     },
 ): Promise<Result<FundingSizing, CashConversionError>> {
     return attempt(async () => {
-        const { api, network, route, transfer, feePayer } = args;
-        const slippageBps = args.slippageBps ?? SLIPPAGE_BPS;
+        const { api, network, route, transfer, feePayer, slippageBps } = args;
         if (slippageBps < 0n) {
-            throw new CashConversionError(
+            throw new CashConversionInputError(
                 `a headroom of ${slippageBps} basis points is below zero`,
             );
         }
@@ -376,10 +378,11 @@ export function quoteDepositValue(
 ): Promise<Result<DepositValue | null, CashConversionError>> {
     return attempt(async () => {
         const { deposit, slippageBps, claimUnit } = args;
-        if (claimUnit <= 0n)
-            throw new CashConversionError(`a claim unit of ${claimUnit} is not above zero`);
+        if (claimUnit <= 0n) {
+            throw new CashConversionInputError(`a claim unit of ${claimUnit} is not above zero`);
+        }
         if (slippageBps < 0n || slippageBps >= 10_000n) {
-            throw new CashConversionError(
+            throw new CashConversionInputError(
                 `a share of ${slippageBps} basis points kept back is not between 0 and 9999`,
             );
         }

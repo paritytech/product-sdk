@@ -9,10 +9,9 @@ import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
 import { AccountId } from "polkadot-api";
 import { describe, expect, it } from "vitest";
 import { type Location, NATIVE, assetHubLocal, isNative, localAssetId } from "./asset.js";
-import { CashConversionError, DepositBelowFeesError } from "./errors.js";
+import { CashConversionError, CashConversionInputError, DepositBelowFeesError } from "./errors.js";
 import type { ConversionRoute } from "./route.js";
 import {
-    SLIPPAGE_BPS,
     assetDepositNeeded,
     psmDepositNeeded,
     quoteAssetForCash,
@@ -38,6 +37,9 @@ const CASH = NETWORK.cash.location;
 const USDT = assetHubLocal(1984);
 const USDC = assetHubLocal(1337);
 const FEE_PAYER = { creator: "fake" } as unknown as CommonSignerTxCreator;
+
+/** The headroom these tests ask: 1%. */
+const SLIPPAGE_BPS = 100n;
 
 const DOTUSD: ConversionRoute = { tier: "dotusd" };
 const PSM: ConversionRoute = { tier: "psm", external: USDT, feeRate: 5_000 };
@@ -234,7 +236,6 @@ const EARMARK = 100_000n;
 
 describe("the sums a deposit is sized with", () => {
     it("asks a headroom in basis points of the amount, rounded down, and none at zero", () => {
-        expect(SLIPPAGE_BPS).toBe(100n);
         expect(withHeadroom(9_090_958n, SLIPPAGE_BPS)).toBe(9_181_867n);
         expect(withHeadroom(199n, SLIPPAGE_BPS)).toBe(200n);
         expect(withHeadroom(99n, SLIPPAGE_BPS)).toBe(99n);
@@ -280,7 +281,14 @@ describe("the sums a deposit is sized with", () => {
 describe("sizeFunding", () => {
     it("the dotUSD tier asks for the target, the buffer, the min_balance and the cushioned fees, and holds the gate to that", async () => {
         const { context, executed } = scriptedChains();
-        const sizing = unwrapOk(await sizeFunding({ ...context, route: DOTUSD, target: TARGET }));
+        const sizing = unwrapOk(
+            await sizeFunding({
+                ...context,
+                route: DOTUSD,
+                target: TARGET,
+                slippageBps: SLIPPAGE_BPS,
+            }),
+        );
         // Dispatch 5,000 (20,000,000 native at 4,000 a unit), execution 2,000, delivery 30,000:
         // 37,000 and a tenth, beside a min_balance of 1.
         expect(sizing).toStrictEqual({
@@ -301,13 +309,27 @@ describe("sizeFunding", () => {
         const { context, executed } = scriptedChains();
         // 9,999,950 and the 53 sent along is 10,000,003, a hundredth of which is 100,000. A
         // hundredth of the bare target would be 99,999.
-        unwrapOk(await sizeFunding({ ...context, route: DOTUSD, target: 9_999_950n }));
+        unwrapOk(
+            await sizeFunding({
+                ...context,
+                route: DOTUSD,
+                target: 9_999_950n,
+                slippageBps: SLIPPAGE_BPS,
+            }),
+        );
         expect(earmarked(executed.at(-1)!)).toBe(100_000n);
     });
 
     it("the PSM tier asks for the mint that pays out the target and the buffer, with the same additions, and no headroom", async () => {
         const { context, executed } = scriptedChains();
-        const sizing = unwrapOk(await sizeFunding({ ...context, route: PSM, target: TARGET }));
+        const sizing = unwrapOk(
+            await sizeFunding({
+                ...context,
+                route: PSM,
+                target: TARGET,
+                slippageBps: SLIPPAGE_BPS,
+            }),
+        );
         // The mint of 10,050,305 pays out 10,000,053 at 0.5%. Dispatch 4,762 (at 4,200 a unit),
         // execution 2,000, delivery 30,000: 36,762 and a tenth, beside a min_balance of 70,000.
         expect(sizing).toStrictEqual({
@@ -331,7 +353,12 @@ describe("sizeFunding", () => {
     it("the asset-fed pool tier holds the gate to the plain two-hop quote and asks the headroom over it, once, on the asset", async () => {
         const { context, executed } = scriptedChains();
         const sizing = unwrapOk(
-            await sizeFunding({ ...context, route: POOL_FED_USDC, target: TARGET }),
+            await sizeFunding({
+                ...context,
+                route: POOL_FED_USDC,
+                target: TARGET,
+                slippageBps: SLIPPAGE_BPS,
+            }),
         );
         // 9,090,958 USDC buys the 40,000,212,000 native that buys 10,000,053 CASH; 1% over it is
         // 9,181,867. Dispatch 4,546 (at 4,400 a unit), execution 2,000, delivery 30,000: 36,546
@@ -370,7 +397,14 @@ describe("sizeFunding", () => {
 
     it("the native pool tier asks the pool's quote with the headroom, and the native its program spends on fees beside it", async () => {
         const { context, executed } = scriptedChains();
-        const sizing = unwrapOk(await sizeFunding({ ...context, route: POOL, target: TARGET }));
+        const sizing = unwrapOk(
+            await sizeFunding({
+                ...context,
+                route: POOL,
+                target: TARGET,
+                slippageBps: SLIPPAGE_BPS,
+            }),
+        );
         // 40,000,212,000 native buys 10,000,053 CASH; 1% over it is 40,400,214,120. Execution
         // 21,000,000, delivery 300,000,000 and dispatch 20,000,000 are carried beside it.
         expect(sizing).toStrictEqual({
@@ -395,28 +429,52 @@ describe("sizeFunding", () => {
 
     it("fails, with nothing to fall back to, when a pool gives no price, People will not run the program, or a read does not answer", async () => {
         const noPool = scriptedChains({ noPoolFor: 50000413 }).context;
-        const unpriced = unwrapErr(await sizeFunding({ ...noPool, route: POOL, target: TARGET }));
+        const unpriced = unwrapErr(
+            await sizeFunding({
+                ...noPool,
+                route: POOL,
+                target: TARGET,
+                slippageBps: SLIPPAGE_BPS,
+            }),
+        );
         expect(unpriced.message).toMatch(/no pool quotes this amount/);
 
         const noPeople = scriptedChains({ peopleFails: true }).context;
         for (const route of [DOTUSD, PSM, POOL_FED_USDC, POOL]) {
-            const error = unwrapErr(await sizeFunding({ ...noPeople, route, target: TARGET }));
+            const error = unwrapErr(
+                await sizeFunding({
+                    ...noPeople,
+                    route,
+                    target: TARGET,
+                    slippageBps: SLIPPAGE_BPS,
+                }),
+            );
             expect(isErrorOf(error, CashConversionError)).toBe(true);
             expect(error.message).toMatch(/destination fee estimate/);
         }
 
         const dead = scriptedChains({ deadRead: true }).context;
-        const unread = unwrapErr(await sizeFunding({ ...dead, route: PSM, target: TARGET }));
+        const unread = unwrapErr(
+            await sizeFunding({ ...dead, route: PSM, target: TARGET, slippageBps: SLIPPAGE_BPS }),
+        );
         expect(unread.message).toMatch(/socket closed/);
     });
 
     it("refuses, by its own class, a target too small for the probe to carry its fees, and a headroom below zero", async () => {
         const { context } = scriptedChains();
-        const small = unwrapErr(await sizeFunding({ ...context, route: PSM, target: 90_000n }));
+        const small = unwrapErr(
+            await sizeFunding({
+                ...context,
+                route: PSM,
+                target: 90_000n,
+                slippageBps: SLIPPAGE_BPS,
+            }),
+        );
         expect(isErrorOf(small, DepositBelowFeesError)).toBe(true);
         const negative = unwrapErr(
             await sizeFunding({ ...context, route: POOL, target: TARGET, slippageBps: -1n }),
         );
+        expect(isErrorOf(negative, CashConversionInputError)).toBe(true);
         expect(negative.message).toMatch(/headroom of -1 basis points is below zero/);
     });
 });
@@ -581,8 +639,11 @@ describe("quoteDepositValue", () => {
     });
 
     it("refuses a claim unit that is not above zero, and a share kept back outside what a quote can lose", async () => {
-        const refusal = async (pricing: { slippageBps: bigint; claimUnit: bigint }) =>
-            unwrapErr((await priced(POOL, 30_000_000_000n, pricing)).result).message;
+        const refusal = async (pricing: { slippageBps: bigint; claimUnit: bigint }) => {
+            const error = unwrapErr((await priced(POOL, 30_000_000_000n, pricing)).result);
+            expect(isErrorOf(error, CashConversionInputError)).toBe(true);
+            return error.message;
+        };
         expect(await refusal({ slippageBps: 0n, claimUnit: 0n })).toMatch(/claim unit of 0/);
         expect(await refusal({ slippageBps: -1n, claimUnit: 1n })).toMatch(
             /not between 0 and 9999/,
