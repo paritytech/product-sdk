@@ -76,6 +76,15 @@ export const asError = (cause: unknown): Error =>
     cause instanceof Error ? cause : new CashConversionError(String(cause), { cause });
 
 /**
+ * The value of a `Result`, or its error thrown as it is, so its class survives. For use inside
+ * `attempt`, which puts the throw back on a `Result`.
+ */
+export function okValue<T>(result: Result<T, CashConversionError>): T {
+    if (!result.ok) throw result.error;
+    return result.value;
+}
+
+/**
  * Runs `work` and puts what it returns or throws on a `Result`. A thrown `CashConversionError` passes
  * through unchanged, so callers can still narrow it; anything else becomes one with the original
  * as its cause.
