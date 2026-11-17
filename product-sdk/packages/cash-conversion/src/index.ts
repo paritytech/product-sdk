@@ -17,9 +17,10 @@
  *
  * const network = conversionNetwork(descriptor);
  * if (!network.ok) throw network.error;
- * const usdt = await readAssetFacts(client.assetHub, assetHubLocal(1984));
- * if (usdt.ok && canFund(usdt.value)) {
- *     console.log(`a top-up can arrive in ${usdt.value.symbol}`);
+ * // `assetId` is the pallet-assets id, on this network's Asset Hub, of the asset to ask about.
+ * const asset = await readAssetFacts(client.assetHub, assetHubLocal(assetId));
+ * if (asset.ok && canFund(asset.value)) {
+ *     console.log(`a top-up can arrive in ${asset.value.symbol}`);
  * }
  * ```
  *
