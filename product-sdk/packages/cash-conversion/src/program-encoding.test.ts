@@ -212,6 +212,11 @@ function chains(opts: { forwards?: VersionedXcm; lands?: bigint } = {}) {
                     assetHub.apis.AssetConversionApi.quote_price_exact_tokens_for_tokens.args,
                     5_100_000n,
                 ),
+                get_reserves: read(
+                    "get_reserves",
+                    assetHub.apis.AssetConversionApi.get_reserves.args,
+                    [200_000_000_000_000n, 20_000_000_000n],
+                ),
             },
             DryRunApi: {
                 dry_run_call: read("dry_run_call", assetHub.apis.DryRunApi.dry_run_call.args, {
@@ -366,6 +371,7 @@ describe.each(TRANSFERS)("what Asset Hub reads of a %s", (transfer) => {
                 minBalanceRead,
                 "PolkadotXcm.execute",
                 ...PRICING,
+                "get_reserves",
                 "dry_run_call",
                 "ChargeAssetTxPayment",
                 "quote_price_tokens_for_exact_tokens",

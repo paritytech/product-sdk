@@ -29,6 +29,7 @@ import {
     type Call,
     type PsmMintArgs,
     destinationEarmark,
+    pricedAfterSpend,
     withFeeMargin,
 } from "./funding-program.js";
 import {
@@ -136,6 +137,17 @@ const PSM_TERMS: ConversionTerms = {
 const ASSET_POOL: ConversionRoute = { tier: "pool", external: USDC };
 /** The USDC its pool quotes for QUOTED native on the scripted chain. */
 const ASSET_QUOTED = 1_300_000n;
+/**
+ * The USDC the scripted USDC pool holds: deep enough that no deposit here moves the price by a
+ * whole unit of the delivery fee.
+ */
+const ASSET_RESERVE = 10n ** 15n;
+/**
+ * What the scripted runtime quotes for this tier's delivery. The estimate prices it after the
+ * program's own exchange, rounded up, so on a pool this deep it carries one unit more:
+ * DELIVERY_ASSET, which is what the program is charged.
+ */
+const DELIVERY_QUOTED = DELIVERY_ASSET - 1n;
 /**
  * The USDC a top-up is sized at: the plain two-hop quote and what is asked beyond it. The cushion
  * is not held back, so it is exchanged too unless the pool has moved against the dispatch fee.
@@ -1071,6 +1083,8 @@ function scriptedAssetPoolWorld(
         arrivalAfterReads?: number;
         /** The pool that gives no price for an amount in: the asset's, or the one into CASH. */
         noPool?: "asset" | "cash";
+        /** The asset the asset pool holds, when shallower than ASSET_RESERVE. */
+        assetReserve?: bigint;
         /** The asset pool's rate at inclusion, in basis points of the sizing rate, when it differs. */
         assetAtSubmitBps?: bigint;
         /** The pool's price in the asset for the submitted program's dispatch fee, when it differs from the estimate's. */
@@ -1303,6 +1317,11 @@ function scriptedAssetPoolWorld(
                     if (isNative(give)) return opts.noPool === "cash" ? undefined : cashFor(amount);
                     return opts.noPool === "asset" ? undefined : nativeOutFor(amount);
                 },
+                get_reserves: async (first: Location, second: Location) => {
+                    expect([first, second]).toEqual([NATIVE, asset]);
+                    const reserve = opts.assetReserve ?? ASSET_RESERVE;
+                    return [reserve * 1_000n, reserve];
+                },
             },
             DryRunApi: {
                 dry_run_call: async (_origin: unknown, call: { value: { value: ExecuteArgs } }) =>
@@ -1319,7 +1338,7 @@ function scriptedAssetPoolWorld(
                     expect(priced).toEqual({ type: "V5", value: asset });
                     return {
                         success: true,
-                        value: { value: [{ fun: { type: "Fungible", value: DELIVERY_ASSET } }] },
+                        value: { value: [{ fun: { type: "Fungible", value: DELIVERY_QUOTED } }] },
                     };
                 },
             },
@@ -2469,6 +2488,28 @@ describe("tickOnce on the pool tier fed with an asset", () => {
         expect(args.max_weight).toEqual({ ref_time: 1_000_000n, proof_size: 1_000n });
         // The dispatch fee is charged in USDC, the one thing the account holds.
         expect(tx!.options).toEqual({ asset: USDC });
+    });
+
+    it("prices the delivery fee for the account's whole balance going into the asset pool", async () => {
+        // A pool of one USDC, so the allowance shows which amount the estimate was given: the
+        // whole balance, not the spend or the quote.
+        const reserve = 1_000_000n;
+        const deposit = ASSET_DEPOSIT + 1_000_000n;
+        const world = scriptedAssetPoolWorld({ arrivalAfterReads: 1, assetReserve: reserve });
+        world.state.assetAh = deposit;
+        const run = await driveAsset(world, 4);
+        expect(run.steps).toEqual(["convert", "done"]);
+        const allowance = withFeeMargin(
+            LOCAL_ASSET + pricedAfterSpend(DELIVERY_QUOTED, reserve, deposit),
+        );
+        // Priced on the spend instead, the allowance would come out lower.
+        const spend = deposit - DISPATCH_ASSET - MIN_BALANCE - allowance;
+        expect(allowance).toBeGreaterThan(
+            withFeeMargin(LOCAL_ASSET + pricedAfterSpend(DELIVERY_QUOTED, reserve, spend)),
+        );
+        const payFees = (instruction(world.state.txs[0]!.args, "PayFees") as { asset: Fungible })
+            .asset;
+        expect(payFees.fun.value).toBe(allowance);
     });
 
     it("gates on the two-hop quote, then on the sized deposit: short of the bare swap waits without the fee reads", async () => {

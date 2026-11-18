@@ -54,6 +54,12 @@ const PEOPLE_CHARGE = 48n;
 const DISPATCH_NATIVE = 20_000_000n;
 const LOCAL = { native: 21_000_000n, asset: 2_000n };
 const DELIVERY = { native: 300_000_000n, asset: 30_000n };
+/**
+ * What each scripted pool holds of its asset: deep enough that no deposit here moves the price by
+ * a whole unit of the delivery fee. The asset-fed pool tier prices that fee after its own
+ * exchange, rounded up, so it carries 30,001 where the other tiers carry the 30,000 quoted.
+ */
+const ASSET_RESERVE = 10n ** 15n;
 
 type Instruction = { type: string; value: unknown };
 type ExecuteArgs = { message: { value: Instruction[] }; max_weight: unknown };
@@ -157,6 +163,10 @@ function scriptedChains(
                     const rate = rateOf(isNative(give) ? get : give);
                     if (rate === undefined || unpriced(amountIn)) return undefined;
                     return isNative(give) ? amountIn / rate : amountIn * rate;
+                },
+                get_reserves: async (_native: Location, asset: Location) => {
+                    const rate = rateOf(asset);
+                    return rate === undefined ? undefined : [ASSET_RESERVE * rate, ASSET_RESERVE];
                 },
             },
         },
@@ -361,15 +371,15 @@ describe("sizeFunding", () => {
             }),
         );
         // 9,090,958 USDC buys the 40,000,212,000 native that buys 10,000,053 CASH; 1% over it is
-        // 9,181,867. Dispatch 4,546 (at 4,400 a unit), execution 2,000, delivery 30,000: 36,546
+        // 9,181,867. Dispatch 4,546 (at 4,400 a unit), execution 2,000, delivery 30,001: 36,547
         // and a tenth, beside a min_balance of 70,000.
         expect(sizing).toStrictEqual({
             feesIn: "asset",
             remoteFeeBuffer: BUFFER,
-            quotedDeposit: 9_090_958n + 70_000n + 40_201n,
-            askedDeposit: 9_181_867n + 70_000n + 40_201n,
+            quotedDeposit: 9_090_958n + 70_000n + 40_202n,
+            askedDeposit: 9_181_867n + 70_000n + 40_202n,
             dispatchFee: 4_546n,
-            heldBack: 70_000n + 35_200n,
+            heldBack: 70_000n + 35_202n,
         });
         // The probe is carved from the deposit asked, and carries the quote's two floors.
         const probe = executed.at(-1)!;
@@ -390,9 +400,9 @@ describe("sizeFunding", () => {
                 }),
             );
         const none = await size(0n);
-        expect(none.askedDeposit).toBe(9_090_958n + 70_000n + 40_201n);
+        expect(none.askedDeposit).toBe(9_090_958n + 70_000n + 40_202n);
         expect(none).toMatchObject({ quotedDeposit: none.askedDeposit });
-        expect((await size(500n)).askedDeposit).toBe(9_545_505n + 70_000n + 40_201n);
+        expect((await size(500n)).askedDeposit).toBe(9_545_505n + 70_000n + 40_202n);
     });
 
     it("the native pool tier asks the pool's quote with the headroom, and the native its program spends on fees beside it", async () => {
@@ -525,11 +535,11 @@ describe("quoteDepositValue", () => {
 
     it("the asset-fed pool tier: what the rest buys through both pools, less the share kept back from the quote", async () => {
         const { result, executed } = await priced(POOL_FED_USDC, 8_000_000n);
-        // 8,000,000 less 70,000 and 40,201 is 7,889,799, which buys 8,678,778 CASH; 1% is kept
-        // back, leaving 8,591,990.
+        // 8,000,000 less 70,000 and 40,202 is 7,889,798, which buys 8,678,777 CASH; 1% is kept
+        // back, leaving 8,591,989.
         expect(unwrapOk(result)).toStrictEqual({
             feesIn: "asset",
-            receive: 8_591_937n,
+            receive: 8_591_936n,
             remoteFeeBuffer: BUFFER,
             quotedDeposit: 8_000_000n,
         });
@@ -540,7 +550,7 @@ describe("quoteDepositValue", () => {
         expect(earmarked(probe)).toBe(80_000n);
         expect(
             (await value(POOL_FED_USDC, 8_000_000n, { ...exact, slippageBps: 0n }))?.receive,
-        ).toBe(8_678_778n - BUFFER);
+        ).toBe(8_678_777n - BUFFER);
     });
 
     it("the native pool tier: what the deposit buys once its fee native is out, with that native named and no frozen gate", async () => {
@@ -596,11 +606,11 @@ describe("quoteDepositValue", () => {
 
     it("is null for a deposit that clears the program's own fees but not the cushion over them", async () => {
         // Each clears the fee estimate and leaves nothing once the cushion and the dispatch fee
-        // are out: 40,701, 110,439, 110,201 and 341,000,000 are what each tier asks beyond the
+        // are out: 40,701, 110,439, 110,202 and 341,000,000 are what each tier asks beyond the
         // conversion. One unit more converts.
         expect(await value(DOTUSD, 40_701n)).toBeNull();
         expect(await value(PSM, 110_439n)).toBeNull();
-        expect(await value(POOL_FED_USDC, 110_201n)).toBeNull();
+        expect(await value(POOL_FED_USDC, 110_202n)).toBeNull();
         expect(await value(POOL_FED_USDC, 105_000n)).toBeNull();
         expect(await value(POOL, 341_000_000n)).toBeNull();
         expect(await value(POOL, 330_000_000n)).toBeNull();

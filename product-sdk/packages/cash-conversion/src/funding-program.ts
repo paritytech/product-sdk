@@ -25,20 +25,21 @@
  * retries.
  *
  * The PSM tier cushions its fees with FEE_MARGIN_BPS instead, once and over all of them, because
- * the estimate is structurally short: the runtime quotes execution and delivery against the pool as
- * it stands, while the program's execution swap moves that pool before the delivery swap is priced.
- * Measured live against a shallow pool, the delivery quote came in 0.6% under the charge and the
- * exact allowance failed the transfer with NotHoldingFees. The program ends with RefundSurplus and
- * a DepositAsset to the account, since whatever is left in the holding when a program ends is
- * trapped, and the dry run refuses a program that would trap. Paying the fees in the external
- * rather than in the minted CASH keeps the mint at exactly the buyer's target.
+ * the estimate is structurally short: the runtime prices delivery in the asset at what the native
+ * sells for through the pool, while the program buys the native, so the quote is under the charge
+ * by twice the pool's fee, 0.6%, and an exact allowance fails the transfer with NotHoldingFees.
+ * The program ends with RefundSurplus and a DepositAsset to the account, since whatever is left in
+ * the holding when a program ends is trapped, and the dry run refuses a program that would trap.
+ * Paying the fees in the external rather than in the minted CASH keeps the mint at exactly the
+ * buyer's target.
  *
  * The asset-fed pool tier has a third shape (`buildAssetFundingProgram`): the account holds an
  * asset with a native pool and no PSM to mint from, so the program exchanges it twice inside the
  * holding, asset to native and native to CASH, one hop each because the runtime's exchanger takes
  * a single pair, and then sends the CASH as the pool tier does. Its fees follow the PSM shape:
  * paid in the asset, cushioned once with FEE_MARGIN_BPS, the unspent part refunded to an account
- * kept alive by its min_balance.
+ * kept alive by its min_balance. Its delivery fee is paid through the asset's pool after the first
+ * exchange has moved it, so it is priced at the price that exchange leaves.
  *
  * The dotUSD tier has a fourth shape (`buildDotUsdFundingProgram`): the account holds the
  * underlying itself, so the program moves it to People with no exchange and no mint. Its fees
@@ -179,6 +180,10 @@ export interface AssetHubProgramApi extends AssetHubAssetReads, AssetHubFeeQuote
         Utility: { batch_all(args: { calls: Call[] }): ProgramTx };
     };
     apis: AssetHubFeeQuotes["apis"] & {
+        AssetConversionApi: {
+            /** What the pool of the two assets holds of each, in the order given. */
+            get_reserves(first: Location, second: Location): Promise<readonly bigint[] | undefined>;
+        };
         XcmPaymentApi: {
             query_xcm_weight(message: VersionedXcm): Promise<RuntimeResult<Weight>>;
             query_weight_to_asset_fee(
@@ -965,7 +970,10 @@ export function estimateFundingProgramFees(args: {
 export interface AssetLegFees {
     /** Local XCM execution fee, in the asset. */
     localExternal: bigint;
-    /** Delivery fee for the forwarded program, in the asset. */
+    /**
+     * Delivery fee for the forwarded program, in the asset. Only the asset-fed pool tier prices it
+     * after its own exchange; the other tiers take the runtime's figure.
+     */
     deliveryExternal: bigint;
     /** The allowance the program carries: the XCM's own fees with the cushion on top. */
     feeAllowanceExternal: bigint;
@@ -1023,6 +1031,16 @@ export async function minBalanceOf(
 }
 
 /**
+ * What `fee`, a native cost priced in an asset at a pool holding `reserve` of it, costs once
+ * `spend` more of the asset is in the pool: ((reserve + spend) / reserve)² as much, rounded up.
+ * `reserve` must be positive.
+ */
+export function pricedAfterSpend(fee: bigint, reserve: bigint, spend: bigint): bigint {
+    const after = reserve + spend;
+    return (fee * after * after + reserve * reserve - 1n) / (reserve * reserve);
+}
+
+/**
  * Every cost of the asset-fed pool tier's program, measured against the program itself: all in the
  * asset, the dispatch in the native as well. Fails when the runtime declines a read, and with
  * `DepositBelowFeesError` when the deposit does not cover what is held back.
@@ -1035,7 +1053,8 @@ export function estimateAssetProgramFees(args: {
     beneficiaryHex: string;
     /**
      * The asset the program is carved from, at its real magnitude: the dispatch fee has a per-byte
-     * component and compact-encoded amounts change length with magnitude.
+     * component and compact-encoded amounts change length with magnitude. The delivery fee is
+     * priced for all of it going into the asset's pool, so a rough figure will not do.
      */
     depositAsset: bigint;
     /**
@@ -1123,13 +1142,18 @@ export function estimateAssetProgramFees(args: {
                 args.beneficiaryHex,
                 args.transfer,
             );
-        const deliveryExternal = await priceDelivery(
-            args.api,
-            args.network,
-            forwarded,
-            args.asset,
-            what,
-        );
+        // The runtime prices delivery at the pool as it stands. The program pays it after the
+        // dispatch fee, the local fee and the exchange have put nearly the whole deposit into the
+        // same pool.
+        const [deliveryNow, reserves] = await Promise.all([
+            priceDelivery(args.api, args.network, forwarded, args.asset, what),
+            args.api.apis.AssetConversionApi.get_reserves(NATIVE, args.asset),
+        ]);
+        const assetReserve = reserves?.[1] ?? 0n;
+        if (assetReserve === 0n) {
+            throw new CashConversionError(`${what}: the asset's pool holds no reserves`);
+        }
+        const deliveryExternal = pricedAfterSpend(deliveryNow, assetReserve, args.depositAsset);
 
         // Price the dispatch against the program carrying the final amounts and the declared
         // weight, so the charge it predicts is the charge the submitted call pays. The dispatch fee
