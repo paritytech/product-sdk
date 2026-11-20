@@ -289,6 +289,8 @@ const scriptedPeople = (opts: {
     trap?: bigint;
     /** The CASH People's trap holds for the account, keyed as the chain keys it. */
     trapped?: () => bigint | null;
+    /** The events of People's finalized block. */
+    events?: () => unknown[];
     held: (who: string, at: BlockTag) => Promise<bigint>;
 }) => ({
     query: {
@@ -303,7 +305,7 @@ const scriptedPeople = (opts: {
                 },
             },
         },
-        System: { Events: { getValue: async () => [] } },
+        System: { Events: { getValue: async () => opts.events?.() ?? [] } },
         Assets: {
             Account: {
                 getValue: async (asset: Location, who: string, options?: { at?: string }) => {
@@ -583,6 +585,8 @@ function scriptedWorld(
         loseAnswer: (opts.loseAnswer ?? null) as LoseAnswer | null,
         /** The CASH People's trap holds for the account. */
         trapped: null as bigint | null,
+        /** The events of People's finalized block. */
+        peopleEvents: [] as unknown[],
         /** A dropped program, for the test to land when it chooses. */
         lost: null as (() => Outcome) | null,
         txs: [] as Array<{ call: string; args: ExecuteArgs; options: unknown; watch: WatchLog }>,
@@ -625,6 +629,7 @@ function scriptedWorld(
         error: () => opts.peopleDryRunError,
         trap: opts.trapOnPeople,
         trapped: () => state.trapped,
+        events: () => state.peopleEvents,
         held: people.read,
     });
     // The program as the runtime runs it. The dispatch fee is charged whatever happens. On success
@@ -1087,6 +1092,8 @@ function scriptedAssetPoolWorld(
         assetReserve?: bigint;
         /** The asset pool's rate at inclusion, in basis points of the sizing rate, when it differs. */
         assetAtSubmitBps?: bigint;
+        /** The CASH pool's price at inclusion, in basis points of the sizing rate, when it differs. */
+        cashAtSubmitBps?: bigint;
         /** The pool's price in the asset for the submitted program's dispatch fee, when it differs from the estimate's. */
         dispatchOnProgram?: bigint;
         /** What the dispatch is charged at the submit, when it differs from the price. */
@@ -1115,6 +1122,8 @@ function scriptedAssetPoolWorld(
         dispatchAtSubmit: opts.dispatchAtSubmit,
         /** The asset pool's rate at inclusion, applied on every real submit while set. */
         assetAtSubmitBps: opts.assetAtSubmitBps,
+        /** The CASH pool's price at inclusion, applied on every real submit while set. */
+        cashAtSubmitBps: opts.cashAtSubmitBps,
         assetAh: 0n,
         cashOnPeople: 0n,
         inFlight: 0n,
@@ -1157,6 +1166,9 @@ function scriptedAssetPoolWorld(
         if (give !== withdraw - payFees.fun.value) return { error: incomplete(2, "NoDeal") };
         if (!atDryRun && state.assetAtSubmitBps !== undefined) {
             state.assetBps = state.assetAtSubmitBps;
+        }
+        if (!atDryRun && state.cashAtSubmitBps !== undefined) {
+            state.priceBps = state.cashAtSubmitBps;
         }
         const nativeOut = nativeOutFor(give);
         if (nativeOut < first!.want[0]!.fun.value) return { error: incomplete(2, "NoDeal") };
@@ -1676,12 +1688,14 @@ describe("tickOnce", () => {
         // The fee allowance is exactly the measured local plus delivery fee.
         const payFees = instruction(args, "PayFees") as { asset: Fungible };
         expect(payFees.asset.fun.value).toBe(PAYFEES);
-        // Everything the fees leave is given, however far past the quote for the target, and the
-        // floor is the requirement itself.
+        // Everything the fees leave is given, however far past the quote for the target. With that
+        // surplus the floor is the quote for the whole spend less the slippage `drive` passes, so
+        // the surplus converts at the quoted price too.
         const exchange = exchangeOf(args);
-        expect(exchange.give.value[0]!.fun.value).toBe(FUND - OVERHEAD);
-        expect(exchange.give.value[0]!.fun.value).toBeGreaterThan(MAX_IN);
-        expect(exchange.want[0]!.fun.value).toBe(BUY);
+        const given = FUND - OVERHEAD;
+        expect(exchange.give.value[0]!.fun.value).toBe(given);
+        expect(given).toBeGreaterThan(MAX_IN);
+        expect(exchange.want[0]!.fun.value).toBe((((given * BUY) / QUOTED) * 9_800n) / 10_000n);
         expect(exchange.maximal).toBe(true);
         const transfer = instruction(args, "InitiateTransfer") as {
             destination: { interior: { value: { value: number } } };
@@ -1932,6 +1946,38 @@ describe("tickOnce", () => {
         );
         // Nothing converts again while the trap stands.
         expect(world.state.txs.map((t) => t.call)).toEqual(["convert"]);
+    });
+
+    // Anyone can trap a unit of CASH of their own under the account's key while its own is on the
+    // way, and People says so in an event.
+    it("waits for the arrival past a trap event under the account's key that is far short of what the program had to land", async () => {
+        const world = scriptedWorld({ arrivalAfterReads: 3 });
+        world.state.nativeAh = MAX_IN + KEEP;
+        const state = freshTickState();
+        await drive(world, 1, state); // the submit
+        world.state.peopleEvents = [
+            {
+                event: {
+                    type: "PolkadotXcm",
+                    value: {
+                        type: "AssetsTrapped",
+                        value: {
+                            hash: trapKey(CODECS, NETWORK, BENEFICIARY_HEX, 1n),
+                            assets: {
+                                type: "V5",
+                                value: [
+                                    {
+                                        id: NETWORK.cash.locationOnPeople,
+                                        fun: { type: "Fungible", value: 1n },
+                                    },
+                                ],
+                            },
+                        },
+                    },
+                },
+            },
+        ];
+        expect((await drive(world, 1, state)).steps).toEqual(["await-arrival"]);
     });
 
     it("names the failed instruction on a rejection, keeps the deposit native, and retries with fresh estimates", async () => {
@@ -2584,10 +2630,31 @@ describe("tickOnce on the pool tier fed with an asset", () => {
         const run = await driveAsset(world, 4);
         expect(run.steps).toEqual(["convert", "done"]);
         const spend = deposit - DISPATCH_ASSET - HELD_BACK;
-        const [first] = exchangesOf(world.state.txs[0]!.args);
+        const [first, second] = exchangesOf(world.state.txs[0]!.args);
         expect((first!.give.value as Fungible[])[0]!.fun.value).toBe(spend);
+        // With a surplus the second exchange is held to its own quote less the slippage, so the
+        // surplus converts at the quoted price too.
+        expect(second!.want[0]!.fun.value).toBe((cashForAsset(spend) * 9_800n) / 10_000n);
+        expect(second!.want[0]!.fun.value).toBeGreaterThan(BUY);
         expect(world.state.assetAh).toBe(MIN_BALANCE + ALLOWANCE - FEES_ASSET);
         expect(world.state.cashOnPeople).toBe(cashForAsset(spend) - BUFFER);
+    });
+
+    it("retries a second exchange that missed the floor a surplus raised, without counting it towards the hold", async () => {
+        const world = scriptedAssetPoolWorld({ cashAtSubmitBps: 10_300n, arrivalAfterReads: 1 });
+        world.state.assetAh = ASSET_DEPOSIT + 1_000_000n;
+        const state = freshTickState();
+        const attempt = () => driveAsset(world, 2, state, { maxProgramRejections: 1 });
+        const missed = await attempt().catch((e: unknown) => e);
+        expect(missed).not.toBeInstanceOf(FundingHeldError);
+        expect(missed).toMatchObject({
+            message: "asset program dispatch rejected: ExchangeAsset #2 failed with NoDeal",
+        });
+        expect(state).toMatchObject({ rejections: 0, lastRejection: null });
+
+        // The pool stays where it moved to: the next tick takes a fresh quote and converts.
+        world.state.cashAtSubmitBps = undefined;
+        expect((await attempt()).steps).toEqual(["convert", "done"]);
     });
 
     it("converts a deposit asked with headroom after the CASH pool moved 0.8% against it, fails before the submit past the headroom, and waits at the gate far past it", async () => {
@@ -4009,20 +4076,48 @@ describe("an account held to the pool's quote", () => {
         expect(exchange.want[0]!.fun.value).toBe((quoted * 9_800n) / 10_000n);
     });
 
-    it("lets a move past that share fail at inclusion, where the token target alone would fill", async () => {
-        const held = scriptedWorld({ priceAtSubmitBps: 10_300n });
-        held.state.nativeAh = FUND;
-        await expect(
-            drive(held, 1, freshTickState(), POOL, NATIVE_TERMS, heldTo(200n)),
-        ).rejects.toThrow(/NoDeal/);
+    it("lets a move past that share fail at inclusion, and counts the miss towards the hold", async () => {
+        const world = scriptedWorld({ priceAtSubmitBps: 10_300n });
+        world.state.nativeAh = FUND;
+        const state = freshTickState();
+        await expect(drive(world, 1, state, POOL, NATIVE_TERMS, heldTo(200n))).rejects.toThrow(
+            /NoDeal/,
+        );
         // Rolled back whole: only the dispatch fee left the account.
-        expect(held.state.nativeAh).toBe(FUND - DISPATCH);
-
-        const unheld = scriptedWorld({ priceAtSubmitBps: 10_300n });
-        unheld.state.nativeAh = FUND;
-        const run = await drive(unheld, 1, freshTickState(), POOL, NATIVE_TERMS, {
-            target: TOKEN_TARGET,
+        expect(world.state.nativeAh).toBe(FUND - DISPATCH);
+        expect(state).toMatchObject({
+            rejections: 1,
+            lastRejection: "ExchangeAsset failed with NoDeal",
         });
-        expect(run.steps).toEqual(["convert"]);
+    });
+});
+
+describe("a deposit that carries more than the target needs", () => {
+    // With the target alone as the floor, whoever moved the pool around the exchange could keep
+    // everything above it. The floor follows the quote instead, less the slippage share.
+    it("fails at inclusion when the pool moves past the slippage share, and is retried without counting towards the hold", async () => {
+        const world = scriptedWorld({ priceAtSubmitBps: 10_300n });
+        world.state.nativeAh = FUND;
+        const state = freshTickState();
+        const attempt = () =>
+            drive(world, 1, state, POOL, NATIVE_TERMS, { maxProgramRejections: 1 });
+        const missed = await attempt().catch((e: unknown) => e);
+        expect(missed).not.toBeInstanceOf(FundingHeldError);
+        expect(missed).toMatchObject({
+            message: "funding program dispatch rejected: ExchangeAsset failed with NoDeal",
+        });
+        // Rolled back whole: only the dispatch fee left the account.
+        expect(world.state.nativeAh).toBe(FUND - DISPATCH);
+        expect(state).toMatchObject({ rejections: 0, lastRejection: null });
+
+        // The pool stays where it moved to: the next tick takes a fresh quote and converts.
+        world.state.priceAtSubmitBps = undefined;
+        expect((await attempt()).steps).toEqual(["convert"]);
+    });
+
+    it("fills when the pool moves by less than the slippage share", async () => {
+        const world = scriptedWorld({ priceAtSubmitBps: 10_150n });
+        world.state.nativeAh = FUND;
+        expect((await drive(world, 1)).steps).toEqual(["convert"]);
     });
 });

@@ -129,7 +129,8 @@ function peopleApi(traps: Record<string, number>, events: unknown[] = []) {
 
 const EARMARK = 1_000n;
 
-const find = (api: never, sent: bigint, span: bigint) =>
+/** Looks for the trap of a program that sent `sent` and had to land `mustLand`, all of it by default. */
+const find = (api: never, sent: bigint, span: bigint, mustLand = sent) =>
     findTrap({
         peopleApi: api,
         codecs: CODECS,
@@ -137,6 +138,7 @@ const find = (api: never, sent: bigint, span: bigint) =>
         claimerHex: CLAIMER_HEX,
         sent,
         span,
+        mustLand,
     }).then(unwrapOk);
 
 const trappedEvent = (origin: unknown, amount: bigint, hash: string) => ({
@@ -228,11 +230,10 @@ describe("findTrap", () => {
         expect(await find(peopleApi({ [claimed]: 0 }).api, AMOUNT, EARMARK)).toBeNull();
     });
 
-    it("falls back to the finalized block's AssetsTrapped event naming the claimer, which carries the exact amount", async () => {
-        const other = `0x${"09".repeat(32)}`;
-        const hash = `0x${"ab".repeat(32)}`;
+    it("falls back to the finalized block's AssetsTrapped event filed under the claimer's key, which carries the exact amount", async () => {
+        const hash = key(CLAIMER_HEX, AMOUNT - 7n);
         const { api, reads } = peopleApi({}, [
-            trappedEvent(claimerOrigin(other), 1n, `0x${"cd".repeat(32)}`),
+            trappedEvent(claimerOrigin(`0x${"09".repeat(32)}`), 1n, `0x${"cd".repeat(32)}`),
             trappedEvent(claimerOrigin(CLAIMER_HEX), AMOUNT - 7n, hash),
         ]);
         expect(await find(api, AMOUNT, EARMARK)).toEqual({ amount: AMOUNT - 7n, key: hash });
@@ -242,13 +243,54 @@ describe("findTrap", () => {
         ]);
     });
 
-    it("matches the claimer's account whatever case the event prints its hex in", async () => {
-        const hash = `0x${"ab".repeat(32)}`;
+    // Any account can make People emit the event with another account as its origin.
+    it("ignores an event that names the claimer as its origin and is filed under another key", async () => {
+        const anothers = key(`0x${"09".repeat(32)}`, AMOUNT);
+        const { api } = peopleApi({}, [
+            trappedEvent(claimerOrigin(CLAIMER_HEX), AMOUNT, anothers),
+            trappedEvent(claimerOrigin(CLAIMER_HEX), AMOUNT, key(CLAIMER_HEX, AMOUNT + 1n)),
+        ]);
+        expect(await find(api, AMOUNT, EARMARK)).toBeNull();
+    });
+
+    // Any account can trap CASH of its own under the claimer's key, for as little as a unit.
+    it("ignores an event under the claimer's key that is short of what had to land by more than the span", async () => {
+        const mustLand = AMOUNT - 100n;
+        const short = mustLand - EARMARK - 1n;
+        const forged = peopleApi({}, [
+            trappedEvent(claimerOrigin(CLAIMER_HEX), 1n, key(CLAIMER_HEX, 1n)),
+            trappedEvent(claimerOrigin(CLAIMER_HEX), short, key(CLAIMER_HEX, short)),
+        ]);
+        expect(await find(forged.api, AMOUNT, EARMARK, mustLand)).toBeNull();
+
+        const atTheEdge = short + 1n;
+        const real = peopleApi({}, [
+            trappedEvent(claimerOrigin(CLAIMER_HEX), atTheEdge, key(CLAIMER_HEX, atTheEdge)),
+        ]);
+        expect(await find(real.api, AMOUNT, EARMARK, mustLand)).toEqual({
+            amount: atTheEdge,
+            key: key(CLAIMER_HEX, atTheEdge),
+        });
+    });
+
+    it("finds an event far above the amount sent, past where the scan of the keys looks", async () => {
+        const far = AMOUNT + TRAP_SCAN_MAX;
+        const { api } = peopleApi({}, [
+            trappedEvent(claimerOrigin(CLAIMER_HEX), far, key(CLAIMER_HEX, far)),
+        ]);
+        expect(await find(api, AMOUNT, EARMARK)).toEqual({
+            amount: far,
+            key: key(CLAIMER_HEX, far),
+        });
+    });
+
+    it("matches the key whatever case the event prints its hash in", async () => {
+        const hash = key(CLAIMER_HEX, AMOUNT);
         const { api } = peopleApi({}, [
             trappedEvent(
-                claimerOrigin(CLAIMER_HEX.toUpperCase().replace("0X", "0x")),
+                claimerOrigin(CLAIMER_HEX),
                 AMOUNT,
-                hash,
+                hash.toUpperCase().replace("0X", "0x"),
             ),
         ]);
         expect(await find(api, AMOUNT, EARMARK)).toEqual({ amount: AMOUNT, key: hash });

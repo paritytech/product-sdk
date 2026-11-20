@@ -54,7 +54,13 @@
  * THE SAME PAID REJECTION SEVERAL TIMES IN A ROW HOLDS THE RUN. After `maxProgramRejections`
  * rejections with the same answer the run is held with the deposit on the account. A different
  * answer, or a program that lands, starts the count over. A dry run's refusal costs nothing and
- * is not counted.
+ * is not counted. Nor is an exchange into CASH that filled under a floor the slippage share
+ * raised above the target: the pool moved under a surplus, and the next tick takes a fresh quote.
+ *
+ * A SURPLUS CONVERTS AT THE QUOTED PRICE. On the pool tiers the exchange into CASH must return the
+ * target, or the pool's quote for what is converted less the slippage share where that is more.
+ * With the target alone as the floor, whoever moved the pool around the exchange could keep
+ * everything a deposit carries above what the target needs.
  *
  * THE DISPATCH FEE IS PRICED ON THE PROGRAM THAT GOES OUT. The fee grows with the transaction's
  * length, so a probe can price it short. The submit prices the program it sends and
@@ -289,20 +295,51 @@ export function decideStep(balances: FundingBalances, targets: FundingTargets): 
 }
 
 /**
- * The least an exchange may fill: the target, or the pool's quote for what is converted less
- * `quoteFloorBps` of it when that is more. For an account whose target is a token one and does
- * not bound the price.
+ * The least an exchange may fill: the target, or the pool's quote for what is converted less the
+ * share `shareBps` of it when that is more. The target alone when no share is given, or one that
+ * is not between 0 and 9999 basis points.
  */
 export function exchangeFloor(
     target: bigint,
     quoted: bigint,
-    quoteFloorBps: bigint | undefined,
+    shareBps: bigint | undefined,
 ): bigint {
-    if (quoteFloorBps === undefined || quoteFloorBps < 0n || quoteFloorBps >= 10_000n) {
-        return target;
-    }
-    const held = (quoted * (10_000n - quoteFloorBps)) / 10_000n;
+    if (shareBps === undefined || shareBps < 0n || shareBps >= 10_000n) return target;
+    const held = (quoted * (10_000n - shareBps)) / 10_000n;
     return held > target ? held : target;
+}
+
+/**
+ * How a rejection reads when the exchange into CASH filled under its floor: the native pool
+ * tier's only exchange, and the asset-fed pool tier's second.
+ */
+const POOL_EXCHANGE_MISSED = "ExchangeAsset failed with NoDeal";
+const ASSET_EXCHANGE_MISSED = "ExchangeAsset #2 failed with NoDeal";
+
+/** The least an exchange into CASH may fill, and the rejection that missing it gives. */
+interface ExchangeFloor {
+    amount: bigint;
+    /**
+     * The rejection that is retried without counting towards the hold. Set when the slippage share
+     * alone put the floor above the target, so missing it is the pool moving under a surplus.
+     */
+    spared: string | null;
+}
+
+/**
+ * The floor of a pool tier's exchange into CASH: the target, or the pool's quote less a share of
+ * it where a surplus puts that higher, so the surplus converts at the quoted price too. The share
+ * is `quoteFloorBps` where the caller gives one and `slippageBps` otherwise.
+ */
+function exchangeFloorFor(
+    input: TickInput,
+    target: bigint,
+    quoted: bigint,
+    missed: string,
+): ExchangeFloor {
+    const amount = exchangeFloor(target, quoted, input.quoteFloorBps ?? input.slippageBps);
+    const raisedBySlippage = input.quoteFloorBps === undefined && amount > target;
+    return { amount, spared: raisedBySlippage ? missed : null };
 }
 
 /**
@@ -419,15 +456,16 @@ export interface TickInput {
     /** What the conversion is held to, as `sizeFunding` or `quoteDepositValue` gave it. */
     terms: ConversionTerms;
     /**
-     * How far below its quote the asset-fed pool tier's first exchange may fill, in basis points
-     * from 0 to 9999.
+     * How far below its quote a pool exchange may fill, in basis points from 0 to 9999: the
+     * asset-fed pool tier's first exchange, and each pool tier's exchange into CASH where the
+     * quote less this share is more than the target. A fill that misses a floor this share raised
+     * above the target is retried without counting towards the hold.
      */
     slippageBps: bigint;
     /**
-     * On the pool tier fed with the native, holds the exchange to the pool's quote for what is
-     * converted less this share of it, in basis points from 0 to 9999, when that is more than the
-     * target. For an account whose target is a token one and bounds no price. Absent: the target
-     * alone is the floor.
+     * The share the exchange into CASH is held to in place of `slippageBps`, in basis points from
+     * 0 to 9999. For an account whose target is a token one and bounds no price: a fill that
+     * misses this floor counts towards the hold as any other rejection does.
      */
     quoteFloorBps?: bigint;
     /**
@@ -569,8 +607,12 @@ function rejected(
     what: string,
     dispatchError: unknown,
     execArgs: ExecuteArgs,
+    floor?: ExchangeFloor,
 ): never {
     const answer = describeDispatchError(dispatchError, execArgs);
+    // The pool moved under a surplus: the next tick takes a fresh quote, and nothing is counted.
+    if (answer === floor?.spared)
+        throw new CashConversionError(`${what} dispatch rejected: ${answer}`);
     state.rejections = answer === state.lastRejection ? state.rejections + 1 : 1;
     state.lastRejection = answer;
     if (state.rejections >= input.maxProgramRejections) {
@@ -764,6 +806,7 @@ async function dryRunAndSubmit(
     what: string,
     execArgs: ExecuteArgs,
     options: TxOptions | undefined,
+    floor?: ExchangeFloor,
 ): Promise<void> {
     const { landed, received } = await reader(input)(
         dryRunFundingProgram({
@@ -781,7 +824,7 @@ async function dryRunAndSubmit(
     state.peopleFeeCash = received - landed;
     const tx = input.api.tx.PolkadotXcm.execute(execArgs);
     const included = await submitConversion(input, state, balances, tx, options, what);
-    if (!included.ok) rejected(input, state, what, included.dispatchError, execArgs);
+    if (!included.ok) rejected(input, state, what, included.dispatchError, execArgs, floor);
 }
 
 /** A pool's price for what a deposit converts. None means the pool is missing, which no retry mends until it exists. */
@@ -803,10 +846,11 @@ function clearingTarget(cashOut: bigint, buyNow: bigint): bigint {
 /**
  * The pool tier fed with the native: withdraw the whole balance less the dispatch fee, pay the
  * program's fees in the native, exchange the rest inside the holding and send the result. The
- * exchange's floor is the requirement itself, or a share of the pool's quote where
- * `quoteFloorBps` asks for one, so anything the pool returns above it lands as extra CASH. The
- * program is built with the estimate's dispatch figure, then priced itself and built again if the
- * fee moved, since a floor of another length is a transaction of another length.
+ * exchange's floor is the requirement itself, or a share of the pool's quote where a surplus puts
+ * that higher, so the surplus converts at the quoted price and what the pool returns above the
+ * floor lands as extra CASH. The program is built with the estimate's dispatch figure, then priced
+ * itself and built again if the fee moved, since a floor of another length is a transaction of
+ * another length.
  */
 async function swapThroughNativePool(conversion: Conversion): Promise<void> {
     const { input, balances, buyNow, earmark } = conversion;
@@ -827,6 +871,7 @@ async function swapThroughNativePool(conversion: Conversion): Promise<void> {
         }),
         `${what} fee estimate`,
     );
+    let floor: ExchangeFloor = { amount: buyNow, spared: null };
     const carve = async (dispatchFee: bigint) => {
         const spend = convertibleOf({
             what,
@@ -843,10 +888,11 @@ async function swapThroughNativePool(conversion: Conversion): Promise<void> {
             ),
             buyNow,
         );
+        floor = exchangeFloorFor(input, buyNow, quoted, POOL_EXCHANGE_MISSED);
         return buildFundingProgram({
             withdrawNative: spend + fees.payFeesNative,
             payFeesNative: fees.payFeesNative,
-            minUnderlyingOut: exchangeFloor(buyNow, quoted, input.quoteFloorBps),
+            minUnderlyingOut: floor.amount,
             remoteFeesCash: earmark,
             beneficiaryHex: input.beneficiaryHex,
             network,
@@ -862,7 +908,7 @@ async function swapThroughNativePool(conversion: Conversion): Promise<void> {
     );
     if (dispatchNative !== fees.dispatchNative) execArgs = await carve(dispatchNative);
     // The dispatch fee is paid in the native.
-    await dryRunAndSubmit(conversion, what, execArgs, undefined);
+    await dryRunAndSubmit(conversion, what, execArgs, undefined, floor);
 }
 
 /**
@@ -881,6 +927,7 @@ async function swapThroughAssetPool(
     const read = reader(input);
     const asset = route.external;
     const what = "asset program";
+    let floor: ExchangeFloor = { amount: buyNow, spared: null };
     const carve = async (dispatchFee: bigint) => {
         const spend = convertibleOf({
             what,
@@ -892,14 +939,15 @@ async function swapThroughAssetPool(
             await read(quoteCashForAsset(api, network, asset, spend), "pool quotes"),
         );
         clearingTarget(quoted.cashOut, buyNow);
+        floor = exchangeFloorFor(input, buyNow, quoted.cashOut, ASSET_EXCHANGE_MISSED);
         return buildAssetFundingProgram({
             asset,
             withdrawAsset: spend + fees.feeAllowanceExternal,
             payFeesAsset: fees.feeAllowanceExternal,
-            // The first exchange's floor is its quote less the slippage; the second's is the
-            // requirement itself.
+            // The first exchange's floor is its quote less the slippage. The second's is the
+            // requirement, or its own quote less the share where a surplus puts that higher.
             minNativeOut: (quoted.nativeOut * (10_000n - input.slippageBps)) / 10_000n,
-            minUnderlyingOut: buyNow,
+            minUnderlyingOut: floor.amount,
             remoteFeesCash: earmark,
             beneficiaryHex: input.beneficiaryHex,
             network,
@@ -916,7 +964,7 @@ async function swapThroughAssetPool(
         execArgs = await carve(priced.dispatchExternal);
     }
     // The dispatch fee is charged in the asset, the one thing the account holds.
-    await dryRunAndSubmit(conversion, what, execArgs, { asset });
+    await dryRunAndSubmit(conversion, what, execArgs, { asset }, floor);
 }
 
 /**
@@ -1124,6 +1172,8 @@ async function tick(input: TickInput, state: TickState): Promise<TickOutcome> {
                 claimerHex: input.beneficiaryHex,
                 sent: state.sentToPeople,
                 span: trapScanSpan(state.peopleFeeCash),
+                // What the program's dry run had to land before it was submitted.
+                mustLand: input.target - state.peopleAtXcm,
             }),
             "trap read",
         );

@@ -16,7 +16,10 @@
  * The encoding comes from the chain's own codecs: the AssetsTrapped event carries the hash, the
  * origin and the assets in that order, so the pair's encoding is the event payload past the hash.
  * The event itself is the second way to find a trap, exact whatever was charged, but it is only in
- * the block it happened in, which a worker asleep then never sees.
+ * the block it happened in, which a worker asleep then never sees. Any account can make People emit
+ * one with another account as its origin, and can trap CASH of its own under another account's
+ * key, so an event counts only when its hash is the key the account and the event's amount give,
+ * and its amount is about what the program had to land.
  */
 import type { Result } from "@parity/result";
 import { Blake2256 } from "@polkadot-api/substrate-bindings";
@@ -85,18 +88,6 @@ export function trapKey(
     return toHex(Blake2256(payload.subarray(32)));
 }
 
-type EventJunction = { type: string; value?: { type?: string; value?: { id?: unknown } } };
-
-/** Whether `origin`, as an event carries it, is `claimerHex` as its own signed origin. */
-function namesClaimer(origin: unknown, claimerHex: string): boolean {
-    const location = origin as { parents?: number; interior?: EventJunction };
-    if (location.parents !== 0 || location.interior?.type !== "X1") return false;
-    const junction = location.interior.value;
-    if (junction?.type !== "AccountId32") return false;
-    const id = junction.value?.id;
-    return typeof id === "string" && id.toLowerCase() === claimerHex.toLowerCase();
-}
-
 /** The amount of the one fungible asset a trap event names, if it is one. */
 function trappedAmountOf(assets: unknown): bigint | null {
     const list = (assets as { value?: Array<{ fun?: { type?: string; value?: bigint } }> }).value;
@@ -126,9 +117,9 @@ export function trapScanSpan(peopleFee: bigint | null): bigint {
 /**
  * The trap holding the CASH sent for `claimerHex`, read from People at its finalized block: the
  * entry whose key one of the amounts within `span` of `sent` gives, or the AssetsTrapped event of
- * that block naming the claimer. The scan looks above `sent` as well as below: while the figure is
- * still the dry run's, the pool may have filled more or less than it saw. Null when neither shows
- * one.
+ * that block filed under the claimer's key and no more than `span` short of `mustLand`, what the
+ * program had to land. The scan looks above `sent` as well as below: while the figure is still the
+ * dry run's, the pool may have filled more or less than it saw. Null when neither shows one.
  */
 export function findTrap(args: {
     peopleApi: PeopleTrapReads;
@@ -137,6 +128,7 @@ export function findTrap(args: {
     claimerHex: string;
     sent: bigint;
     span: bigint;
+    mustLand: bigint;
 }): Promise<Result<Trap | null, CashConversionError>> {
     return attempt(async () => {
         // Read at the finalized block, as the arrival is: a trap ends the conversion for good, and
@@ -162,14 +154,15 @@ export function findTrap(args: {
         for (const record of events) {
             const event = record.event as { type: string; value: { type: string; value: unknown } };
             if (event.type !== "PolkadotXcm" || event.value.type !== "AssetsTrapped") continue;
-            const { hash, origin, assets } = event.value.value as {
-                hash: HexString;
-                origin: unknown;
-                assets: unknown;
-            };
-            if (!namesClaimer(origin, args.claimerHex)) continue;
+            const { hash, assets } = event.value.value as { hash: HexString; assets: unknown };
             const amount = trappedAmountOf(assets);
-            if (amount !== null) return { amount, key: hash };
+            // The origin an event names proves nothing, and neither does a trap under the
+            // claimer's key alone. The hash must be the key this claimer and this amount of CASH
+            // give, and the amount within People's charge of what the program had to land, so a
+            // trap anyone else files there costs them that much.
+            if (amount === null || amount + args.span < args.mustLand) continue;
+            const key = trapKey(args.codecs, args.network, args.claimerHex, amount);
+            if (key.toLowerCase() === hash.toLowerCase()) return { amount, key };
         }
         return null;
     });
