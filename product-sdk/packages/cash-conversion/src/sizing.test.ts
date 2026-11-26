@@ -52,6 +52,9 @@ const MIN_BALANCE: Record<number, bigint> = { 50000413: 1n, 1337: 70_000n, 1984:
 /** What People charges to run the forwarded program, in CASH. */
 const PEOPLE_CHARGE = 48n;
 const DISPATCH_NATIVE = 20_000_000n;
+const EXISTENTIAL_DEPOSIT = 100_000_000n;
+/** What the native ask carries for an account the chain keeps open. */
+const KEEP_ALIVE = EXISTENTIAL_DEPOSIT + DISPATCH_NATIVE;
 const LOCAL = { native: 21_000_000n, asset: 2_000n };
 const DELIVERY = { native: 300_000_000n, asset: 30_000n };
 /**
@@ -87,6 +90,7 @@ function scriptedChains(
         value: isNative(asset.value) ? figures.native : figures.asset,
     });
     const api = {
+        constants: { Balances: { ExistentialDeposit: async () => EXISTENTIAL_DEPOSIT } },
         query: {
             Assets: {
                 Asset: {
@@ -405,7 +409,7 @@ describe("sizeFunding", () => {
         expect((await size(500n)).askedDeposit).toBe(9_545_505n + 70_000n + 40_202n);
     });
 
-    it("the native pool tier asks the pool's quote with the headroom, and the native its program spends on fees beside it", async () => {
+    it("the native pool tier asks the pool's quote with the headroom, the native its program spends on fees beside it, and what an account the chain keeps open needs on top", async () => {
         const { context, executed } = scriptedChains();
         const sizing = unwrapOk(
             await sizeFunding({
@@ -416,12 +420,14 @@ describe("sizeFunding", () => {
             }),
         );
         // 40,000,212,000 native buys 10,000,053 CASH; 1% over it is 40,400,214,120. Execution
-        // 21,000,000, delivery 300,000,000 and dispatch 20,000,000 are carried beside it.
+        // 21,000,000, delivery 300,000,000 and dispatch 20,000,000 are carried beside it. On top,
+        // and outside what the gate counts, come the existential deposit, which an account the
+        // chain keeps open leaves behind, and the dispatch fee of one refused attempt.
         expect(sizing).toStrictEqual({
             feesIn: "native",
             remoteFeeBuffer: BUFFER,
             keepNativeForFees: 341_000_000n,
-            askedDeposit: 40_400_214_120n + 341_000_000n,
+            askedDeposit: 40_400_214_120n + 341_000_000n + KEEP_ALIVE,
         });
         const probe = executed.at(-1)!;
         expect(withdrawn(probe)).toStrictEqual([40_400_214_120n]);
@@ -433,8 +439,8 @@ describe("sizeFunding", () => {
         const { context } = scriptedChains();
         const size = async (slippageBps: bigint) =>
             unwrapOk(await sizeFunding({ ...context, route: POOL, target: TARGET, slippageBps }));
-        expect((await size(0n)).askedDeposit).toBe(40_000_212_000n + 341_000_000n);
-        expect((await size(500n)).askedDeposit).toBe(42_000_222_600n + 341_000_000n);
+        expect((await size(0n)).askedDeposit).toBe(40_000_212_000n + 341_000_000n + KEEP_ALIVE);
+        expect((await size(500n)).askedDeposit).toBe(42_000_222_600n + 341_000_000n + KEEP_ALIVE);
     });
 
     it("fails, with nothing to fall back to, when a pool gives no price, People will not run the program, or a read does not answer", async () => {
@@ -576,7 +582,7 @@ describe("quoteDepositValue", () => {
         expect(await receive(SLIPPAGE_BPS, 1_000_000n)).toBe(7_000_000n);
     });
 
-    it("sizes back to the deposit: a fresh quote for what it promises, with nothing kept back either way, asks exactly what arrived", async () => {
+    it("sizes back to the deposit: a fresh quote for what it promises, with nothing kept back either way, asks exactly what arrived, beside what the native ask carries for an account kept open", async () => {
         const { context } = scriptedChains();
         const plain = { slippageBps: 0n, claimUnit: 1n };
         for (const [route, deposit] of [
@@ -591,9 +597,9 @@ describe("quoteDepositValue", () => {
             const sizing = unwrapOk(
                 await sizeFunding({ ...context, route, target: landed!.receive, slippageBps: 0n }),
             );
-            expect(sizing.feesIn === "asset" ? sizing.quotedDeposit : sizing.askedDeposit).toBe(
-                deposit,
-            );
+            expect(
+                sizing.feesIn === "asset" ? sizing.quotedDeposit : sizing.askedDeposit - KEEP_ALIVE,
+            ).toBe(deposit);
         }
     });
 

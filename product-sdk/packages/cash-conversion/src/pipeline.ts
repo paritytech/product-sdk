@@ -62,6 +62,14 @@
  * With the target alone as the floor, whoever moved the pool around the exchange could keep
  * everything a deposit carries above what the target needs.
  *
+ * AN ACCOUNT THE CHAIN KEEPS OPEN KEEPS ITS EXISTENTIAL DEPOSIT. The native deposit is what the
+ * account can send (native-balance.ts). An account something holds a consumer reference on, a
+ * holding of another asset for one, cannot be emptied, so the program withdraws what the chain
+ * lets go and the existential deposit stays behind. Such a reference can land after a tick's read
+ * and be gone by the next, so once the chain refused a withdrawal the deposit is read with the
+ * existential deposit held back, whatever the account shows. The top-up is asked with that
+ * deposit and one more dispatch fee on top (sizing.ts), so it still clears the gate then.
+ *
  * THE DISPATCH FEE IS PRICED ON THE PROGRAM THAT GOES OUT. The fee grows with the transaction's
  * length, so a probe can price it short. The submit prices the program it sends and
  * builds it again when the figure moved.
@@ -274,7 +282,10 @@ export type FundingStep = "await-deposit" | "convert" | "await-arrival" | "done"
 
 /** What a tick reads of the account on the two chains. */
 export interface FundingBalances {
-    /** The deposit on Asset Hub, in the asset the route expects. */
+    /**
+     * The deposit on Asset Hub, in the asset the route expects. Of the native, it is what the
+     * account can send.
+     */
     deposit: bigint;
     cashOnPeople: bigint;
 }
@@ -315,6 +326,11 @@ export function exchangeFloor(
  */
 const POOL_EXCHANGE_MISSED = "ExchangeAsset failed with NoDeal";
 const ASSET_EXCHANGE_MISSED = "ExchangeAsset #2 failed with NoDeal";
+/**
+ * How a rejection reads when the chain would not let the native pool tier's program withdraw what
+ * it named. The program withdraws once, so the instruction carries no number.
+ */
+const WITHDRAWAL_REFUSED = "WithdrawAsset failed with FailedToTransactAsset";
 
 /** The least an exchange into CASH may fill, and the rejection that missing it gives. */
 interface ExchangeFloor {
@@ -526,9 +542,12 @@ const readBlockNumber = (input: TickInput, at: BlockTag) =>
         `block number read (${at})`,
     );
 
-const readDepositAt = (input: TickInput, at: BlockTag) =>
+const readDepositAt = (input: TickInput, at: BlockTag, keepAlive = false) =>
     reader(input)(
-        readDeposit(input.api, depositAssetOf(input.route, input.network), input.address, { at }),
+        readDeposit(input.api, depositAssetOf(input.route, input.network), input.address, {
+            at,
+            keepAlive,
+        }),
         `deposit read (${at})`,
     );
 
@@ -623,7 +642,7 @@ function rejected(
 
 /**
  * The last submit's answer was lost, to a worker killed mid-send or to the inclusion bound. The
- * chain says whether it landed: People up, or the account reaped, or the nonce moved with the
+ * chain says whether it landed: People up, or the account emptied, or the nonce moved with the
  * deposit short of what the program needs, and it did. The nonce alone cannot tell, since a
  * program that reaped the account starts its nonce over; the deposit alone cannot either, since a
  * dearer program leaves an intact deposit short. Nothing landed and the nonce unmoved, the same
@@ -844,8 +863,8 @@ function clearingTarget(cashOut: bigint, buyNow: bigint): bigint {
 }
 
 /**
- * The pool tier fed with the native: withdraw the whole balance less the dispatch fee, pay the
- * program's fees in the native, exchange the rest inside the holding and send the result. The
+ * The pool tier fed with the native: withdraw all the account can send less the dispatch fee, pay
+ * the program's fees in the native, exchange the rest inside the holding and send the result. The
  * exchange's floor is the requirement itself, or a share of the pool's quote where a surplus puts
  * that higher, so the surplus converts at the quoted price and what the pool returns above the
  * floor lands as extra CASH. The program is built with the estimate's dispatch figure, then priced
@@ -1140,7 +1159,9 @@ async function tick(input: TickInput, state: TickState): Promise<TickOutcome> {
     }
     const buyAmount = input.target + terms.remoteFeeBuffer;
     const [deposit, peopleHeld] = await Promise.all([
-        readDepositAt(input, "finalized"),
+        // What keeps an account open can land after this read and be gone by the next, so a
+        // refused withdrawal holds the existential deposit back whatever the account shows.
+        readDepositAt(input, "finalized", state.lastRejection === WITHDRAWAL_REFUSED),
         cashOnPeopleAt("best"),
     ]);
 

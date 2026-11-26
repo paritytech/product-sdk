@@ -289,16 +289,32 @@ describe("priceNativeFeeIn", () => {
     });
 });
 
-/** An Asset Hub holding the given balances, recording each read with its keys and its block. */
-function fakeBalances(held: { native?: bigint; local?: Record<number, bigint>; foreign?: bigint }) {
+const EXISTENTIAL_DEPOSIT = 100n;
+
+/**
+ * An Asset Hub holding the given balances, recording each read with its keys and its block. With
+ * `consumers`, the chain keeps the account open.
+ */
+function fakeBalances(held: {
+    native?: bigint;
+    consumers?: number;
+    local?: Record<number, bigint>;
+    foreign?: bigint;
+}) {
     const reads: unknown[][] = [];
     const api: AssetHubDepositReads = {
+        constants: { Balances: { ExistentialDeposit: async () => EXISTENTIAL_DEPOSIT } },
         query: {
             System: {
                 Account: {
                     getValue: async (who, options) => {
                         reads.push(["System.Account", who, options]);
-                        return { data: { free: held.native ?? 0n } };
+                        const free = held.native ?? 0n;
+                        return {
+                            consumers: held.consumers ?? 0,
+                            providers: free > 0n ? 1 : 0,
+                            data: { free, reserved: 0n, frozen: 0n },
+                        };
                     },
                 },
             },
@@ -327,7 +343,7 @@ function fakeBalances(held: { native?: bigint; local?: Record<number, bigint>; f
 describe("readDeposit", () => {
     const WHO = "5Account";
 
-    it("reads the native's free balance, a local asset by id and a foreign one by location, each from its own pallet", async () => {
+    it("reads the native the account can send, a local asset by id and a foreign one by location, each from its own pallet", async () => {
         const { api, reads } = fakeBalances({ native: 7n, local: { 1984: 8n }, foreign: 9n });
         expect(unwrapOk(await readDeposit(api, NATIVE, WHO))).toBe(7n);
         expect(unwrapOk(await readDeposit(api, USDT, WHO))).toBe(8n);
@@ -337,6 +353,14 @@ describe("readDeposit", () => {
             ["Assets.Account", 1984, WHO, { at: "best" }],
             ["ForeignAssets.Account", KSM, WHO, { at: "best" }],
         ]);
+    });
+
+    it("leaves the existential deposit out of the native of an account the chain keeps open, and of any account when told to", async () => {
+        const closable = fakeBalances({ native: 700n }).api;
+        const keptOpen = fakeBalances({ native: 700n, consumers: 1 }).api;
+        expect(unwrapOk(await readDeposit(closable, NATIVE, WHO))).toBe(700n);
+        expect(unwrapOk(await readDeposit(keptOpen, NATIVE, WHO))).toBe(600n);
+        expect(unwrapOk(await readDeposit(closable, NATIVE, WHO, { keepAlive: true }))).toBe(600n);
     });
 
     it("is nothing where the account holds none of the asset", async () => {

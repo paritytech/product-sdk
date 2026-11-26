@@ -8,7 +8,9 @@
  *
  * The tiers' costs differ in composition, not just in value. On the pool tier fed with the native,
  * the deposit carries native on top of the pool's quote for the program's dispatch fee and its own
- * fees, and the conversion gate re-reads the pool each time. On the tiers paid in the deposit
+ * fees, and the conversion gate re-reads the pool each time. The ask carries the existential
+ * deposit and one more dispatch fee besides, which the gate does not count: an account the chain
+ * keeps open leaves the first behind (native-balance.ts). On the tiers paid in the deposit
  * asset, the PSM, the asset-fed pool and dotUSD, the dispatch fee and the program's fees are
  * charged in that asset, its min_balance stays on the account, and the deposit the gate waits for
  * is frozen when the top-up is sized: the fees in it are priced through a pool, and re-pricing
@@ -46,6 +48,7 @@ import {
     estimateFundingProgramFees,
     withFeeMargin,
 } from "./funding-program.js";
+import type { ExistentialDepositRead } from "./native-balance.js";
 import { estimatePsmBatchFees, psmMintOut, sizePsmMint } from "./psm-batch.js";
 import { type ConversionRoute, type PsmRoute, isAssetPoolRoute } from "./route.js";
 import type { ConversionNetwork } from "./stack.js";
@@ -91,8 +94,11 @@ export function psmDepositNeeded(cashOut: bigint, route: PsmRoute, fees: Deposit
     return assetDepositNeeded(sizePsmMint(cashOut, route).externalIn, fees);
 }
 
-/** The Asset Hub reads a sizing makes: the programs' own, and both pool quotes. */
-export type SizingApi = AssetHubProgramApi & AssetHubPoolQuotes;
+/**
+ * The Asset Hub reads a sizing makes: the programs' own, both pool quotes, and the existential
+ * deposit.
+ */
+export type SizingApi = AssetHubProgramApi & AssetHubPoolQuotes & ExistentialDepositRead;
 
 /**
  * The plain two-hop quote for `cashOut`: the native that buys it, and the `asset` that buys that
@@ -179,7 +185,11 @@ export type ConversionTerms = NativeTerms | AssetTerms;
 
 /** The sizing of the pool tier fed with the native. */
 export interface NativeSizing extends NativeTerms {
-    /** What the buyer is asked to deposit: the pool's quote with the headroom, and the fee native. */
+    /**
+     * What the buyer is asked to deposit: the pool's quote with the headroom, the fee native, and
+     * what an account the chain keeps open needs on top, the existential deposit and one more
+     * dispatch fee. The conversion gate counts none of that last part.
+     */
     askedDeposit: bigint;
 }
 
@@ -330,11 +340,15 @@ export function sizeFunding(
             }),
         );
         const keepNativeForFees = fees.payFeesNative + fees.dispatchNative;
+        // An account the chain keeps open leaves the existential deposit behind, and the one
+        // attempt the chain may refuse before the pipeline holds that back costs a dispatch fee.
+        const keepAliveNative =
+            (await api.constants.Balances.ExistentialDeposit()) + fees.dispatchNative;
         return {
             feesIn: "native",
             remoteFeeBuffer,
             keepNativeForFees,
-            askedDeposit: nativeInMax + keepNativeForFees,
+            askedDeposit: nativeInMax + keepNativeForFees + keepAliveNative,
         };
     });
 }

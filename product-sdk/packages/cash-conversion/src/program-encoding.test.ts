@@ -148,7 +148,9 @@ function chains(opts: { forwards?: VersionedXcm; lands?: bigint } = {}) {
             System: {
                 Account: {
                     getValue: read("System.Account", assetHub.query.System.Account.args, {
-                        data: { free: 50_000_000_000n },
+                        consumers: 0,
+                        providers: 1,
+                        data: { free: 50_000_000_000n, reserved: 0n, frozen: 0n },
                     }),
                 },
             },
@@ -177,6 +179,7 @@ function chains(opts: { forwards?: VersionedXcm; lands?: bigint } = {}) {
                 },
             },
         },
+        constants: { Balances: { ExistentialDeposit: async () => 100_000_000n } },
         tx: {
             PolkadotXcm: { execute: tx("PolkadotXcm", "execute", assetHub.tx.PolkadotXcm.execute) },
             Psm: { mint: tx("Psm", "mint", assetHub.tx.Psm.mint) },

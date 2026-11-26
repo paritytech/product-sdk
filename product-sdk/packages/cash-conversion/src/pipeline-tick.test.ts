@@ -86,6 +86,7 @@ const OVERHEAD = DISPATCH + PAYFEES;
 const KEEP = OVERHEAD;
 /** An over-funded account. */
 const FUND = QUOTED + MAX_IN + KEEP;
+const EXISTENTIAL_DEPOSIT = 100_000n;
 const EARMARK = destinationEarmark(BUY, BUFFER);
 const POOL: ConversionRoute = { tier: "pool" };
 const NATIVE_TERMS: ConversionTerms = {
@@ -213,6 +214,8 @@ const exchangeOf = (args: ExecuteArgs) =>
         want: Fungible[];
         maximal: boolean;
     };
+const withdrawOf = (args: ExecuteArgs) =>
+    (instruction(args, "WithdrawAsset") as Fungible[])[0]!.fun.value;
 type Exchange = {
     give: { type: string; value: Fungible[] | { type: string; value: { id: unknown } } };
     want: Fungible[];
@@ -571,6 +574,10 @@ function scriptedWorld(
         /** The pool's native price for CASH, in basis points of the sizing-time rate. */
         priceBps: 10_000n,
         nativeAh: 0n,
+        /** Consumer references on the account: with any, the runtime keeps the existential deposit. */
+        consumers: 0,
+        /** The same at inclusion, when it differs from what the reads and the dry runs saw. */
+        consumersAtSubmit: undefined as number | undefined,
         cashOnPeople: 0n,
         inFlight: 0n,
         arrivalIn: 0,
@@ -597,6 +604,9 @@ function scriptedWorld(
     const nativeFor = (out: bigint) => (((out * QUOTED) / BUY) * state.priceBps) / 10_000n;
     /** CASH `nativeIn` buys at the current price. */
     const cashFor = (nativeIn: bigint) => (((nativeIn * BUY) / QUOTED) * 10_000n) / state.priceBps;
+    /** Whether the runtime lets the program withdraw: an account it keeps open is left its deposit. */
+    const mayWithdraw = (withdraw: bigint, fee: bigint, consumers: number) =>
+        consumers === 0 || state.nativeAh - fee - withdraw >= EXISTENTIAL_DEPOSIT;
     // The program as a dry run sees it: at the current price, without the debit, and without the
     // scripted rejection or the price move at inclusion, which only the real submit meets.
     const dryRunCall = (args: ExecuteArgs) => {
@@ -611,6 +621,9 @@ function scriptedWorld(
                 forwarded_xcms: [],
             },
         });
+        if (!mayWithdraw(withdrawOf(args), 0n, state.consumers)) {
+            return rejected(0, "FailedToTransactAsset");
+        }
         if (opts.assetHubDryRunError) return rejected(3, opts.assetHubDryRunError);
         const out = cashFor(give);
         if (out < want) return rejected(2, "NoDeal");
@@ -643,7 +656,7 @@ function scriptedWorld(
             const watch: WatchLog = { open: false, finalityReported: false };
             state.txs.push({ call: "convert", args, options, watch });
             const txHash = `0x${state.txs.length.toString(16).padStart(64, "0")}`;
-            const withdraw = (instruction(args, "WithdrawAsset") as Fungible[])[0]!.fun.value;
+            const withdraw = withdrawOf(args);
             const exchange = exchangeOf(args);
             const give = exchange.give.value[0]!.fun.value;
             const want = exchange.want[0]!.fun.value;
@@ -657,6 +670,10 @@ function scriptedWorld(
                 }
                 // The fee is charged first, and the program cannot withdraw what it took.
                 if (withdraw + dispatch > state.nativeAh) {
+                    state.nativeAh -= dispatch;
+                    return { ok: false, dispatchError: incomplete(0, "FailedToTransactAsset") };
+                }
+                if (!mayWithdraw(withdraw, dispatch, state.consumersAtSubmit ?? state.consumers)) {
                     state.nativeAh -= dispatch;
                     return { ok: false, dispatchError: incomplete(0, "FailedToTransactAsset") };
                 }
@@ -711,11 +728,17 @@ function scriptedWorld(
                             state.pendingDebit = 0n;
                         }
                         const unfinal = options?.at === "finalized" ? state.unfinalDebit : 0n;
-                        return { data: { free: state.nativeAh + unfinal } };
+                        const free = state.nativeAh + unfinal;
+                        return {
+                            consumers: state.consumers,
+                            providers: free > 0n ? 1 : 0,
+                            data: { free, reserved: 0n, frozen: 0n },
+                        };
                     },
                 },
             },
         },
+        constants: { Balances: { ExistentialDeposit: async () => EXISTENTIAL_DEPOSIT } },
         apis: {
             AccountNonceApi: chain.AccountNonceApi,
             AssetConversionApi: {
@@ -1791,6 +1814,62 @@ describe("tickOnce", () => {
             });
             expect(run.steps).toEqual(["convert"]);
         }
+    });
+
+    it("converts an account the chain will not close, and leaves the existential deposit on it", async () => {
+        const world = scriptedWorld({ arrivalAfterReads: 1 });
+        world.state.nativeAh = MAX_IN + KEEP + EXISTENTIAL_DEPOSIT;
+        world.state.consumers = 1;
+        const run = await drive(world, 3);
+        expect(run.steps).toEqual(["convert", "done"]);
+        expect(run.txs).toEqual(["convert"]);
+        expect(withdrawOf(world.state.txs[0]!.args)).toBe(MAX_IN + KEEP - DISPATCH);
+        expect(world.state.nativeAh).toBe(EXISTENTIAL_DEPOSIT);
+        expect(world.state.cashOnPeople).toBeGreaterThanOrEqual(SETTLE);
+    });
+
+    it("leaves the existential deposit once the chain refused the withdrawal, whatever the account shows", async () => {
+        // The reference is taken after the tick's read and its dry run, and is gone again by the
+        // next read: every read shows an account the program may empty, and the chain will not
+        // close it.
+        const world = scriptedWorld({ arrivalAfterReads: 1 });
+        world.state.nativeAh = ASK + KEEP;
+        world.state.consumersAtSubmit = 1;
+        const state = freshTickState();
+        await expect(drive(world, 1, state)).rejects.toThrow(
+            /funding program dispatch rejected: WithdrawAsset failed with FailedToTransactAsset/,
+        );
+        expect(withdrawOf(world.state.txs[0]!.args)).toBe(ASK + KEEP - DISPATCH);
+        expect(state.rejections).toBe(1);
+
+        const retry = await drive(world, 2, state);
+        expect(retry.steps).toEqual(["convert", "done"]);
+        expect(withdrawOf(world.state.txs[1]!.args)).toBe(
+            ASK + KEEP - DISPATCH - EXISTENTIAL_DEPOSIT - DISPATCH,
+        );
+        expect(world.state.nativeAh).toBe(EXISTENTIAL_DEPOSIT);
+    });
+
+    it("converts a small account the chain will not close at the ask, a refused attempt included", async () => {
+        // Small enough that the headroom is under the existential deposit: after the refused
+        // attempt's fee, only what the ask carries on top still clears the gate.
+        const target = 20_000n;
+        const terms: ConversionTerms = { ...NATIVE_TERMS, remoteFeeBuffer: 1_000n };
+        const quoted = ((target + terms.remoteFeeBuffer) * QUOTED) / BUY;
+        const asked = withHeadroom(quoted, 100n);
+        expect(asked - quoted).toBeLessThan(EXISTENTIAL_DEPOSIT);
+        const world = scriptedWorld({ arrivalAfterReads: 1, remoteFee: 500n });
+        world.state.nativeAh = asked + KEEP + EXISTENTIAL_DEPOSIT + DISPATCH;
+        world.state.consumersAtSubmit = 1;
+        const state = freshTickState();
+        await expect(drive(world, 1, state, POOL, terms, { target })).rejects.toThrow(
+            /WithdrawAsset failed with FailedToTransactAsset/,
+        );
+
+        const retry = await drive(world, 2, state, POOL, terms, { target });
+        expect(retry.steps).toEqual(["convert", "done"]);
+        expect(world.state.nativeAh).toBe(EXISTENTIAL_DEPOSIT);
+        expect(world.state.cashOnPeople).toBeGreaterThanOrEqual(target);
     });
 
     it("holds the run at the paid rejection the caller named, the same answer in a row, and not one sooner", async () => {
