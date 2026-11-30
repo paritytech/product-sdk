@@ -127,8 +127,9 @@ if (loaded.ok && loaded.value.tag === "Loaded") show(loaded.value.avatar); // { 
 
 The bytes come from the host's preimage lookup, keyed by the digest inside the CID, so nobody
 outside the host learns whose avatar a viewer looks at. They are kept only if they hash to the
-CID and are within the RFC's 2 MiB bound. The MIME type is the format the record declares; the
-bytes are never sniffed.
+CID, are within the RFC's 2 MiB bound, and are an image in the format the record declares, read
+from their header as hosts read it. Hosts also read the image's size from the header and refuse
+one over 4096 pixels on a side; `loadAvatar` does not.
 
 It answers a `Result`, and only `Loaded` carries bytes:
 
@@ -138,6 +139,7 @@ It answers a `Result`, and only `Loaded` carries bytes:
 | `ok({ tag: "Missing" })` | the host had nothing under that key within the timeout |
 | `ok({ tag: "Mismatch" })` | the host answered bytes that do not hash to the CID |
 | `ok({ tag: "TooLarge" })` | the bytes are over the 2 MiB bound |
+| `ok({ tag: "Rejected" })` | the bytes are not an image in the declared format; every host refuses them |
 | `ok({ tag: "Unreadable" })` | the CID is not a Bulletin preimage CID; the host is not asked |
 | `err` | the lookup could not be made: `Host`, `Timeout`, or `Aborted` when `options.signal` fired |
 
@@ -169,9 +171,10 @@ const opts = { runtime };
 const live = await getProfileRecord("alice", opts);
 if (!live.ok) throw live.error;
 
-// 2. The new avatar's entry, from the bytes alone: their digest as a Bulletin CID,
-//    no host call. The bytes go to Bulletin in step 5, once the write is prepared.
-const avatar = profileAvatar(pngBytes, "png");
+// 2. The new avatar's entry, from the bytes alone: their digest as a Bulletin CID and
+//    the format their header names, no host call. The bytes go to Bulletin in step 5,
+//    once the write is prepared.
+const avatar = profileAvatar(imageBytes);
 if (!avatar.ok) throw avatar.error;
 
 // 3. The new text: the avatar replaced, every other entry carried as read.
@@ -190,7 +193,7 @@ if (!prepared.ok) throw prepared.error;
 // 5. The avatar bytes, now that the dry-run has sized the write: a write that
 //    would fail spends no Bulletin allowance. The host must key them by their digest.
 const manager = await getPreimageManager();
-const stored = await submitAvatar(pngBytes, manager!);
+const stored = await submitAvatar(imageBytes, manager!);
 if (!stored.ok) throw stored.error;
 
 // 6. Submit, after a last look: the record must still be the text step 3 rewrote,
@@ -227,14 +230,16 @@ would refuse it and the profile would vanish silently.
 
 An avatar no entry can carry is `InvalidEntry`: a CID that is not a Bulletin preimage CID.
 
-### `profileAvatar(bytes, format)` and `submitAvatar(bytes, manager)`
+### `profileAvatar(bytes)` and `submitAvatar(bytes, manager)`
 
 Two steps, in the core's order. `profileAvatar` is pure: the `ProfileAvatar` a record carries for
-the bytes, their blake2b-256 digest as a Bulletin CID and the declared format (`png`, `jpeg`,
-`webp` or `gif`), refused as `TooLarge` over 2 MiB. It goes straight into the patch, so the record
-is rewritten and the write prepared before any host call. The format is the caller's declaration,
-as it is for readers; whether the bytes are an image of that format is the product's check, with
-the file in hand.
+the bytes, their blake2b-256 digest as a Bulletin CID and their format (`png`, `jpeg`, `webp` or
+`gif`), read from their header as hosts read it, so a record never declares a format its bytes
+are not in. It refuses bytes over 2 MiB as `TooLarge` and bytes that are no such image as
+`InvalidEntry`. It goes straight into the patch, so the record is rewritten and the write prepared
+before any host call. Hosts also refuse an image over 4096 pixels on a side, which the SDK does
+not check: check it with the image in hand (in a browser, `createImageBitmap` gives its size), or
+every host shows a placeholder.
 
 `submitAvatar` is the upload, after the prepare and before the submit, so a write that would fail
 spends no Bulletin allowance. The host stores the bytes under the product's allowance and answers
@@ -293,10 +298,11 @@ puts it.
 ## Errors
 
 `ProfileError` reasons: `NotBase64`, `TooLarge`, `Malformed` from the decoder and the rewrite;
-`InvalidEntry` from the rewrite; `TooLarge` from `profileAvatar` and `submitAvatar`; `Host` from
-`submitAvatar` and `loadAvatar`, for a host call that failed or answered something unusable, with
-the cause attached; `Timeout` from the same calls when the host's deadline passed, which an
-upload may outlive, so word the retry that way; `Aborted` from `loadAvatar` when its signal fired.
+`InvalidEntry` from the rewrite, and from `profileAvatar` for bytes that are no image; `TooLarge`
+from `profileAvatar` and `submitAvatar`; `Host` from `submitAvatar` and `loadAvatar`, for a host
+call that failed or answered something unusable, with the cause attached; `Timeout` from the same
+calls when the host's deadline passed, which an upload may outlive, so word the retry that way;
+`Aborted` from `loadAvatar` when its signal fired.
 The DotNS walk reports through `DotNsError`: `InvalidName`, `MissingOrigin`, `InvalidOrigin`, `Unauthorised`, `AddressDiscovery` when a write targets a
 deployment with no content resolver (a read answers `NoProfile` there, since there is nothing to
 read), `RegistryCall` for a call that failed, with the cause. Both implement the `SdkError`

@@ -28,7 +28,7 @@ const NODE = namehash(`${LABEL}${TLD.suffix}`, TLD);
 const CONTENT_RESOLVER = "0x3333333333333333333333333333333333333333";
 /** The account the registry authorises for `alice.paseo`. */
 const OWNER = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY";
-/** Stand-in image bytes. The SDK never sniffs them: the record declares the format. */
+/** Stand-in image bytes: a PNG header is all the SDK reads to tell their format. */
 const PNG_HEADER = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const FIRST_AVATAR = new Uint8Array([...PNG_HEADER, 1, 2, 3, 4]);
 const NEW_AVATAR = new Uint8Array([...PNG_HEADER, 5, 6, 7, 8]);
@@ -98,7 +98,7 @@ const opts: DotNsClientOptions = {
 
 /** The record `alice.paseo` starts with, written with the SDK's own encoder. */
 async function seedRecord(): Promise<void> {
-    const avatar = unwrap(profileAvatar(FIRST_AVATAR, "png"));
+    const avatar = unwrap(profileAvatar(FIRST_AVATAR));
     unwrap(await submitAvatar(FIRST_AVATAR, preimages));
     records.set(NODE, unwrap(rewriteProfileRecord(null, { avatar })));
 }
@@ -156,7 +156,7 @@ async function main(): Promise<void> {
 
     // --- Set a new avatar ---------------------------------------------------
     // The entry is the bytes' digest, with no host call.
-    const next = unwrap(profileAvatar(NEW_AVATAR, "png"));
+    const next = unwrap(profileAvatar(NEW_AVATAR));
     await publish({ avatar: next }, NEW_AVATAR);
     const changed = unwrap(await getProfile(LABEL, opts));
     assert.equal(changed.tag, "Found");

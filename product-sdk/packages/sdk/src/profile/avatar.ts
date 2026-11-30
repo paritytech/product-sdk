@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * The avatar: its bytes through the host's preimage lookup, checked against
- * the CID, and the entry and the upload a publish makes. The fetch, timeout
- * and hash check reuse the SDK's verified content-addressed read; this module
- * maps a {@link ProfileAvatar} onto it and the declared format onto a MIME
- * type.
+ * the CID and the declared format, and the entry and the upload a publish
+ * makes. The fetch, timeout and hash check reuse the SDK's verified
+ * content-addressed read; this module maps a {@link ProfileAvatar} onto it and
+ * the format onto a MIME type.
  */
 import { blake2b256, bytesToHex } from "@parity/product-sdk-crypto";
 import type { PreimageManager } from "@parity/product-sdk-host";
@@ -51,6 +51,30 @@ export function digestCid(digest: `0x${string}`): string {
 
 const digestOf = (bytes: Uint8Array) => `0x${bytesToHex(blake2b256(bytes))}` as const;
 
+/** The header the core reads to tell an image's format; shorter bytes are no image. */
+const IMAGE_HEADER_BYTES = 12;
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47]; // "\x89PNG"
+const JPEG_SIGNATURE = [0xff, 0xd8, 0xff];
+const GIF_SIGNATURE = [0x47, 0x49, 0x46, 0x38]; // "GIF8"
+const RIFF_SIGNATURE = [0x52, 0x49, 0x46, 0x46]; // "RIFF", with "WEBP" at byte 8
+const WEBP_SIGNATURE = [0x57, 0x45, 0x42, 0x50];
+
+const startsAt = (bytes: Uint8Array, offset: number, signature: number[]) =>
+    signature.every((byte, index) => bytes[offset + index] === byte);
+
+/**
+ * The format `bytes` are in, read from their header the way the core's image
+ * policy reads it, or `null` when they are no PNG, JPEG, WebP or GIF image.
+ */
+function imageFormatOf(bytes: Uint8Array): ProfileAvatarFormat | null {
+    if (bytes.length < IMAGE_HEADER_BYTES) return null;
+    if (startsAt(bytes, 0, PNG_SIGNATURE)) return "png";
+    if (startsAt(bytes, 0, JPEG_SIGNATURE)) return "jpeg";
+    if (startsAt(bytes, 0, GIF_SIGNATURE)) return "gif";
+    if (startsAt(bytes, 0, RIFF_SIGNATURE) && startsAt(bytes, 8, WEBP_SIGNATURE)) return "webp";
+    return null;
+}
+
 /**
  * How long the host's preimage lookup is given before the avatar is reported
  * missing this time. A lookup is a subscription the host answers from its
@@ -78,7 +102,10 @@ export interface LoadAvatarOptions {
  *
  * The key the host is asked for is the digest inside the CID, so no gateway is
  * involved and nobody outside the host learns whose avatar a viewer looks at.
- * The MIME type is the one the record declares; the bytes are never sniffed.
+ * Bytes that are not an image in the format the record declares are
+ * `Rejected`, as every host rejects them. Only the format is read from the
+ * header: hosts also read the image's size from it, and refuse one over 4096
+ * pixels on a side.
  *
  * Returns a `Result`. Whatever the bytes did is on the `ok` channel, see
  * {@link AvatarLookup}: only `Loaded` carries them, and none of the others
@@ -131,6 +158,7 @@ export async function loadAvatar(
     if (!art.ok) return err(hostCallFailed("the host did not answer the avatar lookup", art.error));
     if (oversized) return ok({ tag: "TooLarge" });
     if (art.value.tag !== "Verified") return ok({ tag: art.value.tag });
+    if (imageFormatOf(art.value.bytes) !== avatar.format) return ok({ tag: "Rejected" });
     return ok({
         tag: "Loaded",
         avatar: {
@@ -152,20 +180,26 @@ const tooLarge = (bytes: Uint8Array) =>
 
 /**
  * The {@link ProfileAvatar} a record carries for these bytes: their
- * blake2b-256 digest as a Bulletin CID, and the declared format.
+ * blake2b-256 digest as a Bulletin CID, and their format, read from their
+ * header as every host reads it.
  *
  * Pure, so the record can be rewritten and the write prepared before the
  * bytes go to Bulletin, and a write that would fail spends no allowance.
- * Bytes over {@link PROFILE_AVATAR_MAX_BYTES} are `TooLarge`. The format is
- * the caller's declaration; whether the bytes are an image of that format is
- * the product's check to make.
+ * Bytes over {@link PROFILE_AVATAR_MAX_BYTES} are `TooLarge`, and bytes that
+ * are no PNG, JPEG, WebP or GIF image are `InvalidEntry`. Hosts also read the
+ * image's size from its header and refuse one over 4096 pixels on a side,
+ * which this does not check: the product checks it with the image in hand, or
+ * every host shows a placeholder.
  */
-export function profileAvatar(
-    bytes: Uint8Array,
-    format: ProfileAvatarFormat,
-): Result<ProfileAvatar, ProfileError> {
+export function profileAvatar(bytes: Uint8Array): Result<ProfileAvatar, ProfileError> {
     const oversized = tooLarge(bytes);
     if (oversized) return err(oversized);
+    const format = imageFormatOf(bytes);
+    if (format === null) {
+        return err(
+            new ProfileError("InvalidEntry", "the avatar is not a PNG, JPEG, WebP or GIF image"),
+        );
+    }
     return ok({ cid: digestCid(digestOf(bytes)), format });
 }
 

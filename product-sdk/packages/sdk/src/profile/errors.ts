@@ -11,7 +11,7 @@ export type ProfileErrorReason =
     | "NotBase64" // the record text is not standard base64 with padding
     | "TooLarge" // a record over the 16 KiB bound, or an avatar over 2 MiB
     | "Malformed" // not exactly one SCALE ProfileRecord
-    | "InvalidEntry" // a patch value no entry can carry: a CID that is not a Bulletin preimage CID, or an unknown format
+    | "InvalidEntry" // a patch value no entry can carry: a CID that is not a Bulletin preimage CID, an unknown format, or avatar bytes that are no PNG, JPEG, WebP or GIF image
     | "Host" // a host call failed, or answered something unusable, such as an avatar keyed by something other than its digest; the cause is attached
     | "Timeout" // a host call ran out of time; an avatar store may still complete, so word a retry as such
     | "Aborted"; // the caller's signal ended an avatar lookup

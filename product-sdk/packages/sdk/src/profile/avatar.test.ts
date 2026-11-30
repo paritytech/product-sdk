@@ -13,12 +13,26 @@ import { createFakeHost } from "@parity/product-sdk-host/testing";
 import { artworkAddress } from "@parity/product-sdk-nfts";
 import { afterEach, describe, expect, test } from "vitest";
 import { loadAvatar, profileAvatar, submitAvatar } from "./avatar.js";
-import { PROFILE_AVATAR_MAX_BYTES } from "./types.js";
+import { PROFILE_AVATAR_MAX_BYTES, type ProfileAvatarFormat } from "./types.js";
 
-const BYTES = new Uint8Array([0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4, 0x57, 0x45, 0x42, 0x50]);
-const DIGEST = `0x${bytesToHex(blake2b256(BYTES))}` as const;
-/** The raw/blake2b-256 CID for `DIGEST`, built the way the catalogue builds one from a digest. */
-const CID = artworkAddress({ hex: DIGEST, text: null })?.cid as string;
+const digestOf = (bytes: Uint8Array) => `0x${bytesToHex(blake2b256(bytes))}` as const;
+/** The raw/blake2b-256 CID of `bytes`, built the way the catalogue builds one from a digest. */
+const cidOf = (bytes: Uint8Array) =>
+    artworkAddress({ hex: digestOf(bytes), text: null })?.cid as string;
+
+/** The 12-byte header the format is read from, for an image of each format. */
+const HEADERS: Record<ProfileAvatarFormat, Uint8Array> = {
+    png: Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]),
+    jpeg: Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1]),
+    webp: Uint8Array.from([0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4, 0x57, 0x45, 0x42, 0x50]),
+    gif: Uint8Array.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0, 0]),
+};
+/** SVG, which no host draws as an avatar. */
+const SVG = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>');
+
+const BYTES = HEADERS.webp;
+const DIGEST = digestOf(BYTES);
+const CID = cidOf(BYTES);
 
 let dispose: (() => void) | null = null;
 
@@ -36,7 +50,7 @@ afterEach(() => {
 });
 
 /** An `ok` answer that carries no bytes. */
-const answer = (tag: "Missing" | "Mismatch" | "TooLarge" | "Unreadable") => ({
+const answer = (tag: "Missing" | "Mismatch" | "TooLarge" | "Rejected" | "Unreadable") => ({
     ok: true,
     value: { tag },
 });
@@ -64,13 +78,28 @@ describe("loadAvatar", () => {
         });
     });
 
-    test("maps each format to its MIME type without looking at the bytes", async () => {
-        const manager = await managerWith({ [DIGEST]: BYTES });
-        const mimeOf = async (format: "png" | "jpeg" | "gif") =>
-            loadedOf(await loadAvatar({ cid: CID, format }, manager))?.mimeType;
+    test("maps each format to its MIME type", async () => {
+        const manager = await managerWith(
+            Object.fromEntries(Object.values(HEADERS).map((bytes) => [digestOf(bytes), bytes])),
+        );
+        const mimeOf = async (format: ProfileAvatarFormat) =>
+            loadedOf(await loadAvatar({ cid: cidOf(HEADERS[format]), format }, manager))?.mimeType;
         expect(await mimeOf("png")).toBe("image/png");
         expect(await mimeOf("jpeg")).toBe("image/jpeg");
+        expect(await mimeOf("webp")).toBe("image/webp");
         expect(await mimeOf("gif")).toBe("image/gif");
+    });
+
+    test("bytes in a format other than the declared one are Rejected, as every host rejects them", async () => {
+        const manager = await managerWith({ [DIGEST]: BYTES });
+        expect(await loadAvatar({ cid: CID, format: "png" }, manager)).toEqual(answer("Rejected"));
+    });
+
+    test("bytes that are no PNG, JPEG, WebP or GIF image are Rejected, though they hash to the CID", async () => {
+        const manager = await managerWith({ [digestOf(SVG)]: SVG });
+        expect(await loadAvatar({ cid: cidOf(SVG), format: "png" }, manager)).toEqual(
+            answer("Rejected"),
+        );
     });
 
     test("bytes the host does not have are Missing this time", async () => {
@@ -82,17 +111,18 @@ describe("loadAvatar", () => {
 
     test("bytes over the RFC's bound are TooLarge, even when they hash to the CID", async () => {
         const big = new Uint8Array(PROFILE_AVATAR_MAX_BYTES + 1).fill(0x42);
+        big.set(BYTES);
         const digest = `0x${bytesToHex(blake2b256(big))}` as const;
         const cid = artworkAddress({ hex: digest, text: null })?.cid as string;
         const manager = await managerWith({ [digest]: big });
-        expect(await loadAvatar({ cid, format: "png" }, manager)).toEqual(answer("TooLarge"));
+        expect(await loadAvatar({ cid, format: "webp" }, manager)).toEqual(answer("TooLarge"));
         // One byte fewer is within the bound and comes back.
         const fits = big.subarray(0, PROFILE_AVATAR_MAX_BYTES);
         const fitsDigest = `0x${bytesToHex(blake2b256(fits))}` as const;
         const fitsCid = artworkAddress({ hex: fitsDigest, text: null })?.cid as string;
         dispose?.();
         const manager2 = await managerWith({ [fitsDigest]: fits });
-        const fitted = loadedOf(await loadAvatar({ cid: fitsCid, format: "png" }, manager2));
+        const fitted = loadedOf(await loadAvatar({ cid: fitsCid, format: "webp" }, manager2));
         expect(fitted?.bytes).toHaveLength(PROFILE_AVATAR_MAX_BYTES);
     });
 
@@ -184,7 +214,6 @@ function managerThatAnswers(answer: (bytes: Uint8Array) => Promise<`0x${string}`
     };
     return { manager, submitted };
 }
-const digestOf = (bytes: Uint8Array) => `0x${bytesToHex(blake2b256(bytes))}` as const;
 
 describe("submitAvatar", () => {
     test("stores the bytes, and is satisfied by a host that keys them by their digest", async () => {
@@ -251,21 +280,33 @@ describe("submitAvatar", () => {
 });
 
 describe("profileAvatar", () => {
-    test("is the entry for the bytes: their digest as a Bulletin CID, and the declared format", () => {
-        expect(profileAvatar(BYTES, "gif")).toEqual({
-            ok: true,
-            value: { cid: CID, format: "gif" },
-        });
+    test("is the entry for the bytes: their digest as a Bulletin CID, and the format their header names", () => {
+        for (const [format, bytes] of Object.entries(HEADERS)) {
+            expect(profileAvatar(bytes)).toEqual({
+                ok: true,
+                value: { cid: cidOf(bytes), format },
+            });
+        }
+    });
+
+    test("refuses bytes that are no PNG, JPEG, WebP or GIF image, as every host would", () => {
+        // A signature alone is not enough: the core reads a 12-byte header.
+        for (const bytes of [SVG, HEADERS.png.subarray(0, 11), new Uint8Array()]) {
+            const r = profileAvatar(bytes);
+            expect(r.ok ? null : r.error.reason).toBe("InvalidEntry");
+        }
     });
 
     test("refuses bytes over the bound, as every reader would", () => {
-        const r = profileAvatar(new Uint8Array(PROFILE_AVATAR_MAX_BYTES + 1), "png");
+        const big = new Uint8Array(PROFILE_AVATAR_MAX_BYTES + 1);
+        big.set(BYTES);
+        const r = profileAvatar(big);
         expect(r.ok ? null : r.error.reason).toBe("TooLarge");
     });
 
     test("names the digest submitAvatar holds the host to, so the record is written before the upload", async () => {
         const { manager, submitted } = managerThatAnswers(async (bytes) => digestOf(bytes));
-        const avatar = profileAvatar(BYTES, "png");
+        const avatar = profileAvatar(BYTES);
         expect((await submitAvatar(BYTES, manager)).ok).toBe(true);
         const stored = artworkAddress({ hex: digestOf(submitted[0] as Uint8Array), text: null });
         expect(avatar.ok && avatar.value.cid).toBe(stored?.cid);
