@@ -21,8 +21,12 @@ export {
     ReputationQueryError,
 } from "./errors.js";
 export {
+    honourSubjectId,
+    readHonourTallies,
     readHonourTally,
     type HonourChain,
+    type HonourTalliesChain,
+    type HonourSubject,
     type HonourSnapshot,
     type HonourTally,
     type ReadHonourTallyOptions,

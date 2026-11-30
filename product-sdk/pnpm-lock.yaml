@@ -874,6 +874,9 @@ importers:
       '@parity/product-sdk-tx':
         specifier: workspace:*
         version: link:../tx
+      '@parity/product-sdk-utils':
+        specifier: workspace:*
+        version: link:../utils
       '@parity/result':
         specifier: workspace:*
         version: link:../result

@@ -4,8 +4,11 @@ import { unwrapErr, unwrapOk } from "@parity/result";
 import { describe, expect, it, vi } from "vitest";
 import { ReputationDecodeError, ReputationError, ReputationInputError } from "./errors.js";
 import {
+    honourSubjectId,
+    readHonourTallies,
     readHonourTally,
     type HonourChain,
+    type HonourTalliesChain,
     type HonourSnapshot,
     type SubjectId,
 } from "./honour.js";
@@ -14,15 +17,75 @@ const SUBJECT: SubjectId = `0x${"ab".repeat(32)}`;
 const BLOCK = { hash: `0x${"12".repeat(32)}`, number: 42 };
 const SNAPSHOT: HonourSnapshot = { blockHash: `0x${"34".repeat(32)}`, blockNumber: 17 };
 
-function fakeChain(score: unknown = undefined) {
+function fakeChain(score: unknown = undefined, scores: unknown[] = []) {
     const getFinalizedBlock = vi.fn(async () => BLOCK);
     const getValue = vi.fn(async () => score);
-    const chain: HonourChain = {
-        individuality: { query: { Honour: { Tally: { getValue } } } },
+    const getValues = vi.fn(async () => scores);
+    const chain: HonourChain & HonourTalliesChain = {
+        individuality: { query: { Honour: { Tally: { getValue, getValues } } } },
         raw: { individuality: { getFinalizedBlock } },
     };
-    return { chain, getFinalizedBlock, getValue };
+    return { chain, getFinalizedBlock, getValue, getValues };
 }
+
+describe("honourSubjectId", () => {
+    // The host computes the same id before it votes, so a product reads the
+    // score of the subject its users voted on.
+    it("hashes the prefixed product name", () => {
+        expect(honourSubjectId({ tag: "Product", value: "chess.dot" })).toBe(
+            "0xf6c74224b43a0bd2953d3c5772fadf65608e46eb458c64be4cce6c0feba7b36e",
+        );
+    });
+
+    it("names one product the way the host normalizes it", () => {
+        expect(honourSubjectId({ tag: "Product", value: " Chess.DOT " })).toBe(
+            honourSubjectId({ tag: "Product", value: "chess.dot" }),
+        );
+    });
+
+    it("rejects an empty product name", () => {
+        expect(() => honourSubjectId({ tag: "Product", value: " " })).toThrow(ReputationInputError);
+    });
+});
+
+describe("readHonourTallies", () => {
+    const OTHER: SubjectId = `0x${"cd".repeat(32)}`;
+
+    // A page of subjects costs one storage request, not one per subject.
+    it("reads every subject at one block in one request, in order", async () => {
+        const { chain, getFinalizedBlock, getValue, getValues } = fakeChain(undefined, [
+            3,
+            undefined,
+        ]);
+        const at = { blockHash: BLOCK.hash, blockNumber: BLOCK.number };
+        expect(unwrapOk(await readHonourTallies(chain, [SUBJECT, OTHER]))).toEqual([
+            { subjectId: SUBJECT, score: 3, hasStoredTally: true, at },
+            { subjectId: OTHER, score: -1, hasStoredTally: false, at },
+        ]);
+        expect(getFinalizedBlock).toHaveBeenCalledOnce();
+        expect(getValues).toHaveBeenCalledExactlyOnceWith([[SUBJECT], [OTHER]], {
+            at: BLOCK.hash,
+            signal: undefined,
+        });
+        expect(getValue).not.toHaveBeenCalled();
+    });
+
+    it("rejects an answer that does not cover every subject", async () => {
+        const { chain } = fakeChain(undefined, [3]);
+        expect(unwrapErr(await readHonourTallies(chain, [SUBJECT, OTHER]))).toBeInstanceOf(
+            ReputationDecodeError,
+        );
+    });
+
+    it("rejects an invalid Subject ID before any read", async () => {
+        const { chain, getFinalizedBlock, getValues } = fakeChain();
+        expect(
+            unwrapErr(await readHonourTallies(chain, [SUBJECT, "0x12" as SubjectId])),
+        ).toBeInstanceOf(ReputationInputError);
+        expect(getFinalizedBlock).not.toHaveBeenCalled();
+        expect(getValues).not.toHaveBeenCalled();
+    });
+});
 
 describe("readHonourTally", () => {
     it("reports the pallet default without inventing a storage entry", async () => {

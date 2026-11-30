@@ -78,7 +78,23 @@ reports its hash and number. You can pass a snapshot through `options.at` and an
 abort signal through `options.signal`. An absent tally has the pallet default
 score of -1. `hasStoredTally` distinguishes absence from a stored -1.
 
-Honour vote submission needs Host proof support and is outside this package.
+`honourSubjectId` computes a subject's id, the same way the host does before it
+votes:
+
+```ts
+import { honourSubjectId, readHonourTallies } from "@parity/product-sdk-reputation";
+
+const ids = ["chess.dot", "poker.dot"].map((name) =>
+    honourSubjectId({ tag: "Product", value: name }),
+);
+const tallies = await readHonourTallies(peopleChain, ids);
+if (!tallies.ok) throw tallies.error;
+```
+
+`readHonourTallies` reads a page of subjects at one block in one storage
+request, through `individuality.query.Honour.Tally.getValues`, and answers in
+the order asked. Votes are cast and cleared through the host's `honour.vote` and
+`honour.clear` calls, not this package.
 Attestation reads do not prove the author's personhood. The package does not
 provide a global vote history or a combined profile view.
 
