@@ -193,9 +193,11 @@ const manager = await getPreimageManager();
 const stored = await submitAvatar(pngBytes, manager!);
 if (!stored.ok) throw stored.error;
 
-// 6. Submit, after a last look: another writer's record must not be overwritten.
+// 6. Submit, after a last look: the record must still be the text step 3 rewrote,
+//    or another writer's change is lost. setText has no compare-and-swap, so a
+//    write landing between this read and inclusion can still be overwritten.
 const again = await getProfileRecord("alice", opts);
-if (!again.ok || again.value !== prepared.value.original) throw new Error("the profile changed; start over");
+if (!again.ok || again.value !== live.value) throw new Error("the profile changed; start over");
 const sent = await batchSubmitAndWatch([prepared.value.call], chain.assetHub, signer);
 if (!sent.ok) throw sent.error;
 
@@ -243,10 +245,11 @@ not confirm in time is `Timeout`, not `Host`: the bytes may still be stored, and
 
 Signer-free, like every DotNS write in the identity module. It checks the text is a record
 readers accept, requires `opts.origin`, asks the registry whether that account is authorised for
-the name (its owner, or an address or operator the owner approved, the resolver's own rule), reads
-the current text, dry-runs `setText` as the origin and returns `{ call, text, original }`. A
-stranger fails as `DotNsError` reason `Unauthorised` before the dry-run; a text no reader accepts
-fails as `ProfileError` before the chain is asked.
+the name (its owner, or an address or operator the owner approved, the resolver's own rule),
+dry-runs `setText` as the origin and returns `{ call, text }`. It does not read the record:
+the re-read before submitting (step 6) guards it. A stranger fails as `DotNsError` reason
+`Unauthorised` before the dry-run; a text no reader accepts fails as `ProfileError` before the
+chain is asked.
 
 It never calls `setResolver`. Every name is minted pointing at the reverse resolver, and the
 record is still written and read on the deployment's content resolver, because `setText` checks
@@ -337,8 +340,9 @@ from it for a test or a demo. What it shows that the API does not:
   profile write on Asset Hub needs `{ txExtVersion: 1 }`.
 - **Reading with the origin set.** A read given an origin dry-runs as it, so a first-ever
   publish fails at step 1, before mapping. Reads take `{ runtime }`; the prepare takes the origin.
-- **Skipping the re-read before submitting.** The prepared call stores a value rewritten from
-  `original`; if the record changed, submitting it erases the other write.
+- **Skipping the re-read before submitting, or comparing it with anything but `live`.** The
+  prepared call stores a value rewritten from `live`; if the record changed since, even while
+  mapping, submitting it erases the other write.
 - **Uploading the avatar before preparing.** `profileAvatar` needs no host, so rewrite and
   prepare first; `submitAvatar` goes after the dry-run and before the submit. Uploading first
   spends Bulletin allowance on a write that may then fail.

@@ -59,7 +59,6 @@ const calls = (runtime: ReturnType<typeof runtimeWith>["runtime"]) =>
 const at = (address: string) => address.toLowerCase();
 const GET = `get@${at(DOTNS_ADDRESSES.protocolRegistry)}`;
 const IS_AUTHORISED = `isAuthorised@${at(DOTNS_ADDRESSES.registry)}`;
-const TEXT = `text@${at(CONTENT_RESOLVER)}`;
 const SET_TEXT = `setText@${at(CONTENT_RESOLVER)}`;
 
 const opts = (runtime: ReturnType<typeof runtimeWith>["runtime"], origin?: string) => ({
@@ -77,11 +76,11 @@ describe("prepareSetProfile", () => {
         const r = await prepareSetProfile("alice", RECORD, opts(runtime, SIGNER));
         expect(r.ok).toBe(true);
         if (!r.ok) return;
-        expect(r.value).toMatchObject({ original: "", text: RECORD });
+        expect(r.value.text).toBe(RECORD);
         expect(r.value.call).toBeDefined();
-        // The authorization and the current text are asked for together; the
-        // dry-run waits on both. The node's resolver is never read or repointed.
-        expect(calls(runtime)).toEqual([GET, IS_AUTHORISED, TEXT, SET_TEXT]);
+        // The record itself is not read: the caller's re-read before submitting
+        // guards it. The node's resolver is never read or repointed.
+        expect(calls(runtime)).toEqual([GET, IS_AUTHORISED, SET_TEXT]);
         // viem checksums the decoded address, so compare it case-insensitively.
         const check = runtime.calls[1]?.args?.map((arg) => String(arg).toLowerCase());
         expect(check).toEqual([namehash("alice.dot", DOT_TLD), ss58ToH160(SIGNER).toLowerCase()]);
@@ -95,14 +94,8 @@ describe("prepareSetProfile", () => {
         expect(built.map((c) => c.dest.toLowerCase())).toEqual([at(CONTENT_RESOLVER)]);
     });
 
-    test("carries the text the resolver holds now, for the re-read before submitting", async () => {
-        const { runtime } = authorized({ text: RECORD });
-        const r = await prepareSetProfile("alice", "AA==", opts(runtime, SIGNER));
-        expect(r.ok && r.value.original).toBe(RECORD);
-    });
-
     test("an empty text clears the record", async () => {
-        const { runtime } = authorized({ text: RECORD });
+        const { runtime } = authorized();
         const r = await prepareSetProfile("alice", "  ", opts(runtime, SIGNER));
         expect(r.ok && r.value.text).toBe("");
         expect(runtime.calls.at(-1)?.args?.[2]).toBe("");
@@ -153,7 +146,7 @@ describe("prepareSetProfile", () => {
         const { runtime, built } = authorized({ isAuthorised: false });
         const r = await prepareSetProfile("alice", RECORD, opts(runtime, SIGNER));
         expect(r.ok ? null : r.error.reason).toBe("Unauthorised");
-        expect(calls(runtime)).toEqual([GET, IS_AUTHORISED, TEXT]);
+        expect(calls(runtime)).toEqual([GET, IS_AUTHORISED]);
         expect(built).toHaveLength(0);
     });
 

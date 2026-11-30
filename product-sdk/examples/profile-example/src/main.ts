@@ -129,7 +129,7 @@ async function publish(patch: ProfilePatch, bytes?: Uint8Array): Promise<void> {
 
     // 5. A last look before submitting: a record another writer changed is not overwritten.
     const again = unwrap(await getProfileRecord(LABEL, opts));
-    if (again !== prepared.original) throw new Error("The profile changed; start over.");
+    if (again !== live) throw new Error("The profile changed; start over.");
     // A live app submits `prepared.call` with the owner's signer through
     // `batchSubmitAndWatch`, and waits for inclusion or finality as it chooses.
     // The fixture chain applies the write directly.

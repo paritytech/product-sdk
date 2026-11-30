@@ -138,7 +138,7 @@ export async function resolveProfileName(
  * for none. The value as written, so a writer can refuse a malformed record
  * without losing it and a verifier can compare bytes.
  */
-export async function readProfileText(
+async function readProfileText(
     contentResolver: HexString,
     node: HexString,
     opts: DotNsClientOptions,

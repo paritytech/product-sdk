@@ -13,23 +13,16 @@ import { contractOf, resolveDotNsAddresses } from "../identity/dotns-addresses.j
 import { DotNsError } from "../identity/dotns-errors.js";
 import { type DotNsClientOptions, requireWriteOrigin } from "../identity/dotns-registry.js";
 import type { ProfileError } from "./errors.js";
-import { locateProfile, readProfileText } from "./lookup.js";
+import { locateProfile } from "./lookup.js";
 import { decodeRecordEntries } from "./record.js";
 import { PROFILE_TEXT_RECORD_KEY } from "./types.js";
 
-/** A `setText` call ready to submit, with what the resolver held when it was prepared. */
+/** A `setText` call ready to submit. */
 export interface PreparedProfileWrite {
     /** Submit with the owner's signer, through `submitAndWatch` or `batchSubmitAndWatch`. */
     call: BatchableCall;
     /** The text the call stores, trimmed. `""` clears the record. */
     text: string;
-    /**
-     * The text the resolver held when this was prepared, `""` for none. Read
-     * it again before submitting, with `verifyPublishedProfile`, and stop if
-     * it changed: another writer's record would otherwise be overwritten by
-     * one rewritten from this.
-     */
-    original: string;
 }
 
 /**
@@ -38,6 +31,12 @@ export interface PreparedProfileWrite {
  * `text` is what `rewriteProfileRecord` produced, or `""` to clear the record.
  * It is checked to be a record readers accept before anything is asked of the
  * chain, so a value no reader decodes is never published.
+ *
+ * The call overwrites whatever the resolver holds when it lands. Just before
+ * submitting, read the record again and stop unless it is still the `live`
+ * text the rewrite started from, or another writer's change is lost. `setText`
+ * has no compare-and-swap, so a write landing between that read and inclusion
+ * can still be overwritten.
  *
  * `opts.origin` is required and must be authorized for the name in the
  * registry: its owner, or an address or operator the owner approved, the
@@ -82,10 +81,7 @@ export async function prepareSetProfile(
 
     try {
         const registry = contractOf(opts.runtime, addrs.value.registry, DOTNS_REGISTRY_ABI);
-        const [authorized, original] = await Promise.all([
-            registry.isAuthorised.query(node, self, { origin }),
-            readProfileText(contentResolver, node, opts),
-        ]);
+        const authorized = await registry.isAuthorised.query(node, self, { origin });
         if (!authorized.success) {
             return err(
                 new DotNsError("RegistryCall", "registry.isAuthorised call failed", {
@@ -101,7 +97,6 @@ export async function prepareSetProfile(
                 ),
             );
         }
-        if (!original.ok) return original;
 
         const resolver = contractOf(
             opts.runtime,
@@ -118,7 +113,7 @@ export async function prepareSetProfile(
                 }),
             );
         }
-        return ok({ call: prepared.value as BatchableCall, text: value, original: original.value });
+        return ok({ call: prepared.value as BatchableCall, text: value });
     } catch (cause) {
         return err(new DotNsError("RegistryCall", "profile write preparation failed", { cause }));
     }

@@ -29,7 +29,7 @@
  * const text = rewriteProfileRecord(live.value, { avatar: avatar.value });
  * const prepared = await prepareSetProfile("alice", text.value, { runtime, origin });
  * await submitAvatar(pngBytes, manager); // after the dry-run, before the submit
- * // Read again and stop unless it is still `prepared.value.original`; submit
+ * // Read again and stop unless it is still `live.value`; submit
  * // `prepared.value.call` with the owner's signer; then, once it is included:
  * await verifyPublishedProfile("alice", prepared.value.text, { runtime });
  * ```
