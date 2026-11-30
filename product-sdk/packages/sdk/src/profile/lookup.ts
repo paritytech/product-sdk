@@ -15,6 +15,7 @@ import {
 import { DotNsError } from "../identity/dotns-errors.js";
 import { type DotNsTld, namehash, stripSuffix } from "../identity/dotns-namehash.js";
 import { type DotNsClientOptions, resolveTld } from "../identity/dotns-registry.js";
+import { normalizeDotNsName } from "../identity/dotns.js";
 import { decodeProfileRecord } from "./record.js";
 import { PROFILE_TEXT_RECORD_KEY, type ProfileLookup } from "./types.js";
 
@@ -68,10 +69,12 @@ export function isAcceptableProfileLabel(label: string): boolean {
 }
 
 /**
- * `label` trimmed, lowercased and without a trailing `.<tld>`.
+ * `label` normalized as `normalizeDotNsName` normalizes every DotNS name,
+ * then without a trailing `.<tld>`, so a profile and `resolveDotNs` accept the
+ * same spellings.
  */
 export function normalizeProfileLabel(label: string, tld: DotNsTld): string {
-    return stripSuffix(label.trim().toLowerCase(), tld.suffix);
+    return stripSuffix(normalizeDotNsName(label, tld.suffix), tld.suffix);
 }
 
 /** Where a name's `profile` record lives: the name, plus the deployment's content resolver. */

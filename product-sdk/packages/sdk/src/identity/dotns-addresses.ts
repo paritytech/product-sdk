@@ -157,7 +157,8 @@ const contentResolverCache: RuntimeCache<HexString | null> = new WeakMap();
  * registry from `protocolRegistry.get(bytes32("contentResolver"))` and cached:
  * it is set when the protocol registry initialises and has no setter.
  * `ok(null)` when the registry holds none, which is a deployment without text
- * records rather than a failure. `opts.contentResolverAddress` skips the read.
+ * records rather than a failure. `opts.contentResolverAddress` skips the read;
+ * the zero address there is `ok(null)` too, as it is on chain.
  *
  * Read from the chain rather than pinned: a text record lives on this contract
  * whatever resolver the name itself points at.
@@ -165,7 +166,8 @@ const contentResolverCache: RuntimeCache<HexString | null> = new WeakMap();
 export async function resolveDotNsContentResolver(
     opts: DotNsClientOptions,
 ): Promise<Result<HexString | null, DotNsError>> {
-    if (opts.contentResolverAddress) return ok(opts.contentResolverAddress);
+    const supplied = opts.contentResolverAddress;
+    if (supplied) return ok(isZero(supplied) ? null : supplied);
     const addresses = await resolveDotNsAddresses(opts);
     if (!addresses.ok) return addresses;
     const protocolRegistry = addresses.value.protocolRegistry;

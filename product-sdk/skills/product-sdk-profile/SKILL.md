@@ -81,8 +81,8 @@ app leaves both out. Never hard-code `.dot`, the TLD belongs to the network.
 ## Labels
 
 `label` is the name without its TLD, `alice` or `alice.01`; a trailing `.<tld>` is tolerated,
-and the label is trimmed and lower-cased. Two shapes are accepted, the two the core resolves a
-profile for:
+and the label is normalized as `resolveDotNs` normalizes a name (trimmed, NFC, lower-cased, one
+trailing root dot dropped). Two shapes are accepted, the two the core resolves a profile for:
 
 - a DNS label: lowercase letters, digits and hyphens, no edge hyphen, at most 63 characters;
 - a dotted lite username: a letters-only stem, one dot, exactly two digits, at most 32 bytes.

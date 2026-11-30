@@ -89,8 +89,15 @@ describe("label rules", () => {
 
     test("normalization trims, lower-cases and strips the deployment's TLD only", () => {
         expect(normalizeProfileLabel("  Alice.DOT ", DOT_TLD)).toBe("alice");
+        expect(normalizeProfileLabel("alice", DOT_TLD)).toBe("alice");
         expect(normalizeProfileLabel("alice.42.dot", DOT_TLD)).toBe("alice.42");
         expect(normalizeProfileLabel("alice.paseo", DOT_TLD)).toBe("alice.paseo");
+    });
+
+    test("normalization matches resolveDotNs: NFC, and one trailing root dot dropped", () => {
+        expect(normalizeProfileLabel("Alice.DOT.", DOT_TLD)).toBe("alice");
+        expect(normalizeProfileLabel("alice.", DOT_TLD)).toBe("alice");
+        expect(normalizeProfileLabel("cafe\u0301", DOT_TLD)).toBe("caf\u00e9");
     });
 });
 

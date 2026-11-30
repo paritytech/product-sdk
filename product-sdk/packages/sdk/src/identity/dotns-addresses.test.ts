@@ -573,6 +573,13 @@ describe("resolveDotNsContentResolver", () => {
         expect(r).toEqual({ ok: true, value: null });
     });
 
+    test("a supplied zero address is null, as the chain's is", async () => {
+        const runtime = registryAnswering(CONTENT_RESOLVER);
+        const r = await resolveDotNsContentResolver({ runtime, contentResolverAddress: ZERO });
+        expect(r).toEqual({ ok: true, value: null });
+        expect(runtime.calls).toHaveLength(0);
+    });
+
     test("a supplied address skips the read", async () => {
         const runtime = registryAnswering(CONTENT_RESOLVER);
         const r = await resolveDotNsContentResolver({
