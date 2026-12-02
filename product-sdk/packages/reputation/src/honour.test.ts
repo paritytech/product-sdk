@@ -70,7 +70,9 @@ describe("honourSubjectId", () => {
     });
 
     it("accepts the longest name the host accepts", () => {
-        expect(honourSubjectId(product(`${"a.".repeat(126)}dot`)).ok).toBe(true);
+        const longest = `${`${"a".repeat(63)}.`.repeat(3)}${"a".repeat(60)}.dot`;
+        expect(longest.length).toBe(256);
+        expect(honourSubjectId(product(longest)).ok).toBe(true);
         expect(honourSubjectId(product(`${"a".repeat(63)}.dot`)).ok).toBe(true);
     });
 
