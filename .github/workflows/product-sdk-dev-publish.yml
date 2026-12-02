@@ -132,7 +132,7 @@ jobs:
             contents: read
         uses: ./.github/workflows/product-sdk-release-gate.yml
         with:
-            packages: ${{ needs.prerelease.outputs.gate_packages }}
+            packages: artifact:prerelease-packages
 
     announce:
         name: Comment the versions on the runtime-break issue

@@ -85,7 +85,7 @@ jobs:
             contents: read
         uses: ./.github/workflows/product-sdk-release-gate.yml
         with:
-            packages: ${{ needs.candidate.outputs.gate_packages }}
+            packages: artifact:prerelease-packages
 
     release:
         needs: [plan, candidate, gate]
