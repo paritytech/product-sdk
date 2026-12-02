@@ -180,8 +180,8 @@ jobs:
                   if [ -n "$GATE_PACKAGES" ]; then
                     body+=$'\n'"To run the release gate with it, add this to the gate call:"$'\n\n'
                     body+='```yaml'$'\n'"product_sdk: \"$GATE_PACKAGES\""$'\n''```'$'\n\n'
+                    body+="Its gate run against the live runtimes: $RUN_URL"
                   fi
-                  body+="Its gate run against the live runtimes: $RUN_URL"
                   payload=$(jq -n --arg body "$body" '{ body: $body }')
                   for issue in $ISSUES; do
                     existing=$(curl -fsS --retry 3 -H "Authorization: Bearer $GH_TOKEN" "$API/issues/$issue/comments?per_page=100" \
