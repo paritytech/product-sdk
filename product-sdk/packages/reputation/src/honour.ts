@@ -35,7 +35,7 @@ export function honourSubjectId(subject: HonourSubject): Result<SubjectId, Reput
             const unknown: never = tag;
             throw new ReputationInputError(`Unknown Honour subject kind: ${String(unknown)}`);
         }
-        const name = productName(subject.value);
+        const name = normalizeProductName(subject.value);
         const id: SubjectId = `0x${bytesToHex(blake2b256(utf8ToBytes(PRODUCT_PREFIX + name)))}`;
         return ok(id);
     } catch (cause) {
@@ -43,8 +43,8 @@ export function honourSubjectId(subject: HonourSubject): Result<SubjectId, Reput
     }
 }
 
-/** `value` normalized the way the host parses a product id, which must name a published product. */
-function productName(value: unknown): string {
+/** `value` normalized the way the host parses a product id. Fails for a value that is not a dotNS name. */
+function normalizeProductName(value: unknown): string {
     const name =
         typeof value === "string"
             ? value
@@ -58,7 +58,9 @@ function productName(value: unknown): string {
         !labels.every((label) => DNS_LABEL.test(label)) ||
         labels.slice(0, -1).join(".") === "localhost"
     ) {
-        throw new ReputationInputError("A Honour subject must name a product by its dotNS name");
+        throw new ReputationInputError(
+            "An Honour subject must be a product's dotNS name, such as chess.dot",
+        );
     }
     return name;
 }
@@ -172,16 +174,16 @@ async function readTallies(
         if (subjectIds.length === 0) return ok([]);
         const { signal, at } = options;
         signal?.throwIfAborted();
-        // An explicit snapshot reads without waiting, so the read starts in this call.
+        // No await for an explicit snapshot, so the storage read starts in this call.
         const snapshot =
             at === undefined || at === "finalized"
-                ? await finalizedSnapshot(chain, signal)
-                : checkedSnapshot(at);
+                ? await readFinalizedSnapshot(chain, signal)
+                : checkSnapshot(at);
         signal?.throwIfAborted();
         const rawScores = await abortable(query(snapshot.blockHash, signal), signal);
         signal?.throwIfAborted();
         if (!Array.isArray(rawScores) || rawScores.length !== subjectIds.length) {
-            throw new ReputationDecodeError("Honour tallies must answer every subject in order");
+            throw new ReputationDecodeError("Honour tally read must return one score per subject");
         }
         return ok(
             subjectIds.map((subjectId, index) => toTally(subjectId, rawScores[index], snapshot)),
@@ -197,8 +199,7 @@ function checkSubjectId(subjectId: SubjectId): void {
     }
 }
 
-/** The latest finalized block, the default snapshot. */
-async function finalizedSnapshot(
+async function readFinalizedSnapshot(
     chain: FinalizedBlocks,
     signal?: AbortSignal,
 ): Promise<HonourSnapshot> {
@@ -210,8 +211,7 @@ async function finalizedSnapshot(
     return snapshot;
 }
 
-/** A snapshot the caller passed, checked and copied. */
-function checkedSnapshot(at: HonourSnapshot): HonourSnapshot {
+function checkSnapshot(at: HonourSnapshot): HonourSnapshot {
     if (!validSnapshot(at)) {
         throw new ReputationInputError("Snapshot must contain a block hash and block number");
     }
