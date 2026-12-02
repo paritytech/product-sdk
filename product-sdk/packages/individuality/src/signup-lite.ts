@@ -31,7 +31,7 @@
  * get wrong from the pallet docs alone:
  *
  * - **`sign_up_inner` rejects an invited sign-up whenever a `Game.Players`
- *   entry exists**, before it reads `registered`, and a finished game leaves
+ *   entry exists**, before it reads the registration, and a finished game leaves
  *   one behind. The free call is right on a first sign-up and after an archive;
  *   every other time the player uses `signUpWithAccountTx`.
  * - **`Game.LiteInvites[alias]` pins forever** the one account a lite person
@@ -317,7 +317,9 @@ async function readLiteSignUpRequirementAt(
     if (liteMemberKey !== undefined && membership?.type !== "Included") {
         liteBlockers.push({ tag: "NotLiteMember" });
     }
-    if (player !== undefined && player.registered !== true) {
+    // A player in the running game already has the account read's blocker,
+    // the better message for it.
+    if (player === "NotRegistered") {
         liteBlockers.push({ tag: "AlreadyPlaying" });
     }
     if (statementAlias !== undefined) {
@@ -486,6 +488,19 @@ if (import.meta.vitest) {
             raw: {
                 individuality: {
                     getFinalizedBlock: async () => ({ hash: BLOCK_HASH, number: 42 }),
+                    getUnsafeApi: () => ({
+                        query: {
+                            Game: {
+                                Players: {
+                                    getValue: async (key: unknown, options: unknown) => {
+                                        calls.keys.players = key;
+                                        calls.at.players = options;
+                                        return overrides.player;
+                                    },
+                                },
+                            },
+                        },
+                    }),
                 },
             },
             individuality: {
@@ -520,13 +535,6 @@ if (import.meta.vitest) {
                         },
                         GameSchedules: { getValue: async () => [] },
                         StoredPhaseDurations: { getValue: async () => undefined },
-                        Players: {
-                            getValue: async (key: unknown, options: unknown) => {
-                                calls.keys.players = key;
-                                calls.at.players = options;
-                                return overrides.player;
-                            },
-                        },
                         LiteInvites: {
                             getValue: async (key: unknown, options: unknown) => {
                                 calls.keys.liteInvites = key;
@@ -654,10 +662,10 @@ if (import.meta.vitest) {
         });
 
         test.each([
-            ["an existing unregistered player", { registered: false }, ["AlreadyPlaying"]],
+            ["an existing player not in this game", { registered: false }, ["AlreadyPlaying"]],
             ["an archived player, no entry at all", undefined, []],
         ])("%s: the invited call is right only before the first game", async (_, player, tags) => {
-            // sign_up_inner rejects an invited sign-up before it reads `registered`.
+            // sign_up_inner rejects an invited sign-up before it reads the registration.
             const { chain } = fakeChain({ binding: BOUND, invited: ACCOUNT, player });
             const value = unwrapOk(
                 await readLiteSignUpRequirement(chain, { account: ACCOUNT, now: 1_000 }),
@@ -666,18 +674,18 @@ if (import.meta.vitest) {
             expect(value.blockers.map((blocker) => blocker.tag)).toEqual(tags);
         });
 
-        test("a registered player is AlreadyRegistered, not AlreadyPlaying", async () => {
+        test.each([
+            ["registered", { registered: true }, "AlreadyRegistered"],
+            ["unregistered", { registration: { type: "Unregistered" } }, "UnregisteredFromGame"],
+        ])("a %s player gets the account read's blocker only", async (_, player, tag) => {
             // The account read's arm is the better message for the running game.
-            const { chain } = fakeChain({
-                binding: BOUND,
-                invited: ACCOUNT,
-                player: { registered: true },
-            });
+            const { chain } = fakeChain({ binding: BOUND, invited: ACCOUNT, player });
             const value = unwrapOk(
                 await readLiteSignUpRequirement(chain, { account: ACCOUNT, now: 1_000 }),
             );
 
-            expect(value.blockers.map((blocker) => blocker.tag)).toEqual(["AlreadyRegistered"]);
+            expect(value.canSignUp).toBe(false);
+            expect(value.blockers.map((blocker) => blocker.tag)).toEqual([tag]);
         });
 
         test.each([
