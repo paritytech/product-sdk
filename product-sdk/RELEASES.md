@@ -192,7 +192,7 @@ Packages to be bumped at minor:
 
 - the PR gets a `dev-publish-<iteration>` label, `dev-publish-0` for the first cut;
 - someone runs "product-sdk: Dev publish" from the Actions tab with the PR number and an iteration;
-- a commit is pushed to a PR that closes a `runtime-break` issue (its title starts with `runtime-break`, or it has that label). These cuts take the workflow's run number as their iteration, and the issue gets one comment, updated on each cut, naming the versions and the `product_sdk` line for the runtime team's gate run.
+- a commit is pushed to a PR that closes a `runtime-break` issue (its title starts with `runtime-break`, or it has that label). These cuts take the workflow's run number as their iteration, and the issue gets one comment, updated on each cut, listing the versions and the `product_sdk` line for the runtime team's gate run.
 
 Each cut then runs [polkadot-pop-e2e's release gate](https://github.com/paritytech/polkadot-pop-e2e#the-release-gate) on the published packages its chain-tests install, against the live previewnet and paseo-next-v2 runtimes. The gate reports in the run without failing it.
 
@@ -211,8 +211,7 @@ The release workflow:
 6. Creates per-package git tags (`@parity/product-sdk@0.5.0`, etc.).
 7. Hands off to `paritytech/npm_publish_automation` to publish to npm.
 
-If `.changeset/` is empty (after `README.md` is excluded), nothing
-happens — no candidate, no version bumps, no tags, no publish.
+If `.changeset/` is empty (after `README.md` is excluded), nothing happens — no candidate, no version bumps, no tags, no publish.
 
 ## Authoring a GitHub release description
 
@@ -240,5 +239,4 @@ template — match their structure for consistency.
 - **Highest bump type wins per package.** If two changesets both list
   `@parity/product-sdk-foo` (one `patch`, one `minor`), the resulting
   bump is `minor`.
-- **Prereleases only go out under the `dev` and `rc` tags.** `latest`
-  only ever points at a stable version.
+- **Prereleases only go out under the `dev` and `rc` tags.** `latest` only ever points at a stable version.
