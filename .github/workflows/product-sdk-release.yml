@@ -89,9 +89,9 @@ jobs:
 
     release:
         needs: [plan, candidate, gate]
-        # To make the gate block the release, drop `advisory` in
-        # product-sdk-release-gate.yml and also require
-        # `needs.candidate.result == 'success' && needs.gate.result != 'failure'`:
+        # To make the gate block the release, give product-sdk-release-gate.yml
+        # an `advisory` input, pass `false` from the `gate` job above, and also
+        # require `needs.candidate.result == 'success' && needs.gate.result != 'failure'`:
         # the gate is skipped when the candidate has nothing it tests.
         if: ${{ !cancelled() && needs.plan.outputs.release == 'true' }}
         runs-on: parity-default
