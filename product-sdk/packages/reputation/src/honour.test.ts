@@ -4,10 +4,12 @@ import { unwrapErr, unwrapOk } from "@parity/result";
 import { describe, expect, it, vi } from "vitest";
 import { ReputationDecodeError, ReputationError, ReputationInputError } from "./errors.js";
 import {
+    MAX_HONOUR_TALLY_READ_IDS,
     honourSubjectId,
     readHonourTallies,
     readHonourTally,
     type HonourChain,
+    type HonourSubject,
     type HonourTalliesChain,
     type HonourSnapshot,
     type SubjectId,
@@ -29,22 +31,52 @@ function fakeChain(score: unknown = undefined, scores: unknown[] = []) {
 }
 
 describe("honourSubjectId", () => {
+    const product = (value: string): HonourSubject => ({ tag: "Product", value });
+
     // The host computes the same id before it votes, so a product reads the
     // score of the subject its users voted on.
     it("hashes the prefixed product name", () => {
-        expect(honourSubjectId({ tag: "Product", value: "chess.dot" })).toBe(
+        expect(unwrapOk(honourSubjectId(product("chess.dot")))).toBe(
             "0xf6c74224b43a0bd2953d3c5772fadf65608e46eb458c64be4cce6c0feba7b36e",
         );
     });
 
-    it("names one product the way the host normalizes it", () => {
-        expect(honourSubjectId({ tag: "Product", value: " Chess.DOT " })).toBe(
-            honourSubjectId({ tag: "Product", value: "chess.dot" }),
-        );
+    it.each([" Chess.DOT ", "chess.dot\u0085", "\u3000chess.dot"])(
+        "names one product the way the host normalizes it: %j",
+        (name) => {
+            expect(unwrapOk(honourSubjectId(product(name)))).toBe(
+                unwrapOk(honourSubjectId(product("chess.dot"))),
+            );
+        },
+    );
+
+    // An id the host never votes on would read the default score forever.
+    it.each([
+        "",
+        " ",
+        "chess",
+        "localhost",
+        "localhost:3000",
+        "localhost.dot",
+        "not a name.dot",
+        "chess.dot.",
+        "-chess.dot",
+        "chess_board.dot",
+        "\ufeffchess.dot",
+        `${"a".repeat(64)}.dot`,
+        `${"a.".repeat(127)}dot`,
+    ])("rejects a name the host does not vote on: %j", (name) => {
+        expect(unwrapErr(honourSubjectId(product(name)))).toBeInstanceOf(ReputationInputError);
     });
 
-    it("rejects an empty product name", () => {
-        expect(() => honourSubjectId({ tag: "Product", value: " " })).toThrow(ReputationInputError);
+    it("accepts the longest name the host accepts", () => {
+        expect(honourSubjectId(product(`${"a.".repeat(126)}dot`)).ok).toBe(true);
+        expect(honourSubjectId(product(`${"a".repeat(63)}.dot`)).ok).toBe(true);
+    });
+
+    it("rejects a subject kind it does not know", () => {
+        const person = { tag: "Person", value: "alice.dot" } as unknown as HonourSubject;
+        expect(unwrapErr(honourSubjectId(person))).toBeInstanceOf(ReputationInputError);
     });
 });
 
@@ -70,6 +102,13 @@ describe("readHonourTallies", () => {
         expect(getValue).not.toHaveBeenCalled();
     });
 
+    it("answers no subjects without reading the chain", async () => {
+        const { chain, getFinalizedBlock, getValues } = fakeChain();
+        expect(unwrapOk(await readHonourTallies(chain, []))).toEqual([]);
+        expect(getFinalizedBlock).not.toHaveBeenCalled();
+        expect(getValues).not.toHaveBeenCalled();
+    });
+
     it("rejects an answer that does not cover every subject", async () => {
         const { chain } = fakeChain(undefined, [3]);
         expect(unwrapErr(await readHonourTallies(chain, [SUBJECT, OTHER]))).toBeInstanceOf(
@@ -77,13 +116,25 @@ describe("readHonourTallies", () => {
         );
     });
 
-    it("rejects an invalid Subject ID before any read", async () => {
+    it.each([
+        [[SUBJECT, "0x12" as SubjectId]],
+        [Array(MAX_HONOUR_TALLY_READ_IDS + 1).fill(SUBJECT)],
+        [SUBJECT as unknown as SubjectId[]],
+    ])("rejects invalid subject IDs before any read: %#", async (subjectIds) => {
         const { chain, getFinalizedBlock, getValues } = fakeChain();
-        expect(
-            unwrapErr(await readHonourTallies(chain, [SUBJECT, "0x12" as SubjectId])),
-        ).toBeInstanceOf(ReputationInputError);
+        expect(unwrapErr(await readHonourTallies(chain, subjectIds))).toBeInstanceOf(
+            ReputationInputError,
+        );
         expect(getFinalizedBlock).not.toHaveBeenCalled();
         expect(getValues).not.toHaveBeenCalled();
+    });
+
+    it("reads the most subject IDs one call takes", async () => {
+        const subjectIds = Array<SubjectId>(MAX_HONOUR_TALLY_READ_IDS).fill(SUBJECT);
+        const { chain } = fakeChain(undefined, Array(MAX_HONOUR_TALLY_READ_IDS).fill(1));
+        expect(unwrapOk(await readHonourTallies(chain, subjectIds))).toHaveLength(
+            MAX_HONOUR_TALLY_READ_IDS,
+        );
     });
 });
 

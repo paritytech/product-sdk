@@ -13,20 +13,54 @@ export type SubjectId = `0x${string}`;
 export type HonourSubject = { tag: "Product"; value: string };
 
 const PRODUCT_PREFIX = "honour/subject/product:";
+/** The longest product name the host accepts, in bytes. */
+const PRODUCT_NAME_MAX_BYTES = 256;
+const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+// The set Rust's `str::trim` strips, which differs from `String.prototype.trim`.
+const EDGE_WHITE_SPACE = /^\p{White_Space}+|\p{White_Space}+$/gu;
+
+/** The most subject ids {@link readHonourTallies} reads in one call. */
+export const MAX_HONOUR_TALLY_READ_IDS = 1000;
 
 /**
  * The subject id the People chain keys scores by:
  * `blake2b-256("honour/subject/product:" ++ name)`, with the name trimmed and
- * in ASCII lower case, as the host normalizes it before a vote.
- *
- * @throws ReputationInputError when the product name is empty.
+ * in ASCII lower case, as the host normalizes it before a vote. Fails with
+ * {@link ReputationInputError} for a name the host does not vote on.
  */
-export function honourSubjectId(subject: HonourSubject): SubjectId {
-    const name = subject.value.trim().replace(/[A-Z]/g, (letter) => letter.toLowerCase());
-    if (name.length === 0) {
-        throw new ReputationInputError("A Honour subject's product name must not be empty");
+export function honourSubjectId(subject: HonourSubject): Result<SubjectId, ReputationError> {
+    try {
+        const { tag } = subject;
+        if (tag !== "Product") {
+            const unknown: never = tag;
+            throw new ReputationInputError(`Unknown Honour subject kind: ${String(unknown)}`);
+        }
+        const name = productName(subject.value);
+        const id: SubjectId = `0x${bytesToHex(blake2b256(utf8ToBytes(PRODUCT_PREFIX + name)))}`;
+        return ok(id);
+    } catch (cause) {
+        return err(normalizeError(cause, ReputationError));
     }
-    return `0x${bytesToHex(blake2b256(utf8ToBytes(PRODUCT_PREFIX + name)))}`;
+}
+
+/** `value` normalized the way the host parses a product id, which must name a published product. */
+function productName(value: unknown): string {
+    const name =
+        typeof value === "string"
+            ? value
+                  .replace(EDGE_WHITE_SPACE, "")
+                  .replace(/[A-Z]/g, (letter) => letter.toLowerCase())
+            : "";
+    const labels = name.split(".");
+    if (
+        name.length > PRODUCT_NAME_MAX_BYTES ||
+        labels.length < 2 ||
+        !labels.every((label) => DNS_LABEL.test(label)) ||
+        labels.slice(0, -1).join(".") === "localhost"
+    ) {
+        throw new ReputationInputError("A Honour subject must name a product by its dotNS name");
+    }
+    return name;
 }
 
 export interface HonourSnapshot {
@@ -95,41 +129,47 @@ export async function readHonourTally(
     subjectId: SubjectId,
     options: ReadHonourTallyOptions = {},
 ): Promise<Result<HonourTally, ReputationError>> {
-    try {
-        checkSubjectId(subjectId);
-        const { signal, at } = options;
-        signal?.throwIfAborted();
-        // A given snapshot reads without waiting, so the read starts in this call.
-        const snapshot =
-            at === undefined || at === "finalized"
-                ? await finalizedSnapshot(chain, signal)
-                : givenSnapshot(at);
-        signal?.throwIfAborted();
-        const rawScore = await abortable(
-            chain.individuality.query.Honour.Tally.getValue(subjectId, {
-                at: snapshot.blockHash,
-                signal,
-            }),
-            signal,
-        );
-        signal?.throwIfAborted();
-        return ok(toTally(subjectId, rawScore, snapshot));
-    } catch (cause) {
-        return err(normalizeError(cause, ReputationError));
-    }
+    const read = await readTallies(chain, [subjectId], options, (at, signal) =>
+        chain.individuality.query.Honour.Tally.getValue(subjectId, { at, signal }).then((score) => [
+            score,
+        ]),
+    );
+    return read.ok ? ok(read.value[0]) : read;
 }
 
 /**
- * Read the tallies of `subjectIds` at one block in one storage request, in
- * their order. A missing entry has the pallet's default score, -1.
+ * Read the tallies of `subjectIds`, at most {@link MAX_HONOUR_TALLY_READ_IDS},
+ * at one block in one storage request, in their order. A missing entry has the
+ * pallet's default score, -1.
  */
 export async function readHonourTallies(
     chain: HonourTalliesChain,
     subjectIds: SubjectId[],
     options: ReadHonourTallyOptions = {},
 ): Promise<Result<HonourTally[], ReputationError>> {
+    return readTallies(chain, subjectIds, options, (at, signal) =>
+        chain.individuality.query.Honour.Tally.getValues(
+            subjectIds.map((subjectId) => [subjectId]),
+            { at, signal },
+        ),
+    );
+}
+
+/** The tallies `query` answers for `subjectIds` at the snapshot `options` picks. */
+async function readTallies(
+    chain: FinalizedBlocks,
+    subjectIds: SubjectId[],
+    options: ReadHonourTallyOptions,
+    query: (at: string, signal?: AbortSignal) => Promise<unknown[]>,
+): Promise<Result<HonourTally[], ReputationError>> {
     try {
+        if (!Array.isArray(subjectIds) || subjectIds.length > MAX_HONOUR_TALLY_READ_IDS) {
+            throw new ReputationInputError(
+                `Read at most ${MAX_HONOUR_TALLY_READ_IDS} Honour subject IDs per call`,
+            );
+        }
         subjectIds.forEach(checkSubjectId);
+        if (subjectIds.length === 0) return ok([]);
         const { signal, at } = options;
         signal?.throwIfAborted();
         // A given snapshot reads without waiting, so the read starts in this call.
@@ -138,13 +178,7 @@ export async function readHonourTallies(
                 ? await finalizedSnapshot(chain, signal)
                 : givenSnapshot(at);
         signal?.throwIfAborted();
-        const rawScores = await abortable(
-            chain.individuality.query.Honour.Tally.getValues(
-                subjectIds.map((subjectId) => [subjectId]),
-                { at: snapshot.blockHash, signal },
-            ),
-            signal,
-        );
+        const rawScores = await abortable(query(snapshot.blockHash, signal), signal);
         signal?.throwIfAborted();
         if (!Array.isArray(rawScores) || rawScores.length !== subjectIds.length) {
             throw new ReputationDecodeError("Honour tallies must answer every subject in order");

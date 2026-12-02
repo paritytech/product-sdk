@@ -5,7 +5,8 @@ Read Honour tallies from a connected People chain.
 
 The caller supplies the chains, contract addresses, schema IDs, and recipient IDs.
 The package does not resolve names or classify recipients as people or apps.
-Attestation recipients are H160 addresses. Honour subjects are 32-byte IDs.
+Attestation recipients are H160 addresses. A Honour subject is a product, named
+by its dotNS name, and its score is keyed by a 32-byte subject ID.
 
 ```ts
 import { createContractRuntimeFromClient } from "@parity/product-sdk-contracts";
@@ -78,20 +79,24 @@ reports its hash and number. You can pass a snapshot through `options.at` and an
 abort signal through `options.signal`. An absent tally has the pallet default
 score of -1. `hasStoredTally` distinguishes absence from a stored -1.
 
-`honourSubjectId` computes a subject's id, the same way the host does before it
-votes:
+`honourSubjectId` computes a subject's ID the same way the host does before it
+votes. It fails for a name the host does not vote on, such as `chess` without a
+TLD:
 
 ```ts
 import { honourSubjectId, readHonourTallies } from "@parity/product-sdk-reputation";
 
-const ids = ["chess.dot", "poker.dot"].map((name) =>
-    honourSubjectId({ tag: "Product", value: name }),
-);
+const ids = [];
+for (const name of ["chess.dot", "poker.dot"]) {
+    const id = honourSubjectId({ tag: "Product", value: name });
+    if (!id.ok) throw id.error;
+    ids.push(id.value);
+}
 const tallies = await readHonourTallies(peopleChain, ids);
 if (!tallies.ok) throw tallies.error;
 ```
 
-`readHonourTallies` reads a page of subjects at one block in one storage
+`readHonourTallies` reads up to 1000 subjects at one block in one storage
 request, through `individuality.query.Honour.Tally.getValues`, and answers in
 the order asked. Votes are cast and cleared through the host's `honour.vote` and
 `honour.clear` calls, not this package.
