@@ -23,9 +23,9 @@ jobs:
     gate:
         permissions:
             contents: read
-        uses: paritytech/polkadot-pop-e2e/.github/workflows/release-gate.yml@87c070d6f9ac3709d0ffe99c970c40082b424f92 # main
+        uses: paritytech/polkadot-pop-e2e/.github/workflows/release-gate.yml@c268e4dac6f9e5b319b647be4202e384c4f4fd6c # https://github.com/paritytech/polkadot-pop-e2e/pull/178
         with:
             environment: previewnet,paseo-next-v2
             product_sdk: ${{ inputs.packages }}
             advisory: true
-            gate_ref: 87c070d6f9ac3709d0ffe99c970c40082b424f92
+            gate_ref: c268e4dac6f9e5b319b647be4202e384c4f4fd6c
