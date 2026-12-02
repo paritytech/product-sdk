@@ -6,12 +6,16 @@ name: "product-sdk: Dev publish"
 # heading for 1.5.0"; the `dev` tag keeps `npm install`, which resolves
 # `@latest`, from ever picking it up.
 #
-# Two ways in:
+# Three ways in:
 #
 #   1. Label the PR `dev-publish-<iteration>`, for example `dev-publish-0`, and
 #      `dev-publish-1` for the next cut.
 #   2. Run "product-sdk: Dev publish" from the Actions tab with the PR number and
 #      an iteration.
+#   3. Every push to a PR that closes a `runtime-break` issue (its title starts
+#      with `runtime-break` or it carries that label) is cut on its own, numbered
+#      with this workflow's run number, and the issue gets a comment naming the
+#      versions, so the runtime team can put them in its gate run.
 #
 # The cut builds the PR merged into main and applies the changesets parked in
 # `pending-changesets/`, which is what product-sdk-prerelease.yml does when
@@ -30,7 +34,7 @@ on:
                 required: true
                 default: "0"
     pull_request:
-        types: [labeled]
+        types: [opened, synchronize, reopened, labeled]
 
 permissions:
     contents: read
@@ -45,50 +49,81 @@ jobs:
         # A fork PR gets no secrets, so it could not publish anyway.
         if: >-
             github.event_name == 'workflow_dispatch' ||
-            (startsWith(github.event.label.name, 'dev-publish-') &&
-            github.event.pull_request.head.repo.full_name == github.repository)
+            github.event.pull_request.head.repo.full_name == github.repository
         runs-on: parity-default
         timeout-minutes: 5
         permissions:
             contents: read
+            issues: read
+            pull-requests: read
         outputs:
             pr: ${{ steps.cut.outputs.pr }}
             ref: ${{ steps.cut.outputs.ref }}
             iteration: ${{ steps.cut.outputs.iteration }}
+            issues: ${{ steps.cut.outputs.issues }}
         steps:
             - name: Resolve the cut
               id: cut
               env:
                   EVENT: ${{ github.event_name }}
+                  ACTION: ${{ github.event.action }}
                   INPUT_PR: ${{ inputs.pr }}
                   INPUT_ITERATION: ${{ inputs.iteration }}
                   LABEL: ${{ github.event.label.name }}
                   PR_NUMBER: ${{ github.event.pull_request.number }}
                   # The PR merged into main, as it stood when the event fired.
                   MERGE_SHA: ${{ github.sha }}
+                  RUN_NUMBER: ${{ github.run_number }}
+                  REPOSITORY: ${{ github.repository }}
+                  GH_TOKEN: ${{ github.token }}
               run: |
                   set -euo pipefail
                   if [ "$EVENT" = "workflow_dispatch" ]; then
                     PR="$INPUT_PR"
                     ITERATION="$INPUT_ITERATION"
                     REF="refs/pull/$PR/merge"
-                  else
+                  elif [ "$ACTION" = "labeled" ]; then
+                    if [[ "$LABEL" != dev-publish-* ]]; then
+                      echo "::notice::$LABEL is not a dev-publish label, nothing to cut"
+                      exit 0
+                    fi
                     PR="$PR_NUMBER"
                     ITERATION="${LABEL#dev-publish-}"
+                    REF="$MERGE_SHA"
+                  else
+                    PR="$PR_NUMBER"
+                    # A re-run keeps the run number, so it reproduces the version.
+                    ITERATION="$RUN_NUMBER"
                     REF="$MERGE_SHA"
                   fi
                   # Both land inside an npm version, and a label is free text.
                   [[ "$PR" =~ ^[0-9]+$ ]] || { echo "::error::pr must be digits, got '$PR'"; exit 1; }
                   [[ "$ITERATION" =~ ^[0-9]+$ ]] || { echo "::error::iteration must be digits, got '$ITERATION'"; exit 1; }
+
+                  request=$(jq -n --arg owner "${REPOSITORY%/*}" --arg name "${REPOSITORY#*/}" --argjson pr "$PR" '{
+                    query: "query($owner: String!, $name: String!, $pr: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { closingIssuesReferences(first: 20) { nodes { number title labels(first: 20) { nodes { name } } } } } } }",
+                    variables: { owner: $owner, name: $name, pr: $pr }
+                  }')
+                  issues=$(curl -fsS --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/json" -d "$request" https://api.github.com/graphql \
+                    | jq -r '.data.repository.pullRequest.closingIssuesReferences.nodes[]
+                        | select((.title | test("^runtime-break"; "i")) or any(.labels.nodes[]; .name == "runtime-break"))
+                        | .number' | paste -sd ' ' -)
+
+                  if [ "$EVENT" = "pull_request" ] && [ "$ACTION" != "labeled" ] && [ -z "$issues" ]; then
+                    echo "::notice::PR $PR closes no runtime-break issue, nothing to cut"
+                    exit 0
+                  fi
                   {
                     echo "pr=$PR"
                     echo "ref=$REF"
                     echo "iteration=$ITERATION"
+                    echo "issues=$issues"
                   } >> "$GITHUB_OUTPUT"
-                  echo "::notice::Cutting dev.$PR.$ITERATION"
+                  echo "::notice::Cutting dev.$PR.$ITERATION${issues:+ for runtime-break issue(s) $issues}"
 
     prerelease:
         needs: cut
+        if: needs.cut.outputs.pr != ''
         permissions:
             contents: read
         uses: ./.github/workflows/product-sdk-prerelease.yml
@@ -113,3 +148,45 @@ jobs:
             product_sdk: ${{ needs.prerelease.outputs.gate_packages }}
             advisory: true
             runs_on: ubuntu-latest
+
+    announce:
+        name: Name the cut on the runtime-break issue
+        needs: [cut, prerelease]
+        if: needs.cut.outputs.issues != ''
+        runs-on: parity-default
+        timeout-minutes: 5
+        permissions:
+            issues: write
+        steps:
+            # One comment per PR, edited on each new cut.
+            - name: Comment on each issue
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  API: ${{ github.api_url }}/repos/${{ github.repository }}
+                  ISSUES: ${{ needs.cut.outputs.issues }}
+                  PR: ${{ needs.cut.outputs.pr }}
+                  PR_URL: ${{ github.server_url }}/${{ github.repository }}/pull/${{ needs.cut.outputs.pr }}
+                  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+                  PACKAGES: ${{ needs.prerelease.outputs.packages }}
+                  GATE_PACKAGES: ${{ needs.prerelease.outputs.gate_packages }}
+              run: |
+                  set -euo pipefail
+                  marker="<!-- product-sdk-dev-cut:pr-$PR -->"
+                  body="$marker"$'\n'"$PR_URL is on npm under the \`dev\` tag:"$'\n\n'
+                  for spec in $PACKAGES; do body+="- \`$spec\`"$'\n'; done
+                  if [ -n "$GATE_PACKAGES" ]; then
+                    body+=$'\n'"To run the release gate with it, add this to the gate call:"$'\n\n'
+                    body+='```yaml'$'\n'"product_sdk: \"$GATE_PACKAGES\""$'\n''```'$'\n\n'
+                  fi
+                  body+="Its gate run against the live runtimes: $RUN_URL"
+                  payload=$(jq -n --arg body "$body" '{ body: $body }')
+                  for issue in $ISSUES; do
+                    existing=$(curl -fsS --retry 3 -H "Authorization: Bearer $GH_TOKEN" "$API/issues/$issue/comments?per_page=100" \
+                      | jq -r --arg marker "$marker" '[.[] | select(.user.type == "Bot" and (.body | startswith($marker)))][0].id // empty')
+                    if [ -n "$existing" ]; then
+                      curl -fsS --retry 3 -X PATCH -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/json" -d "$payload" "$API/issues/comments/$existing" > /dev/null
+                    else
+                      curl -fsS --retry 3 -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/json" -d "$payload" "$API/issues/$issue/comments" > /dev/null
+                    fi
+                    echo "::notice::named the cut on #$issue"
+                  done
