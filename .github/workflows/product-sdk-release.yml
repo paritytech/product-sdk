@@ -6,8 +6,8 @@ name: "product-sdk: Release"
 # PRs from forks cannot push, and (b) the `plan` job below short-circuits on
 # the version-bump commit so the release loop can't recurse.
 #
-# A release candidate goes first: the same commit is published as
-# `<version>-rc.<run number>` under the `rc` tag and polkadot-pop-e2e's release
+# A release candidate goes first: main is published as
+# `<version>-rc.<run number>` under the `rc` tag, and polkadot-pop-e2e's release
 # gate runs on it against the live previewnet and paseo-next-v2 runtimes. The
 # gate only reports for now; `release` runs whatever it concluded.
 on:
@@ -37,9 +37,14 @@ jobs:
             contents: read
         outputs:
             release: ${{ steps.plan.outputs.release }}
+            sha: ${{ steps.plan.outputs.sha }}
         steps:
+            # Main as it is now, not the commit whose CI started this run: a run
+            # that waited behind a release must not see the changesets that
+            # release consumed.
             - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
               with:
+                  ref: main
                   persist-credentials: false
 
             # Nothing to release on the bot's version bump, nor without
@@ -48,16 +53,20 @@ jobs:
             # author.
             - name: Decide whether to release
               id: plan
+              env:
+                  AUTHOR: ${{ github.event.workflow_run.head_commit.author.name }}
+                  MESSAGE: ${{ github.event.workflow_run.head_commit.message }}
               run: |
-                  author=$(git log -1 --format='%an')
-                  subject=$(git log -1 --format='%s')
-                  if [ "$author" = "product-sdk-release-bot[bot]" ] && [ "$subject" = "chore: version packages" ]; then
-                    echo "release=false" >> "$GITHUB_OUTPUT"
+                  subject="${MESSAGE%%$'\n'*}"
+                  if [ "$AUTHOR" = "product-sdk-release-bot[bot]" ] && [ "$subject" = "chore: version packages" ]; then
+                    release=false
                   elif ls .changeset/*.md 2>/dev/null | grep -qv README.md; then
-                    echo "release=true" >> "$GITHUB_OUTPUT"
+                    release=true
                   else
-                    echo "release=false" >> "$GITHUB_OUTPUT"
+                    release=false
                   fi
+                  echo "release=$release" >> "$GITHUB_OUTPUT"
+                  echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
     candidate:
         needs: plan
@@ -66,7 +75,7 @@ jobs:
             contents: read
         uses: ./.github/workflows/product-sdk-prerelease.yml
         with:
-            ref: ${{ github.sha }}
+            ref: ${{ needs.plan.outputs.sha }}
             snapshot: rc.${{ github.run_number }}
             npm_tag: rc
         secrets:
@@ -108,6 +117,7 @@ jobs:
 
             - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
               with:
+                  ref: main
                   fetch-depth: 0
                   token: ${{ steps.app-token.outputs.token }}
                   # The token IS persisted intentionally — subsequent git push
