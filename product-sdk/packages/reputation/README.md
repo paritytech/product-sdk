@@ -5,7 +5,7 @@ Read Honour tallies from a connected People chain.
 
 The caller supplies the chains, contract addresses, schema IDs, and recipient IDs.
 The package does not resolve names or classify recipients as people or apps.
-Attestation recipients are H160 addresses. A Honour subject is a product, named
+Attestation recipients are H160 addresses. An Honour subject is a product, identified
 by its dotNS name, and its score is keyed by a 32-byte subject ID.
 
 ```ts
@@ -97,8 +97,8 @@ if (!tallies.ok) throw tallies.error;
 ```
 
 `readHonourTallies` reads up to 1000 subjects at one block in one storage
-request, through `individuality.query.Honour.Tally.getValues`, and answers in
-the order asked. Votes are cast and cleared through the host's `honour.vote` and
+request, through `individuality.query.Honour.Tally.getValues`, and returns them in
+the requested order. Votes are cast and cleared through the host's `honour.vote` and
 `honour.clear` calls, not this package.
 Attestation reads do not prove the author's personhood. The package does not
 provide a global vote history or a combined profile view.

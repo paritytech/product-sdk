@@ -42,7 +42,7 @@ describe("honourSubjectId", () => {
     });
 
     it.each([" Chess.DOT ", "chess.dot\u0085", "\u3000chess.dot"])(
-        "names one product the way the host normalizes it: %j",
+        "maps one product the way the host normalizes it: %j",
         (name) => {
             expect(unwrapOk(honourSubjectId(product(name)))).toBe(
                 unwrapOk(honourSubjectId(product("chess.dot"))),

@@ -7,8 +7,8 @@ import { ReputationDecodeError, ReputationError, ReputationInputError } from "./
 export type SubjectId = `0x${string}`;
 
 /**
- * What a Honour vote is about, in the shape the host's `honour.vote` takes.
- * A product is named by its full dotNS name, such as `chess.dot`.
+ * What an Honour vote is about, in the shape the host's `honour.vote` takes.
+ * A product is identified by its full dotNS name, such as `chess.dot`.
  */
 export type HonourSubject = { tag: "Product"; value: string };
 
@@ -172,11 +172,11 @@ async function readTallies(
         if (subjectIds.length === 0) return ok([]);
         const { signal, at } = options;
         signal?.throwIfAborted();
-        // A given snapshot reads without waiting, so the read starts in this call.
+        // An explicit snapshot reads without waiting, so the read starts in this call.
         const snapshot =
             at === undefined || at === "finalized"
                 ? await finalizedSnapshot(chain, signal)
-                : givenSnapshot(at);
+                : checkedSnapshot(at);
         signal?.throwIfAborted();
         const rawScores = await abortable(query(snapshot.blockHash, signal), signal);
         signal?.throwIfAborted();
@@ -211,7 +211,7 @@ async function finalizedSnapshot(
 }
 
 /** A snapshot the caller passed, checked and copied. */
-function givenSnapshot(at: HonourSnapshot): HonourSnapshot {
+function checkedSnapshot(at: HonourSnapshot): HonourSnapshot {
     if (!validSnapshot(at)) {
         throw new ReputationInputError("Snapshot must contain a block hash and block number");
     }
