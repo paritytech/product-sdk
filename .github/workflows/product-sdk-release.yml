@@ -121,6 +121,14 @@ jobs:
                   # operations (version-bump commit + tags) need it.
                   persist-credentials: true
 
+            # The commit the candidate was built and gated from. Commits merged
+            # since then are released by their own run; the version commit is
+            # rebased onto them before the push.
+            - name: Check out the gated commit
+              env:
+                  SHA: ${{ needs.plan.outputs.sha }}
+              run: git reset --hard "$SHA"
+
             - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093 # v6
               with:
                   version: 10
