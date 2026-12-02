@@ -166,8 +166,8 @@ jobs:
                   name: prerelease-packages
                   path: product-sdk/artifacts/*.tgz
 
-            # npm_publish_automation holds the organization NPM_TOKEN; this runner
-            # has no npm credential and must not grow one.
+            # npm_publish_automation has the organization NPM_TOKEN; this runner
+            # doesn't have an npm credential and must not get one.
             - name: Publish via npm_publish_automation
               uses: octokit/request-action@02f5e7c637a73a3b12ed81015fa7fb5f11cc5d7d # v2.x
               with:
@@ -203,7 +203,7 @@ jobs:
                   echo "::notice::published $packages"
 
             # The gate fails on a package its chain-tests never install, since
-            # replacing it would test nothing, so it only gets the ones they do.
+            # replacing it wouldn't test anything, so it only gets the ones they do.
             - name: Select the packages the release gate tests
               id: gate
               env:

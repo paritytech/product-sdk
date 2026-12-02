@@ -6,10 +6,8 @@ name: "product-sdk: Release"
 # PRs from forks cannot push, and (b) the `plan` job below short-circuits on
 # the version-bump commit so the release loop can't recurse.
 #
-# A release candidate goes first: main is published as
-# `<version>-rc.<run number>` under the `rc` tag, and polkadot-pop-e2e's release
-# gate runs on it against the live previewnet and paseo-next-v2 runtimes. The
-# gate only reports for now; `release` runs whatever it concluded.
+# Steps, including the release candidate and its gate:
+# product-sdk/RELEASES.md#what-happens-on-push-to-main
 on:
     workflow_run:
         workflows: ["product-sdk: CI"]
@@ -39,9 +37,8 @@ jobs:
             release: ${{ steps.plan.outputs.release }}
             sha: ${{ steps.plan.outputs.sha }}
         steps:
-            # Main as it is now, not the commit whose CI started this run: a run
-            # that waited behind a release must not see the changesets that
-            # release consumed.
+            # Main at the start of this run: a run queued behind a release must
+            # not see the changesets that release consumed.
             - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
               with:
                   ref: main
@@ -193,8 +190,8 @@ jobs:
                   name: packages
                   path: product-sdk/artifacts/*.tgz
 
-            # Named, because without a name npm_publish_automation takes the
-            # run's first artifact, which can be the candidate's.
+            # `artifact_name` is set because without it npm_publish_automation
+            # takes the run's first artifact, which can be the candidate's.
             - name: Publish via npm_publish_automation
               uses: octokit/request-action@02f5e7c637a73a3b12ed81015fa7fb5f11cc5d7d # v2.x
               with:

@@ -1,25 +1,7 @@
 name: "product-sdk: Dev publish"
 
-# Publishes an UNRELEASED PR to npm under the `dev` dist-tag, then runs
-# polkadot-pop-e2e's release gate on it against the live previewnet and
-# paseo-next-v2 runtimes. A version like `1.5.0-dev.312.0` is "cut 0 of PR 312,
-# heading for 1.5.0"; the `dev` tag keeps `npm install`, which resolves
-# `@latest`, from ever picking it up.
-#
-# Three ways in:
-#
-#   1. Label the PR `dev-publish-<iteration>`, for example `dev-publish-0`, and
-#      `dev-publish-1` for the next cut.
-#   2. Run "product-sdk: Dev publish" from the Actions tab with the PR number and
-#      an iteration.
-#   3. Every push to a PR that closes a `runtime-break` issue (its title starts
-#      with `runtime-break` or it carries that label) is cut on its own, numbered
-#      with this workflow's run number, and the issue gets a comment naming the
-#      versions, so the runtime team can put them in its gate run.
-#
-# The cut builds the PR merged into main and applies the changesets parked in
-# `pending-changesets/`, which is what product-sdk-prerelease.yml does when
-# asked to stage them. Nothing is written back to the repository.
+# Publishes a PR's dev cut under the `dev` dist-tag and runs the release gate
+# on it. Triggers and versions: product-sdk/RELEASES.md#dev-cuts-of-a-pr
 
 on:
     workflow_dispatch:
@@ -42,8 +24,8 @@ permissions:
 jobs:
     cut:
         name: Decide the dev cut
-        # A fork PR is never cut: its code would run in the job holding the
-        # publish token. Dispatch is checked against the PR below.
+        # A fork PR is never cut: its code would run in the job with the publish
+        # token. Dispatch is checked against the PR below.
         if: >-
             github.event_name == 'workflow_dispatch' ||
             github.event.pull_request.head.repo.full_name == github.repository
@@ -81,7 +63,7 @@ jobs:
                     REF="refs/pull/$PR/merge"
                   elif [ "$ACTION" = "labeled" ]; then
                     if [[ "$LABEL" != dev-publish-* ]]; then
-                      echo "::notice::$LABEL is not a dev-publish label, nothing to cut"
+                      echo "::notice::$LABEL isn't a dev-publish label, so the PR isn't cut"
                       exit 0
                     fi
                     PR="$PR_NUMBER"
@@ -89,11 +71,11 @@ jobs:
                     REF="$MERGE_SHA"
                   else
                     PR="$PR_NUMBER"
-                    # A re-run keeps the run number, so it reproduces the version.
+                    # A re-run has the same run number, so it reproduces the version.
                     ITERATION="$RUN_NUMBER"
                     REF="$MERGE_SHA"
                   fi
-                  # Both land inside an npm version, and a label is free text.
+                  # Both end up in an npm version, and a label is free text.
                   [[ "$PR" =~ ^[0-9]+$ ]] || { echo "::error::pr must be digits, got '$PR'"; exit 1; }
                   [[ "$ITERATION" =~ ^[0-9]+$ ]] || { echo "::error::iteration must be digits, got '$ITERATION'"; exit 1; }
 
@@ -112,7 +94,7 @@ jobs:
                       | .number' <<<"$pull" | paste -sd ' ' -)
 
                   if [ "$EVENT" = "pull_request" ] && [ "$ACTION" != "labeled" ] && [ -z "$issues" ]; then
-                    echo "::notice::PR $PR closes no runtime-break issue, nothing to cut"
+                    echo "::notice::PR $PR doesn't close a runtime-break issue, so it isn't cut"
                     exit 0
                   fi
                   {
@@ -153,7 +135,7 @@ jobs:
             packages: ${{ needs.prerelease.outputs.gate_packages }}
 
     announce:
-        name: Name the cut on the runtime-break issue
+        name: Comment the versions on the runtime-break issue
         needs: [cut, prerelease]
         if: needs.cut.outputs.issues != ''
         runs-on: parity-default
@@ -175,12 +157,12 @@ jobs:
               run: |
                   set -euo pipefail
                   marker="<!-- product-sdk-dev-cut:pr-$PR -->"
-                  body="$marker"$'\n'"$PR_URL is on npm under the \`dev\` tag:"$'\n\n'
+                  body="$marker"$'\n'"Packages built from $PR_URL, published under the \`dev\` tag:"$'\n\n'
                   for spec in $PACKAGES; do body+="- \`$spec\`"$'\n'; done
                   if [ -n "$GATE_PACKAGES" ]; then
-                    body+=$'\n'"To run the release gate with it, add this to the gate call:"$'\n\n'
+                    body+=$'\n'"To test a runtime change with these versions, pass this input to polkadot-pop-e2e's release gate:"$'\n\n'
                     body+='```yaml'$'\n'"product_sdk: \"$GATE_PACKAGES\""$'\n''```'$'\n\n'
-                    body+="Its gate run against the live runtimes: $RUN_URL"
+                    body+="Release gate on these versions against previewnet and paseo-next-v2: $RUN_URL"
                   fi
                   payload=$(jq -n --arg body "$body" '{ body: $body }')
                   for issue in $ISSUES; do
@@ -191,5 +173,5 @@ jobs:
                     else
                       curl -fsS --retry 3 -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/json" -d "$payload" "$API/issues/$issue/comments" > /dev/null
                     fi
-                    echo "::notice::named the cut on #$issue"
+                    echo "::notice::Commented the versions on #$issue"
                   done
