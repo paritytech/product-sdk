@@ -46,7 +46,8 @@ concurrency:
 jobs:
     cut:
         name: Decide the dev cut
-        # A fork PR gets no secrets, so it could not publish anyway.
+        # A fork PR is never cut: its code would run in the job holding the
+        # publish token. Dispatch is checked against the PR below.
         if: >-
             github.event_name == 'workflow_dispatch' ||
             github.event.pull_request.head.repo.full_name == github.repository
@@ -101,13 +102,18 @@ jobs:
                   [[ "$ITERATION" =~ ^[0-9]+$ ]] || { echo "::error::iteration must be digits, got '$ITERATION'"; exit 1; }
 
                   request=$(jq -n --arg owner "${REPOSITORY%/*}" --arg name "${REPOSITORY#*/}" --argjson pr "$PR" '{
-                    query: "query($owner: String!, $name: String!, $pr: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { closingIssuesReferences(first: 20) { nodes { number title labels(first: 20) { nodes { name } } } } } } }",
+                    query: "query($owner: String!, $name: String!, $pr: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { isCrossRepository closingIssuesReferences(first: 20) { nodes { number title labels(first: 20) { nodes { name } } } } } } }",
                     variables: { owner: $owner, name: $name, pr: $pr }
                   }')
-                  issues=$(curl -fsS --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/json" -d "$request" https://api.github.com/graphql \
-                    | jq -r '.data.repository.pullRequest.closingIssuesReferences.nodes[]
-                        | select((.title | test("^runtime-break"; "i")) or any(.labels.nodes[]; .name == "runtime-break"))
-                        | .number' | paste -sd ' ' -)
+                  pull=$(curl -fsS --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/json" -d "$request" https://api.github.com/graphql \
+                    | jq -e '.data.repository.pullRequest') || { echo "::error::PR $PR not found"; exit 1; }
+                  if [ "$(jq -r '.isCrossRepository' <<<"$pull")" != "false" ]; then
+                    echo "::error::PR $PR comes from a fork, so it is not cut"
+                    exit 1
+                  fi
+                  issues=$(jq -r '.closingIssuesReferences.nodes[]
+                      | select((.title | test("^runtime-break"; "i")) or any(.labels.nodes[]; .name == "runtime-break"))
+                      | .number' <<<"$pull" | paste -sd ' ' -)
 
                   if [ "$EVENT" = "pull_request" ] && [ "$ACTION" != "labeled" ] && [ -z "$issues" ]; then
                     echo "::notice::PR $PR closes no runtime-break issue, nothing to cut"
