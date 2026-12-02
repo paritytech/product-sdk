@@ -186,6 +186,15 @@ Packages to be bumped at minor:
   - @parity/product-sdk-contracts
 ```
 
+## Dev cuts of a PR
+
+`product-sdk-dev-publish.yml` publishes a PR's unmerged packages as `<next version>-dev.<pr>.<iteration>` under the `dev` npm tag, so `npm install` never picks them up. It builds the PR merged into `main` with its `pending-changesets/` applied. A cut starts when:
+
+- the PR gets a `dev-publish-<iteration>` label, `dev-publish-0` for the first cut;
+- someone runs "product-sdk: Dev publish" from the Actions tab with the PR number and an iteration.
+
+Each cut then runs [polkadot-pop-e2e's release gate](https://github.com/paritytech/polkadot-pop-e2e#the-release-gate) on the published packages its chain-tests install, against the live previewnet and paseo-next-v2 runtimes. The gate reports in the run without failing it.
+
 ## What happens on push to main
 
 The release workflow:
