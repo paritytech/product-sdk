@@ -6,6 +6,7 @@ import { expect, test } from "vitest";
 import {
     createAttestationClient,
     honourSubjectId,
+    MAX_HONOUR_TALLY_READ_IDS,
     readHonourTallies,
     readHonourTally,
 } from "./index.js";
@@ -41,4 +42,5 @@ test("the reputation subpath exports the client and read functions", () => {
     expect(readHonourTally).toBeTypeOf("function");
     expect(readHonourTallies).toBeTypeOf("function");
     expect(honourSubjectId).toBeTypeOf("function");
+    expect(MAX_HONOUR_TALLY_READ_IDS).toBe(1000);
 });

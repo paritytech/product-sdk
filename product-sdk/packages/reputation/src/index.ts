@@ -22,6 +22,7 @@ export {
 } from "./errors.js";
 export {
     honourSubjectId,
+    MAX_HONOUR_TALLY_READ_IDS,
     readHonourTallies,
     readHonourTally,
     type HonourChain,

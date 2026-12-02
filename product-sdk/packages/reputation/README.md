@@ -96,7 +96,7 @@ const tallies = await readHonourTallies(peopleChain, ids);
 if (!tallies.ok) throw tallies.error;
 ```
 
-`readHonourTallies` reads up to 1000 subjects at one block in one storage
+`readHonourTallies` reads up to `MAX_HONOUR_TALLY_READ_IDS` (1000) subjects at one block in one storage
 request, through `individuality.query.Honour.Tally.getValues`, and returns them in
 the requested order. Votes are cast and cleared through the host's `honour.vote` and
 `honour.clear` calls, not this package.
