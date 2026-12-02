@@ -50,7 +50,7 @@ jobs:
                   INPUT_ITERATION: ${{ inputs.iteration }}
                   LABEL: ${{ github.event.label.name }}
                   PR_NUMBER: ${{ github.event.pull_request.number }}
-                  # The PR merged into main, as it stood when the event fired.
+                  # The PR merged into main at the time of the event.
                   MERGE_SHA: ${{ github.sha }}
                   RUN_NUMBER: ${{ github.run_number }}
                   REPOSITORY: ${{ github.repository }}

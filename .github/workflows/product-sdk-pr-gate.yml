@@ -32,7 +32,7 @@ jobs:
               id: pr
               env:
                   INPUT_PR: ${{ inputs.pr }}
-                  # The PR merged into main, as it stood when the label was added.
+                  # The PR merged into main at the time of the label event.
                   MERGE_SHA: ${{ github.sha }}
                   API: ${{ github.api_url }}/repos/${{ github.repository }}
                   REPOSITORY: ${{ github.repository }}
