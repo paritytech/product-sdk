@@ -29,5 +29,3 @@ jobs:
             product_sdk: ${{ inputs.packages }}
             advisory: true
             gate_ref: 87c070d6f9ac3709d0ffe99c970c40082b424f92
-            # The gate's default, parity-large, is not known to be enabled here.
-            runs_on: ubuntu-latest
