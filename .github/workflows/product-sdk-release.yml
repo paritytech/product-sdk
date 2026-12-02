@@ -77,18 +77,16 @@ jobs:
         if: needs.candidate.outputs.gate_packages != ''
         permissions:
             contents: read
-        uses: paritytech/polkadot-pop-e2e/.github/workflows/release-gate.yml@main
+        uses: ./.github/workflows/product-sdk-release-gate.yml
         with:
-            environment: previewnet,paseo-next-v2
-            product_sdk: ${{ needs.candidate.outputs.gate_packages }}
-            advisory: true
-            # The gate's default, parity-large, is not known to be enabled here.
-            runs_on: ubuntu-latest
+            packages: ${{ needs.candidate.outputs.gate_packages }}
 
     release:
-        needs: [plan, gate]
-        # To make the gate block the release, drop `advisory` above and require
-        # `needs.gate.result == 'success'` here.
+        needs: [plan, candidate, gate]
+        # To make the gate block the release, drop `advisory` in
+        # product-sdk-release-gate.yml and also require
+        # `needs.candidate.result == 'success' && needs.gate.result != 'failure'`:
+        # the gate is skipped when the candidate has nothing it tests.
         if: ${{ !cancelled() && needs.plan.outputs.release == 'true' }}
         runs-on: parity-default
         environment: main
