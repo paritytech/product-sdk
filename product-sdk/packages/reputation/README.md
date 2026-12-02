@@ -5,8 +5,7 @@ Read Honour tallies from a connected People chain.
 
 The caller supplies the chains, contract addresses, schema IDs, and recipient IDs.
 The package does not resolve names or classify recipients as people or apps.
-Attestation recipients are H160 addresses. An Honour subject is a product, identified
-by its dotNS name, and its score is keyed by a 32-byte subject ID.
+Attestation recipients are H160 addresses. An Honour subject is a product, identified by its dotNS name, and its score is keyed by a 32-byte subject ID.
 
 ```ts
 import { createContractRuntimeFromClient } from "@parity/product-sdk-contracts";
@@ -79,9 +78,7 @@ reports its hash and number. You can pass a snapshot through `options.at` and an
 abort signal through `options.signal`. An absent tally has the pallet default
 score of -1. `hasStoredTally` distinguishes absence from a stored -1.
 
-`honourSubjectId` computes a subject's ID the same way the host does before it
-votes. It fails for a name the host does not vote on, such as `chess` without a
-TLD:
+`honourSubjectId` computes a subject's ID the same way the host does before it votes. It fails for a name the host does not vote on, such as `chess` without a TLD:
 
 ```ts
 import { honourSubjectId, readHonourTallies } from "@parity/product-sdk-reputation";
@@ -96,10 +93,7 @@ const tallies = await readHonourTallies(peopleChain, ids);
 if (!tallies.ok) throw tallies.error;
 ```
 
-`readHonourTallies` reads up to `MAX_HONOUR_TALLY_READ_IDS` (1000) subjects at one block in one storage
-request, through `individuality.query.Honour.Tally.getValues`, and returns them in
-the requested order. Votes are cast and cleared through the host's `honour.vote` and
-`honour.clear` calls, not this package.
+`readHonourTallies` reads up to `MAX_HONOUR_TALLY_READ_IDS` (1000) subjects at one block in one storage request, through `individuality.query.Honour.Tally.getValues`, and returns them in the requested order. Votes are cast and cleared through the host's `honour.vote` and `honour.clear` calls, not this package.
 Attestation reads do not prove the author's personhood. The package does not
 provide a global vote history or a combined profile view.
 
