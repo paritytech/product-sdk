@@ -200,17 +200,19 @@ Each cut then runs [polkadot-pop-e2e's release gate](https://github.com/parityte
 
 The release workflow:
 
-1. Runs `pnpm changeset version` — consumes every `.md` under
+1. Publishes a release candidate: every package the changesets bump, as `<version>-rc.<run number>` under the `rc` npm tag.
+2. Runs polkadot-pop-e2e's release gate on the candidate, against the live previewnet and paseo-next-v2 runtimes. The gate only reports for now: the steps below run whatever it concludes.
+3. Runs `pnpm changeset version` — consumes every `.md` under
    `.changeset/`, bumps versions in each affected `package.json`,
    appends entries to each `CHANGELOG.md`, deletes the consumed
    changeset files.
-2. Commits the version bumps as `chore: version packages`.
-3. Builds every publishable package (`pnpm build`).
-4. Creates per-package git tags (`@parity/product-sdk@0.5.0`, etc.).
-5. Hands off to `paritytech/npm_publish_automation` to publish to npm.
+4. Commits the version bumps as `chore: version packages`.
+5. Builds every publishable package (`pnpm build`).
+6. Creates per-package git tags (`@parity/product-sdk@0.5.0`, etc.).
+7. Hands off to `paritytech/npm_publish_automation` to publish to npm.
 
 If `.changeset/` is empty (after `README.md` is excluded), nothing
-happens — no version bumps, no tags, no publish.
+happens — no candidate, no version bumps, no tags, no publish.
 
 ## Authoring a GitHub release description
 
@@ -238,5 +240,5 @@ template — match their structure for consistency.
 - **Highest bump type wins per package.** If two changesets both list
   `@parity/product-sdk-foo` (one `patch`, one `minor`), the resulting
   bump is `minor`.
-- **Pre-release tags aren't currently used.** Every push to `main` with
-  a changeset publishes a stable version.
+- **Prereleases only go out under the `dev` and `rc` tags.** `latest`
+  only ever points at a stable version.

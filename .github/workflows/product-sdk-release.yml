@@ -3,8 +3,13 @@ name: "product-sdk: Release"
 # Triggered after a successful CI run on `main`. `workflow_run` is flagged by
 # zizmor as dangerous because of how PRs from forks can game it; we are safe
 # because (a) `branches: [main]` gates the trigger to the main branch, where
-# PRs from forks cannot push, and (b) the `bot` step below short-circuits on
+# PRs from forks cannot push, and (b) the `plan` job below short-circuits on
 # the version-bump commit so the release loop can't recurse.
+#
+# A release candidate goes first: the same commit is published as
+# `<version>-rc.<run number>` under the `rc` tag and polkadot-pop-e2e's release
+# gate runs on it against the live previewnet and paseo-next-v2 runtimes. The
+# gate only reports for now; `release` runs whatever it concluded.
 on:
     workflow_run:
         workflows: ["product-sdk: CI"]
@@ -25,8 +30,66 @@ defaults:
         working-directory: product-sdk
 
 jobs:
-    release:
+    plan:
         if: github.event.workflow_run.conclusion == 'success'
+        runs-on: parity-default
+        permissions:
+            contents: read
+        outputs:
+            release: ${{ steps.plan.outputs.release }}
+        steps:
+            - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+              with:
+                  persist-credentials: false
+
+            # Nothing to release on the bot's version bump, nor without
+            # changesets. The subject matters too: product-sdk-truapi-bump.yml
+            # PRs are opened by the same bot, so their squash merge carries its
+            # author.
+            - name: Decide whether to release
+              id: plan
+              run: |
+                  author=$(git log -1 --format='%an')
+                  subject=$(git log -1 --format='%s')
+                  if [ "$author" = "product-sdk-release-bot[bot]" ] && [ "$subject" = "chore: version packages" ]; then
+                    echo "release=false" >> "$GITHUB_OUTPUT"
+                  elif ls .changeset/*.md 2>/dev/null | grep -qv README.md; then
+                    echo "release=true" >> "$GITHUB_OUTPUT"
+                  else
+                    echo "release=false" >> "$GITHUB_OUTPUT"
+                  fi
+
+    candidate:
+        needs: plan
+        if: needs.plan.outputs.release == 'true'
+        permissions:
+            contents: read
+        uses: ./.github/workflows/product-sdk-prerelease.yml
+        with:
+            ref: ${{ github.sha }}
+            snapshot: rc.${{ github.run_number }}
+            npm_tag: rc
+        secrets:
+            NPM_PUBLISH_AUTOMATION_TOKEN: ${{ secrets.NPM_PUBLISH_AUTOMATION_TOKEN }}
+
+    gate:
+        needs: candidate
+        if: needs.candidate.outputs.gate_packages != ''
+        permissions:
+            contents: read
+        uses: paritytech/polkadot-pop-e2e/.github/workflows/release-gate.yml@main
+        with:
+            environment: previewnet,paseo-next-v2
+            product_sdk: ${{ needs.candidate.outputs.gate_packages }}
+            advisory: true
+            # The gate's default, parity-large, is not known to be enabled here.
+            runs_on: ubuntu-latest
+
+    release:
+        needs: [plan, gate]
+        # To make the gate block the release, drop `advisory` above and require
+        # `needs.gate.result == 'success'` here.
+        if: ${{ !cancelled() && needs.plan.outputs.release == 'true' }}
         runs-on: parity-default
         environment: main
         permissions:
@@ -53,59 +116,29 @@ jobs:
                   # operations (version-bump commit + tags) need it.
                   persist-credentials: true
 
-            # Skip if the triggering commit was a version bump by the bot. The
-            # subject matters too: product-sdk-truapi-bump.yml PRs are opened
-            # by the same bot, so their squash merge carries its author.
-            - name: Check if bot commit
-              id: bot
-              run: |
-                  author=$(git log -1 --format='%an')
-                  subject=$(git log -1 --format='%s')
-                  if [ "$author" = "product-sdk-release-bot[bot]" ] && [ "$subject" = "chore: version packages" ]; then
-                    echo "skip=true" >> $GITHUB_OUTPUT
-                  else
-                    echo "skip=false" >> $GITHUB_OUTPUT
-                  fi
-
-            # Check for pending changesets before doing anything expensive
-            - name: Check for changesets
-              id: changesets
-              run: |
-                  if ls .changeset/*.md 2>/dev/null | grep -qv README.md; then
-                    echo "found=true" >> $GITHUB_OUTPUT
-                  else
-                    echo "found=false" >> $GITHUB_OUTPUT
-                  fi
-
-            - if: steps.bot.outputs.skip != 'true' && steps.changesets.outputs.found == 'true'
-              uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093 # v6
+            - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093 # v6
               with:
                   version: 10
 
-            - if: steps.bot.outputs.skip != 'true' && steps.changesets.outputs.found == 'true'
-              uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
               with:
                   node-version: "22"
                   registry-url: "https://registry.npmjs.org"
                   cache: "pnpm"
                   cache-dependency-path: product-sdk/pnpm-lock.yaml
 
-            - if: steps.bot.outputs.skip != 'true' && steps.changesets.outputs.found == 'true'
-              run: pnpm install --frozen-lockfile
+            - run: pnpm install --frozen-lockfile
 
             # Version packages (consumes changesets, bumps versions)
             - name: Version packages
-              if: steps.bot.outputs.skip != 'true' && steps.changesets.outputs.found == 'true'
               run: pnpm changeset version
 
             # Build all publishable packages
             - name: Build packages
-              if: steps.bot.outputs.skip != 'true' && steps.changesets.outputs.found == 'true'
               run: pnpm build
 
             # Format everything right before committing
             - name: Format
-              if: steps.bot.outputs.skip != 'true' && steps.changesets.outputs.found == 'true'
               run: pnpm format
 
             # Commit version bumps. `secrets.APP_ID` is a numeric App ID we own
@@ -113,7 +146,6 @@ jobs:
             # zizmor's `template-injection` audit clean and to avoid any future
             # shell-quoting surprises.
             - name: Commit version changes
-              if: steps.bot.outputs.skip != 'true' && steps.changesets.outputs.found == 'true'
               env:
                   APP_ID: ${{ secrets.APP_ID }}
               run: |
@@ -126,7 +158,6 @@ jobs:
 
             # Create git tags for versioned packages
             - name: Create and push tags
-              if: steps.bot.outputs.skip != 'true' && steps.changesets.outputs.found == 'true'
               run: |
                   for pkg in packages/*/package.json; do
                     name=$(jq -r '.name' "$pkg")
@@ -140,7 +171,6 @@ jobs:
 
             # Pack all workspace packages for publishing
             - name: Pack packages
-              if: steps.bot.outputs.skip != 'true' && steps.changesets.outputs.found == 'true'
               run: |
                   mkdir -p artifacts
                   for dir in packages/*/; do
@@ -150,19 +180,18 @@ jobs:
                   done
 
             - name: Upload package artifacts
-              if: steps.bot.outputs.skip != 'true' && steps.changesets.outputs.found == 'true'
               uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
               with:
                   name: packages
                   path: product-sdk/artifacts/*.tgz
 
-            # Dispatch to npm_publish_automation for publishing
+            # Named, because without a name npm_publish_automation takes the
+            # run's first artifact, which can be the candidate's.
             - name: Publish via npm_publish_automation
-              if: steps.bot.outputs.skip != 'true' && steps.changesets.outputs.found == 'true'
               uses: octokit/request-action@02f5e7c637a73a3b12ed81015fa7fb5f11cc5d7d # v2.x
               with:
                   route: POST /repos/paritytech/npm_publish_automation/actions/workflows/publish.yml/dispatches
                   ref: main
-                  inputs: '${{ format(''{{ "repo": "{0}", "run_id": "{1}" }}'', github.repository, github.run_id) }}'
+                  inputs: '${{ format(''{{ "repo": "{0}", "run_id": "{1}", "artifact_name": "packages" }}'', github.repository, github.run_id) }}'
               env:
                   GITHUB_TOKEN: ${{ secrets.NPM_PUBLISH_AUTOMATION_TOKEN }}
