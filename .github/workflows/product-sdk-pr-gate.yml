@@ -1,0 +1,98 @@
+name: "product-sdk: Release gate on a PR"
+
+# Runs polkadot-pop-e2e's release gate on a PR's packages without publishing
+# them. Triggers: product-sdk/RELEASES.md#release-gate-on-a-pr
+
+on:
+    workflow_dispatch:
+        inputs:
+            pr:
+                description: "PR number to gate, for example 312."
+                type: string
+                required: true
+    pull_request:
+        types: [labeled]
+
+permissions:
+    contents: read
+
+jobs:
+    pack:
+        name: Pack the PR
+        # The gate runs the PR's code on Parity's self-hosted runners, so a fork
+        # PR is never gated. Dispatch is checked against the PR below.
+        if: >-
+            github.event_name == 'workflow_dispatch' ||
+            (github.event.label.name == 'release-gate' &&
+             github.event.pull_request.head.repo.full_name == github.repository)
+        runs-on: parity-default
+        timeout-minutes: 30
+        steps:
+            - name: Resolve the PR
+              id: pr
+              env:
+                  INPUT_PR: ${{ inputs.pr }}
+                  # The PR merged into main, as it stood when the label was added.
+                  MERGE_SHA: ${{ github.sha }}
+                  API: ${{ github.api_url }}/repos/${{ github.repository }}
+                  REPOSITORY: ${{ github.repository }}
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  set -euo pipefail
+                  if [ -z "$INPUT_PR" ]; then
+                    echo "ref=$MERGE_SHA" >> "$GITHUB_OUTPUT"
+                    exit 0
+                  fi
+                  [[ "$INPUT_PR" =~ ^[0-9]+$ ]] || { echo "::error::pr must be digits, got '$INPUT_PR'"; exit 1; }
+                  head=$(curl -fsS --retry 3 -H "Authorization: Bearer $GH_TOKEN" "$API/pulls/$INPUT_PR" | jq -r '.head.repo.full_name') \
+                    || { echo "::error::PR $INPUT_PR not found"; exit 1; }
+                  if [ "$head" != "$REPOSITORY" ]; then
+                    echo "::error::PR $INPUT_PR comes from a fork, so it is not gated"
+                    exit 1
+                  fi
+                  echo "ref=refs/pull/$INPUT_PR/merge" >> "$GITHUB_OUTPUT"
+
+            - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+              with:
+                  ref: ${{ steps.pr.outputs.ref }}
+                  persist-credentials: false
+
+            - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093 # v6
+              with:
+                  version: 10
+
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+              with:
+                  node-version: "22"
+                  cache: "pnpm"
+                  cache-dependency-path: product-sdk/pnpm-lock.yaml
+
+            - run: pnpm install --frozen-lockfile
+              working-directory: product-sdk
+
+            - run: pnpm build
+              working-directory: product-sdk
+
+            - name: Pack packages
+              working-directory: product-sdk
+              run: |
+                  mkdir -p artifacts
+                  for package in packages/*/; do
+                    if [ -f "$package/package.json" ]; then
+                      (cd "$package" && pnpm pack --pack-destination ../../artifacts/)
+                    fi
+                  done
+
+            - name: Upload package artifacts
+              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+              with:
+                  name: pr-packages
+                  path: product-sdk/artifacts/*.tgz
+
+    gate:
+        needs: pack
+        permissions:
+            contents: read
+        uses: ./.github/workflows/product-sdk-release-gate.yml
+        with:
+            packages: artifact:pr-packages

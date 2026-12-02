@@ -196,6 +196,10 @@ Packages to be bumped at minor:
 
 Each cut then runs [polkadot-pop-e2e's release gate](https://github.com/paritytech/polkadot-pop-e2e#the-release-gate) on the published packages its chain-tests install, against the live previewnet and paseo-next-v2 runtimes. The gate reports in the run without failing it.
 
+## Release gate on a PR
+
+`product-sdk-pr-gate.yml` runs the same release gate on a PR's packages without publishing anything. It builds the PR merged into `main`, packs every package at its current version, and the gate installs those tarballs in place of the npm versions. It starts when the PR gets the `release-gate` label, or when someone runs "product-sdk: Release gate on a PR" from the Actions tab with the PR number. PRs from forks are not gated.
+
 ## What happens on push to main
 
 The release workflow:

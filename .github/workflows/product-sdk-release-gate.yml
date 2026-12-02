@@ -1,8 +1,8 @@
 name: "product-sdk: Release gate"
 
-# Runs polkadot-pop-e2e's release gate on published product-sdk versions,
-# against the live previewnet and paseo-next-v2 runtimes. It only reports: a
-# failed gate does not fail the caller.
+# Runs polkadot-pop-e2e's release gate on product-sdk packages, against the
+# live previewnet and paseo-next-v2 runtimes. It only reports: a failed gate
+# does not fail the caller.
 #
 # Pinned to one polkadot-pop-e2e commit, for the workflow and for the code it
 # checks out. GitHub validates a called workflow when the calling run starts, so
@@ -12,7 +12,7 @@ on:
     workflow_call:
         inputs:
             packages:
-                description: The packages to test, as `name@version`, space-separated.
+                description: "The packages to test: `name@version` specs, space-separated, or `artifact:<name>` for package tarballs uploaded earlier in the calling run."
                 type: string
                 required: true
 
