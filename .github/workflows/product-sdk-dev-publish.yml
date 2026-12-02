@@ -39,10 +39,6 @@ on:
 permissions:
     contents: read
 
-concurrency:
-    group: product-sdk-dev-publish-${{ github.event.pull_request.number || inputs.pr }}
-    cancel-in-progress: false
-
 jobs:
     cut:
         name: Decide the dev cut
@@ -130,6 +126,12 @@ jobs:
     prerelease:
         needs: cut
         if: needs.cut.outputs.pr != ''
+        # One cut of a PR at a time. Here rather than on the workflow, where
+        # every push and label of the PR would queue behind a cut and replace a
+        # pending one.
+        concurrency:
+            group: product-sdk-dev-publish-${{ needs.cut.outputs.pr }}
+            cancel-in-progress: false
         permissions:
             contents: read
         uses: ./.github/workflows/product-sdk-prerelease.yml
