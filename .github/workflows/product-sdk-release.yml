@@ -1,137 +1,145 @@
 name: "product-sdk: Release"
 
-# Triggered after a successful CI run on `main`. `workflow_run` is flagged by
-# zizmor as dangerous because of how PRs from forks can game it; we are safe
-# because (a) `branches: [main]` gates the trigger to the main branch, where
-# PRs from forks cannot push, and (b) the `plan` job below short-circuits on
-# the version-bump commit so the release loop can't recurse.
-#
-# Publishes only a release PR's merge, after its release gate passed:
-# product-sdk/RELEASES.md#what-happens-on-push-to-main
+# Keeps the Version Packages PR up to date with `main`, and publishes the
+# commit that merging it creates. From the Actions tab, gates `main` and
+# publishes it. Steps: product-sdk/RELEASES.md#how-a-release-goes-out
 on:
-    workflow_run:
-        workflows: ["product-sdk: CI"]
-        types: [completed]
+    push:
         branches: [main]
+        paths: ["product-sdk/**"]
+    workflow_dispatch:
 
-# Default workflow scope: read-only. The release job below requests
-# `contents: write` explicitly for pushing version-bump commits + tags.
 permissions:
     contents: read
-
-concurrency:
-    group: product-sdk-release
-    cancel-in-progress: false
 
 defaults:
     run:
         working-directory: product-sdk
 
 jobs:
+    version:
+        name: Update the Version Packages PR
+        if: github.event_name == 'push'
+        runs-on: parity-default
+        environment: main
+        concurrency:
+            group: product-sdk-version-packages
+            cancel-in-progress: true
+        permissions:
+            contents: read
+        steps:
+            # A PR opened with GITHUB_TOKEN triggers no workflows, so neither its
+            # CI nor its release gate would run. The App token does trigger them.
+            - name: Generate GitHub App token
+              id: app-token
+              uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1
+              with:
+                  app-id: ${{ secrets.APP_ID }}
+                  private-key: ${{ secrets.APP_PRIVATE_KEY }}
+                  permission-contents: write
+                  permission-pull-requests: write
+
+            # Full history: the changelog entries name the commit that added each changeset.
+            - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+              with:
+                  fetch-depth: 0
+                  persist-credentials: false
+
+            - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093 # v6
+              with:
+                  version: 10
+
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+              with:
+                  node-version: "22"
+                  cache: "pnpm"
+                  cache-dependency-path: product-sdk/pnpm-lock.yaml
+
+            - run: pnpm install --frozen-lockfile
+
+            # Without changesets it does nothing: no `publish-script` is set.
+            - uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+              with:
+                  cwd: product-sdk
+                  version-script: pnpm version-packages
+                  commit-message: "chore(release): version packages"
+                  pr-title: "chore(release): version packages"
+                  github-token: ${{ steps.app-token.outputs.token }}
+
     plan:
-        if: github.event.workflow_run.conclusion == 'success'
+        name: Decide the release
         runs-on: parity-default
         permissions:
             contents: read
             pull-requests: read
             checks: read
         outputs:
-            release: ${{ steps.plan.outputs.release }}
             sha: ${{ steps.plan.outputs.sha }}
+            gate: ${{ steps.plan.outputs.gate }}
         steps:
-            # A release PR is one whose `.changeset/` holds changesets. Its merge is
-            # released only when it is the commit product-sdk-pr-gate.yml gated.
-            # A PR merged while a release runs carries that release's changesets
-            # too, and is skipped.
-            - name: Decide whether to release
+            - name: Decide whether to publish
               id: plan
               working-directory: ${{ github.workspace }}
               env:
-                  SHA: ${{ github.event.workflow_run.head_sha }}
+                  EVENT: ${{ github.event_name }}
+                  REF: ${{ github.ref }}
+                  SHA: ${{ github.sha }}
                   REPOSITORY: ${{ github.repository }}
+                  VERSION_BRANCH: changeset-release/main
                   GATE_CHECK: "product-sdk: Release PR gate"
                   GH_TOKEN: ${{ github.token }}
               run: |
                   set -euo pipefail
-                  list_changesets() {
-                    gh api "repos/$REPOSITORY/contents/product-sdk/.changeset?ref=$1" \
-                      --jq '.[].name | select(endswith(".md") and . != "README.md")' | sort
-                  }
-                  read_tree() { gh api "repos/$REPOSITORY/git/commits/$1" --jq .tree.sha; }
-                  skip() {
-                    echo "::notice::$1, so nothing is released"
-                    echo "release=false" >> "$GITHUB_OUTPUT"
+                  if [ "$EVENT" = workflow_dispatch ]; then
+                    if [ "$REF" != refs/heads/main ]; then
+                      echo "::error::Run this from main, not $REF"
+                      exit 1
+                    fi
+                    echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+                    echo "gate=true" >> "$GITHUB_OUTPUT"
                     exit 0
-                  }
-
-                  pending=$(list_changesets "$SHA")
-                  [ -n "$pending" ] || skip "$SHA has no changesets"
-                  pull=$(gh api "repos/$REPOSITORY/commits/$SHA/pulls" --jq ".[] | select(.merge_commit_sha == \"$SHA\") | \"\(.number) \(.head.sha)\"")
-                  [ -n "$pull" ] || skip "$SHA isn't a PR merge"
-                  read -r pr head <<<"$pull"
-                  head_changesets=$(list_changesets "$head")
-                  [ -n "$head_changesets" ] || skip "#$pr isn't a release PR"
-                  main_changesets=$(list_changesets main)
-                  [ -n "$(comm -12 <(echo "$pending") <(echo "$main_changesets"))" ] || skip "#$pr's changesets were released already"
-
-                  merge_tree=$(read_tree "$SHA")
-                  head_tree=$(read_tree "$head")
-                  if [ "$merge_tree" != "$head_tree" ]; then
-                    echo "::error::#$pr wasn't up to date with main when it merged, so its release gate didn't test $SHA. Nothing is published: release its changesets from a new release PR."
-                    exit 1
                   fi
-                  messages=$(gh api "repos/$REPOSITORY/compare/$SHA...main" --jq '.commits[].commit.message')
-                  if grep -q '^chore: version packages' <<<"$messages"; then
-                    echo "::error::A release went out after #$pr merged, so $SHA is behind it. Nothing is published: release what's left from a new release PR."
+
+                  pull=$(gh api "repos/$REPOSITORY/commits/$SHA/pulls" --jq ".[]
+                    | select(.merge_commit_sha == \"$SHA\" and .head.ref == \"$VERSION_BRANCH\" and .head.repo.full_name == \"$REPOSITORY\")
+                    | \"\(.number) \(.head.sha)\"")
+                  if [ -z "$pull" ]; then
+                    echo "::notice::$SHA isn't the merge of the Version Packages PR, so nothing is published"
+                    exit 0
+                  fi
+                  read -r pr head <<<"$pull"
+
+                  read_sdk_tree() { gh api "repos/$REPOSITORY/contents?ref=$1" --jq '.[] | select(.name == "product-sdk") | .sha'; }
+                  merged_tree=$(read_sdk_tree "$SHA")
+                  gated_tree=$(read_sdk_tree "$head")
+                  if [ "$merged_tree" != "$gated_tree" ]; then
+                    echo "::error::product-sdk/ in $SHA differs from #$pr's last commit, the one its release gate tested: main changed before the PR was updated. Nothing is published: run this workflow from the Actions tab to gate main and publish it."
                     exit 1
                   fi
                   # A run that skips the check, after another label or a dispatch, leaves a skipped one.
                   gate=$(gh api -X GET "repos/$REPOSITORY/commits/$head/check-runs" -f check_name="$GATE_CHECK" -f filter=latest \
                     --jq '[.check_runs[] | select(.conclusion != "skipped")][0].conclusion // "missing"')
                   if [ "$gate" != success ]; then
-                    echo "::error::\"$GATE_CHECK\" is $gate on #$pr ($head). Nothing is published: rerun the gate on the PR, then this workflow."
+                    echo "::error::\"$GATE_CHECK\" is $gate on #$pr ($head). Nothing is published: rerun the gate on the PR, then this run."
                     exit 1
                   fi
-                  echo "release=true" >> "$GITHUB_OUTPUT"
                   echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
-    release:
+    pack:
+        name: Pack the release
         needs: plan
-        if: needs.plan.outputs.release == 'true'
+        if: needs.plan.outputs.sha != ''
         runs-on: parity-default
-        environment: main
+        timeout-minutes: 30
         permissions:
-            # Required to push the `chore: version packages` commit + per-package
-            # release tags. Token comes from the App below; this permission scope
-            # applies if/when a step falls back to `secrets.GITHUB_TOKEN`.
-            contents: write
+            contents: read
+        outputs:
+            packages: ${{ steps.unpublished.outputs.packages }}
         steps:
-            - name: Generate GitHub App token
-              id: app-token
-              # Constrain the App token's installation permissions to what this
-              # job actually does: push version commits + tags to `main`.
-              uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1
-              with:
-                  app-id: ${{ secrets.APP_ID }}
-                  private-key: ${{ secrets.APP_PRIVATE_KEY }}
-                  permission-contents: write
-
             - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
               with:
-                  ref: main
-                  fetch-depth: 0
-                  token: ${{ steps.app-token.outputs.token }}
-                  # The token IS persisted intentionally — subsequent git push
-                  # operations (version-bump commit + tags) need it.
-                  persist-credentials: true
-
-            # The release PR's merge, the commit its gate tested. Commits merged
-            # since then ship with the next release PR; the version commit is
-            # rebased onto them before the push.
-            - name: Check out the release PR's merge
-              env:
-                  SHA: ${{ needs.plan.outputs.sha }}
-              run: git reset --hard "$SHA"
+                  ref: ${{ needs.plan.outputs.sha }}
+                  persist-credentials: false
 
             - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093 # v6
               with:
@@ -144,23 +152,30 @@ jobs:
                   cache: "pnpm"
                   cache-dependency-path: product-sdk/pnpm-lock.yaml
 
-            - run: pnpm install --frozen-lockfile
+            # A rerun after a publish finds nothing left, and stops here.
+            - name: List the versions npm doesn't have
+              id: unpublished
+              run: |
+                  set -euo pipefail
+                  packages=""
+                  for manifest in packages/*/package.json; do
+                    [ "$(jq -r '.private // false' "$manifest")" = true ] && continue
+                    spec="$(jq -r '.name' "$manifest")@$(jq -r '.version' "$manifest")"
+                    [ -n "$(npm view "$spec" version 2>/dev/null)" ] || packages="$packages $spec"
+                  done
+                  packages="${packages# }"
+                  echo "packages=$packages" >> "$GITHUB_OUTPUT"
+                  echo "::notice::to publish: ${packages:-nothing}"
 
-            # Version packages (consumes changesets, bumps versions)
-            - name: Version packages
-              run: pnpm changeset version
+            - if: steps.unpublished.outputs.packages != ''
+              run: pnpm install --frozen-lockfile
 
-            # Build all publishable packages
-            - name: Build packages
+            - if: steps.unpublished.outputs.packages != ''
               run: pnpm build
 
-            # Format everything right before committing
-            - name: Format
-              run: pnpm format
-
-            # Before "Commit version changes" rebases onto `main`, so the tarballs
-            # contain exactly the gated commit and its version bump.
+            # npm_publish_automation skips the versions npm already has.
             - name: Pack packages
+              if: steps.unpublished.outputs.packages != ''
               run: |
                   mkdir -p "$RUNNER_TEMP/packages"
                   for dir in packages/*/; do
@@ -170,38 +185,62 @@ jobs:
                   done
 
             - name: Upload package artifacts
+              if: steps.unpublished.outputs.packages != ''
               uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
               with:
                   name: packages
                   path: ${{ runner.temp }}/packages/*.tgz
 
-            # Commit version bumps. `secrets.APP_ID` is a numeric App ID we own
-            # (not user input) — interpolated through an env var to keep
-            # zizmor's `template-injection` audit clean and to avoid any future
-            # shell-quoting surprises.
-            - name: Commit version changes
-              env:
-                  APP_ID: ${{ secrets.APP_ID }}
-              run: |
-                  git config user.name "product-sdk-release-bot[bot]"
-                  git config user.email "${APP_ID}+product-sdk-release-bot[bot]@users.noreply.github.com"
-                  git add -A
-                  git diff --cached --quiet || git commit -m "chore: version packages"
-                  git pull --rebase
-                  git push
+    # Only a run from the Actions tab: a Version Packages PR passed the gate before it merged.
+    gate:
+        needs: [plan, pack]
+        if: needs.plan.outputs.gate == 'true' && needs.pack.outputs.packages != ''
+        permissions:
+            contents: read
+        uses: ./.github/workflows/product-sdk-release-gate.yml
+        with:
+            packages: artifact:packages
+            advisory: false
 
-            # Create git tags for versioned packages
-            - name: Create and push tags
+    publish:
+        name: Publish
+        needs: [plan, pack, gate]
+        if: >-
+            !cancelled() && needs.pack.outputs.packages != '' &&
+            (needs.gate.result == 'success' || (needs.gate.result == 'skipped' && needs.plan.outputs.gate != 'true'))
+        runs-on: parity-default
+        environment: main
+        concurrency:
+            group: product-sdk-publish
+            cancel-in-progress: false
+        permissions:
+            contents: read
+        steps:
+            - name: Generate GitHub App token
+              id: app-token
+              uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1
+              with:
+                  app-id: ${{ secrets.APP_ID }}
+                  private-key: ${{ secrets.APP_PRIVATE_KEY }}
+                  permission-contents: write
+
+            - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+              with:
+                  ref: ${{ needs.plan.outputs.sha }}
+                  fetch-depth: 0
+                  token: ${{ steps.app-token.outputs.token }}
+                  # Persisted on purpose: the tag step pushes.
+                  persist-credentials: true
+
+            - name: Tag the published versions
+              env:
+                  PACKAGES: ${{ needs.pack.outputs.packages }}
               run: |
-                  for pkg in packages/*/package.json; do
-                    name=$(jq -r '.name' "$pkg")
-                    version=$(jq -r '.version' "$pkg")
-                    tag="${name}@${version}"
-                    if ! git tag -l "$tag" | grep -q .; then
-                      git tag "$tag"
-                    fi
+                  set -euo pipefail
+                  for tag in $PACKAGES; do
+                    git rev-parse -q --verify "refs/tags/$tag" > /dev/null || git tag "$tag"
                   done
-                  git push --tags
+                  git push origin --tags
 
             - name: Publish via npm_publish_automation
               uses: octokit/request-action@02f5e7c637a73a3b12ed81015fa7fb5f11cc5d7d # v2.x
