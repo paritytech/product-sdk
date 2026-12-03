@@ -28,8 +28,8 @@
  * `chain-client` and the individuality package are direct dependencies, it
  * correctly rejects a bogus contract. The negative controls below guard that
  * property: if `IndividualityChain` ever stopped constraining,
- * `RejectsBogusClient` and `RejectsClientWithoutScore` would become `false` and
- * this file would fail to typecheck.
+ * `RejectsClientWithoutScore` would become `false` and this file would fail to
+ * typecheck.
  */
 import type { AnyPresetClient, getChainAPI } from "@parity/product-sdk-chain-client";
 import type {
@@ -51,8 +51,8 @@ import type {
     GameSeatBindChain,
     GameSeatChain,
     IndividualityChain,
-    LiteAliasBindChain,
     LegacySuffixChain,
+    LiteAliasBindChain,
     LiteSignUpChain,
     PeopleAirdropsChain,
     PeopleAirdropsRegisterChain,
@@ -191,30 +191,20 @@ type PreviewnetHasSuffixStorage = Assert<
 >;
 type PaseoHasSuffixStorage = Assert<PaseoClient extends NetworkSuffixChain ? true : false>;
 type DevnetHasSuffixStorage = Assert<DevnetClient extends NetworkSuffixChain ? true : false>;
-type RejectsBogusSuffixClient = Assert<
-    ClientWithoutIndividuality extends NetworkSuffixChain ? false : true
->;
 
 // The two are declared separately, so a rename on either side would go
 // unnoticed anywhere but here.
 type LocalRingLocationFitsHost = Assert<SdkRingLocation extends HostRingLocation ? true : false>;
 type HostRingLocationFitsLocal = Assert<HostRingLocation extends SdkRingLocation ? true : false>;
 
-// Negative control, kept type-only so it emits no runtime code. If
-// `IndividualityChain` ever stopped constraining, this flips to `false` and the
-// file fails to typecheck, which is what keeps the assertions above honest.
+// A client with no People chain at all, kept type-only so it emits no runtime
+// code: the negative control for the contracts that have no pallet-less check
+// further down.
 type ClientWithoutIndividuality = {
     assetHub: unknown;
     raw: { assetHub: unknown };
     destroy(): void;
 };
-type RejectsBogusClient = Assert<
-    ClientWithoutIndividuality extends IndividualityChain ? false : true
->;
-type RejectsBogusAirdropClient = Assert<
-    ClientWithoutIndividuality extends AirdropChain ? false : true
->;
-type RejectsBogusGameClient = Assert<ClientWithoutIndividuality extends GameChain ? false : true>;
 type RejectsBogusPlayersClient = Assert<
     ClientWithoutIndividuality extends GamePlayersChain ? false : true
 >;
@@ -388,9 +378,6 @@ type PaseoSatisfiesCreditCandidatesContract = Assert<
 type PreviewnetSatisfiesCreditCandidatesContract = Assert<
     PreviewnetClient extends CreditCandidatesChain ? true : false
 >;
-type RejectsBogusRosterClient = Assert<
-    ClientWithoutIndividuality extends RosterChain ? false : true
->;
 
 // The watches take `watchValue` rather than `getValue`, which the pinned contracts
 // never name, so a PAPI release that changed its emission shape fails here.
@@ -405,9 +392,6 @@ type RejectsBogusWatchClient = Assert<
 
 // Game sign-up.
 type PaseoSatisfiesSignUpContract = Assert<PaseoClient extends SignUpChain ? true : false>;
-type RejectsBogusSignUpClient = Assert<
-    ClientWithoutIndividuality extends SignUpChain ? false : true
->;
 
 // The cost read also takes the raw client, for the chain spec that names the token.
 type PaseoSatisfiesSignUpFundsContract = Assert<
@@ -499,9 +483,6 @@ type PreviewnetSatisfiesLiteSignUpContract = Assert<
     PreviewnetClient extends LiteSignUpChain ? true : false
 >;
 type DevnetHasTheLiteSignUpContract = Assert<DevnetClient extends LiteSignUpChain ? true : false>;
-type RejectsBogusLiteSignUpClient = Assert<
-    ClientWithoutIndividuality extends LiteSignUpChain ? false : true
->;
 
 // `LiteSignUpChain` alone proves nothing about what the read accepts: it takes
 // an intersection and resolves a suffix.
@@ -567,9 +548,6 @@ type FromPapiSatisfiesRegistrationContract = Assert<
 >;
 type DevnetHasTheRegistrationContract = Assert<
     DevnetClient extends GameRegistrationChain ? true : false
->;
-type RejectsBogusRegistrationClient = Assert<
-    ClientWithoutIndividuality extends GameRegistrationChain ? false : true
 >;
 
 // Pinned by name for the same reason `sign_up_with_account`'s are: PAPI encodes
@@ -689,16 +667,16 @@ type ClientWithoutPeopleAirdrops = WithoutPallets<PaseoClient, "individuality", 
 type RejectsClientWithoutScore = Assert<
     ClientWithoutScore extends IndividualityChain ? false : true
 >;
-type RejectsClientWithoutScoreContext = Assert<
+type RejectsScoreContextWithoutScore = Assert<
     ClientWithoutScore extends ScoreContextChain ? false : true
 >;
 type RejectsClientWithoutGame = Assert<ClientWithoutGame extends GameChain ? false : true>;
-type RejectsClientWithoutSuffixStorage = Assert<
+type RejectsClientWithoutNetworkSuffix = Assert<
     ClientWithoutNetworkSuffix extends NetworkSuffixChain ? false : true
 >;
 // No network has the suffix as a constant any more, so the legacy contract is
 // checked against the score-context contract, which has no `Score.Suffix`.
-type RejectsClientWithoutLegacySuffix = Assert<
+type RejectsScoreContextAsLegacySuffix = Assert<
     ScoreContextChain extends LegacySuffixChain ? false : true
 >;
 type RejectsClientWithoutAirdrop = Assert<ClientWithoutAirdrop extends AirdropChain ? false : true>;
