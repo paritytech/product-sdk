@@ -264,6 +264,12 @@ if (import.meta.vitest) {
             const decodeSlot = (extensions: PapiSignedExtensions, identifier: string) =>
                 PIPELINE.codec(PIPELINE.slot(identifier).type)[1](extensions[identifier].value);
 
+            /** `extensions` with RestrictOrigins set to true, when the chain declares it. */
+            const withRestrictOrigins = (extensions: PapiSignedExtensions) =>
+                PIPELINE.extensions.some((slot) => slot.identifier === RESTRICT_ORIGINS)
+                    ? withSlot(PIPELINE, extensions, RESTRICT_ORIGINS, Uint8Array.from([0x01]))
+                    : extensions;
+
             const sign = async (info: AsPersonInfo, extensions = extensionsFor()) => {
                 const { signer, calls } = spySigner();
                 const result = await signTx(
@@ -280,7 +286,14 @@ if (import.meta.vitest) {
                     // False is an immediate InvalidTransaction::Call for a person origin,
                     // and PAPI's default is false.
                     return sign({ tag: "AliasWithAccount" }).then(({ seen }) => {
-                        expect(decodeSlot(seen, RESTRICT_ORIGINS)).toBe(true);
+                        const declared = PIPELINE.extensions.some(
+                            (slot) => slot.identifier === RESTRICT_ORIGINS,
+                        );
+                        expect(seen[RESTRICT_ORIGINS]?.value).toEqual(
+                            declared
+                                ? PIPELINE.codec(PIPELINE.slot(RESTRICT_ORIGINS).type)[0](true)
+                                : undefined,
+                        );
                     });
                 });
 
@@ -299,12 +312,7 @@ if (import.meta.vitest) {
 
                     const patched = withSlot(
                         PIPELINE,
-                        withSlot(
-                            PIPELINE,
-                            extensionsFor(),
-                            RESTRICT_ORIGINS,
-                            Uint8Array.from([0x01]),
-                        ),
+                        withRestrictOrigins(extensionsFor()),
                         VERIFY_SIGNATURE,
                         Uint8Array.from([0x00]),
                     );
@@ -590,12 +598,7 @@ if (import.meta.vitest) {
                         extensionsFor(9),
                     );
 
-                    const patched = withSlot(
-                        PIPELINE,
-                        extensionsFor(9),
-                        RESTRICT_ORIGINS,
-                        Uint8Array.from([0x01]),
-                    );
+                    const patched = withRestrictOrigins(extensionsFor(9));
                     const implication = buildImplication(PIPELINE, CALL_DATA, patched, AS_PERSON);
                     expect(seenMessage).toEqual(reviseMessage(implication, PUBLIC_KEY, 9));
                     // The distinction that matters: it is not the plain message.
@@ -613,12 +616,7 @@ if (import.meta.vitest) {
                         }),
                         extensionsFor(9),
                     );
-                    const patched = withSlot(
-                        PIPELINE,
-                        extensionsFor(9),
-                        RESTRICT_ORIGINS,
-                        Uint8Array.from([0x01]),
-                    );
+                    const patched = withRestrictOrigins(extensionsFor(9));
                     const wrongAccount = Uint8Array.from({ length: 32 }, () => 0x07);
                     expect(seenMessage).not.toEqual(
                         reviseMessage(

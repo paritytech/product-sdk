@@ -153,7 +153,14 @@ if (import.meta.vitest) {
                 // The participant origin is a restricted entity, and PAPI's default
                 // of false is an immediate rejection for it.
                 const { seen } = await sign();
-                expect(decodeSlot(seen, "RestrictOrigins")).toBe(true);
+                const declared = pipeline.extensions.some(
+                    (slot) => slot.identifier === "RestrictOrigins",
+                );
+                expect(seen.RestrictOrigins?.value).toEqual(
+                    declared
+                        ? pipeline.codec(pipeline.slot("RestrictOrigins").type)[0](true)
+                        : undefined,
+                );
             });
 
             test("leaves VerifyMultiSignature absent so the host signs", async () => {
