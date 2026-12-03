@@ -1,20 +1,12 @@
 # Releases
 
-This project uses [changesets](https://github.com/changesets/changesets) for
-versioning and publishing. The release workflow at
-[`.github/workflows/product-sdk-release.yml`](../.github/workflows/product-sdk-release.yml)
-keeps a Version Packages PR open with the next release's versions and
-changelogs. Merging it publishes exactly that commit, once polkadot-pop-e2e's
-release gate passed on it.
+This project uses [changesets](https://github.com/changesets/changesets) for versioning and publishing. A bot opens and updates a Version Packages PR with the next release's versions and changelogs, and [`.github/workflows/product-sdk-release.yml`](../.github/workflows/product-sdk-release.yml) publishes the commit that merging it creates, only if polkadot-pop-e2e's release gate passed on the PR's last commit.
 
 ## TL;DR
 
-1. Add a changeset to `.changeset/` in the PR that makes the change
-   (`pnpm changeset`).
-2. Once that PR merges, a bot adds it to the `chore(release): version packages`
-   PR, which shows the versions and changelog entries the next release publishes.
-3. The release gate runs on that PR and blocks it until it passes. Merging it
-   publishes the release.
+1. Add a changeset to `.changeset/` in the PR that makes the change (`pnpm changeset`).
+2. Once that PR merges, a bot adds it to the `chore(release): version packages` PR, which shows the versions and changelog entries the next release publishes.
+3. The release gate runs on that PR. Merge it after the gate passes; merging it publishes the release.
 
 ## When does a PR need a changeset?
 
@@ -45,9 +37,7 @@ Bump type rule:
 - Test-only changes (`*.test.ts`, anything under `examples/`, anything in
   the `if (import.meta.vitest)` block of a source file).
 - CI workflow / GitHub Action changes under `.github/`.
-- Docs that don't ship: anything in `local-docs/`, `RELEASES.md`
-  itself, root-level `*.md` files not bundled into a
-  package.
+- Docs that don't ship: anything in `local-docs/`, `RELEASES.md` itself, root-level `*.md` files not bundled into a package.
 - `skills/` updates (consumed by tooling, not published).
 - CHANGELOG-only edits to correct an already-published entry (this fixes
   the historical record without bumping the version).
@@ -104,9 +94,7 @@ used names like:
 - `host-request-resource-allocation.md`
 - `terminal-papi-native-signer.md`
 
-Rename it and commit it directly under `.changeset/`. Don't put it in a
-subdirectory: the CLI reads one as a legacy v1 changeset, which breaks the
-next release. The `product-sdk: Changeset location` check rejects one.
+Rename it and commit it directly under `.changeset/`. Don't put it in a subdirectory: the CLI reads one as a legacy v1 changeset, which breaks the next release. The `product-sdk: Changeset location` check rejects one.
 
 ### Umbrella `@parity/product-sdk` policy
 
@@ -135,9 +123,7 @@ Example changeset header:
 pnpm changeset status
 ```
 
-Lists every package that will get bumped, at what level, including
-transitive-dependency cascades. Run it on your branch to sanity-check
-the wave; the Version Packages PR shows the same for everything merged so far.
+Lists every package that will get bumped, at what level, including transitive-dependency cascades. Run it on your branch to sanity-check the wave; the Version Packages PR shows the same for everything merged so far.
 
 Example output:
 
@@ -158,7 +144,9 @@ Packages to be bumped at minor:
 
 - the PR gets a `dev-publish-<iteration>` label, `dev-publish-0` for the first cut;
 - someone runs "product-sdk: Dev publish" from the Actions tab with the PR number and an iteration;
-- a commit is pushed to a PR that closes a `runtime-break` issue (its title starts with `runtime-break`, or it has that label). These cuts are versioned `<next version>-push.<pr>.<run number>`, and the issue gets one comment, updated on each cut, listing the versions and the `product_sdk` line for the runtime team's gate run.
+- a PR that closes a `runtime-break` issue (its title starts with `runtime-break`, or it has that label) is opened, reopened or pushed to. These cuts are versioned `<next version>-push.<pr>.<run number>`.
+
+Every cut of a PR that closes a `runtime-break` issue updates one comment on the issue, listing the versions and the `product_sdk` line for the runtime team's gate run.
 
 When a cut publishes a package that polkadot-pop-e2e's chain-tests install, it then runs [polkadot-pop-e2e's release gate](https://github.com/paritytech/polkadot-pop-e2e#the-release-gate) on the packages it built, against the live previewnet and paseo-next-v2 runtimes. The gate reports in the run without failing it.
 
@@ -172,19 +160,19 @@ Any other PR gets the gate when it gets the `release-gate` label, or when someon
 
 ## How a release goes out
 
-On every push to `main` that changes `product-sdk/`, the release workflow runs [changesets/action](https://github.com/changesets/action). While `.changeset/` holds changesets, it keeps one PR open from `changeset-release/main`, titled `chore(release): version packages`: `main` with `pnpm version-packages` applied, which runs `pnpm changeset version` and `pnpm format`. That bumps versions in each affected `package.json`, appends entries to each `CHANGELOG.md` and deletes the consumed changesets. The bot rebuilds the PR whenever `product-sdk/` changes on `main`.
+On every push to `main` that changes `product-sdk/`, `product-sdk-version-packages.yml` runs [changesets/action](https://github.com/changesets/action). While `.changeset/` contains changesets, it opens one PR from `changeset-release/main`, titled `chore(release): version packages`, and updates it on each run: `main` with `pnpm version-packages` applied, which runs `pnpm changeset version` and `pnpm format`. That bumps versions in each affected `package.json`, appends entries to each `CHANGELOG.md` and deletes the consumed changesets.
 
-That PR is the release. Merge it once its `product-sdk: Release PR gate` check passed on its last commit. The release workflow then publishes the merge commit, after it checks that:
+That PR is the release. Merge it once its `product-sdk: Release PR gate` check passed on its last commit. `product-sdk-release.yml` then publishes the merge commit, after it checks that:
 
 - its `product-sdk/` is the same as in the PR's last commit, the one the gate tested;
 - `product-sdk: Release PR gate` passed on that commit.
 
-It packs every package, tags each version npm doesn't have yet (`@parity/product-sdk@0.5.0`, etc.) at the merge commit, and hands the tarballs to `paritytech/npm_publish_automation`, which publishes the versions npm doesn't have. Nothing is committed to `main`.
+It packs every package, tags each version npm doesn't have yet (`@parity/product-sdk@0.5.0`, etc.) at the merge commit, and hands the tarballs to `paritytech/npm_publish_automation`, which publishes the versions npm doesn't have. The release doesn't commit anything to `main`.
 
-When a check fails, the run fails and nothing is published:
+When a check fails, the run fails without publishing anything:
 
 - If the gate hadn't passed when the PR merged, rerun the gate on the PR, then rerun the release run.
-- If `product-sdk/` changed on `main` before the bot rebuilt the PR, run "product-sdk: Release" from the Actions tab on `main`. It runs the release gate on `main`'s packages and publishes them once the gate passes.
+- If `product-sdk/` changed on `main` before the bot updated the PR, run "product-sdk: Release" from the Actions tab on `main`. It runs the release gate on `main`'s packages and publishes them once the gate passes.
 
 A rerun after npm_publish_automation failed publishes only the versions npm still doesn't have.
 
@@ -205,9 +193,7 @@ template — match their structure for consistency.
 
 ## Notes
 
-- **No changeset = no release.** See [When does a PR need a
-  changeset?](#when-does-a-pr-need-a-changeset) above. A PR without a
-  changeset adds nothing to the Version Packages PR.
+- **No changeset = no release.** See [When does a PR need a changeset?](#when-does-a-pr-need-a-changeset) above. A PR without a changeset doesn't add anything to the Version Packages PR.
 - **Multiple changesets accumulate across PRs.** Each one runs through
   `pnpm changeset version` together at release time. Don't try to
   pre-merge or combine them on disk — the tool handles aggregation.

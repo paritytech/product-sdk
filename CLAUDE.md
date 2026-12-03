@@ -39,7 +39,7 @@ For e2e on a single demo: `pnpm --filter "@parity/product-sdk-tx-demo" test:e2e`
 
 Every PR that changes a published artifact needs a changeset. See [`product-sdk/RELEASES.md#when-does-a-pr-need-a-changeset`](./product-sdk/RELEASES.md#when-does-a-pr-need-a-changeset) for the exact criteria. Important quirks:
 
-- Add your changeset directly under `.changeset/`. Merging your PR doesn't publish anything: a bot adds it to the `chore(release): version packages` PR, and merging that PR publishes the release once its release gate passed.
+- Add your changeset directly under `.changeset/`. Merging your PR doesn't publish anything: a bot adds it to the `chore(release): version packages` PR, and merging that PR publishes the release only if its release gate passed on the PR's last commit.
 - Never put a changeset in a subdirectory of `.changeset/`. CI rejects that with the `product-sdk: Changeset location` check.
 - When any constituent gets a `minor` bump, **also list `@parity/product-sdk` as `minor`** in the same changeset. Otherwise the umbrella cascades only at patch level.
 
@@ -72,7 +72,7 @@ Every PR that changes a published artifact needs a changeset. See [`product-sdk/
 | Check a face against the protocol | `product-sdk/packages/renderer/src/validate.ts`, `product-sdk/packages/renderer/src/schema.ts` |
 | Read Scarcity NFTs and the claims a player holds | `product-sdk/packages/nfts/src/claims.ts`, `product-sdk/packages/nfts/src/collections.ts` |
 | Draw a Pocket card from a worker | `product-sdk/packages/host/src/pocket.ts`, `product-sdk/examples/pocket-card-example/` |
-| Release pipeline | `.github/workflows/product-sdk-release.yml`, `product-sdk/RELEASES.md` |
+| Release pipeline | `.github/workflows/product-sdk-version-packages.yml`, `.github/workflows/product-sdk-release.yml`, `product-sdk/RELEASES.md#how-a-release-goes-out` |
 | Dev cuts and the release gate | `.github/workflows/product-sdk-dev-publish.yml`, `.github/workflows/product-sdk-prerelease.yml`, `.github/workflows/product-sdk-pr-gate.yml`, `.github/workflows/product-sdk-release-gate.yml`, `product-sdk/RELEASES.md#dev-cuts-of-a-pr`, `product-sdk/RELEASES.md#release-gate-on-a-pr` |
 | Descriptor drift refresh PRs | `.github/workflows/product-sdk-descriptors-drift.yml`, `.github/scripts/descriptors-probe.sh`, `.github/scripts/descriptors-refresh.sh`, `.github/scripts/descriptors-open-pr.sh`, `product-sdk/packages/descriptors/README.md` |
 
