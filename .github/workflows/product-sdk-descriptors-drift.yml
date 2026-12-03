@@ -33,7 +33,7 @@ jobs:
             pull-requests: read
         outputs:
             refresh: ${{ steps.decide.outputs.refresh }}
-            clean: ${{ steps.decide.outputs.clean }}
+            stale_pr: ${{ steps.decide.outputs.stale_pr }}
         steps:
             - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
               with:
@@ -77,18 +77,16 @@ jobs:
                     echo "::error::$UNREACHABLE of $TOTAL chains could not be probed, see the run summary."
                     exit 1
                   fi
+                  pr_url=$(gh pr list --head "$BRANCH" --state open --json url,isCrossRepository \
+                    --jq 'map(select(.isCrossRepository | not)) | .[0].url // empty')
                   if [[ "$DRIFT" == 0 ]]; then
                     echo "Every chain matches its pinned runtime."
-                    echo "clean=true" >> "$GITHUB_OUTPUT"
+                    echo "stale_pr=$pr_url" >> "$GITHUB_OUTPUT"
                     exit 0
                   fi
-                  if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
-                    open=$(gh pr list --head "$BRANCH" --state open --json url,isCrossRepository \
-                      --jq 'map(select(.isCrossRepository | not)) | .[0].url // empty')
-                    if [[ -n "$open" ]]; then
-                      echo "::notice::$open is open, so this scheduled run leaves its branch alone."
-                      exit 0
-                    fi
+                  if [[ "$GITHUB_EVENT_NAME" == schedule && -n "$pr_url" ]]; then
+                    echo "::notice::$pr_url is open, so this scheduled run leaves its branch alone."
+                    exit 0
                   fi
                   echo "refresh=true" >> "$GITHUB_OUTPUT"
 
@@ -97,7 +95,7 @@ jobs:
     close-stale:
         name: "Close stale descriptors refresh PR"
         needs: detect
-        if: needs.detect.outputs.clean == 'true'
+        if: needs.detect.outputs.stale_pr != ''
         runs-on: parity-default
         timeout-minutes: 5
         permissions:
@@ -109,15 +107,8 @@ jobs:
               env:
                   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
                   GH_REPO: ${{ github.repository }}
-              run: |
-                  set -euo pipefail
-                  open=$(gh pr list --head "$BRANCH" --state open --json url,isCrossRepository \
-                    --jq 'map(select(.isCrossRepository | not)) | .[0].url // empty')
-                  if [[ -z "$open" ]]; then
-                    echo "No refresh PR is open."
-                    exit 0
-                  fi
-                  gh pr close "$open" --comment "Every chain matches its pinned runtime on \`main\`, so this refresh is no longer needed."
+                  STALE_PR: ${{ needs.detect.outputs.stale_pr }}
+              run: gh pr close "$STALE_PR" --comment "Every chain matches its pinned runtime on \`main\`, so this refresh is no longer needed."
 
     refresh:
         name: "Open descriptors refresh PR"
