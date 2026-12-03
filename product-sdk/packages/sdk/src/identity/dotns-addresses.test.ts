@@ -34,15 +34,6 @@ const ZERO = "0x0000000000000000000000000000000000000000";
 /** The pinned set the runtimes below select: they all report Paseo's Asset Hub genesis. */
 const DOTNS_ADDRESSES = PINNED_BY_NETWORK.paseo;
 
-/** `runtime` as the Asset Hub of `network`: `System.BlockHash(0)` answers its genesis. */
-function onNetwork<R extends ContractRuntime>(
-    runtime: R,
-    genesis: string = STACK_GENESIS.paseo.AssetHub,
-): R {
-    const System = { BlockHash: { getValue: async () => genesis } };
-    return { ...runtime, api: { ...runtime.api, query: { ...runtime.api?.query, System } } };
-}
-
 /** A distinct H160, so a test can never pass by confusing two roles. */
 const addr = (byte: string) => `0x${byte.repeat(20)}` as const;
 
@@ -88,25 +79,24 @@ function walkChain(options: WalkOptions = {}) {
     const target = options.target ?? POP_CONTROLLER;
     const registry = options.protocolRegistry ?? DISCOVERED.protocolRegistry;
 
-    const runtime = onNetwork(
-        createFakeContractRuntime({
-            abi: WALK_ABIS,
-            onQuery: ({ dest, functionName, args }) => {
-                const at = dest.toLowerCase();
-                if (functionName === "TARGET" && at === DISPATCHER.toLowerCase()) return target;
-                if (functionName === "protocolRegistry" && at === POP_CONTROLLER.toLowerCase()) {
-                    return registry;
-                }
-                if (functionName === "get" && at === String(registry).toLowerCase()) {
-                    const role = ROLE_BY_KEY.get(String(args?.[0]));
-                    if (!role) return ZERO; // an unknown key is what a wrong key looks like
-                    const override = options.get?.[role as keyof DotNsAddresses];
-                    return override ?? DISCOVERED[role as keyof DotNsAddresses];
-                }
-                return undefined;
-            },
-        }),
-    );
+    const runtime = createFakeContractRuntime({
+        genesisHash: STACK_GENESIS.paseo.AssetHub,
+        abi: WALK_ABIS,
+        onQuery: ({ dest, functionName, args }) => {
+            const at = dest.toLowerCase();
+            if (functionName === "TARGET" && at === DISPATCHER.toLowerCase()) return target;
+            if (functionName === "protocolRegistry" && at === POP_CONTROLLER.toLowerCase()) {
+                return registry;
+            }
+            if (functionName === "get" && at === String(registry).toLowerCase()) {
+                const role = ROLE_BY_KEY.get(String(args?.[0]));
+                if (!role) return ZERO; // an unknown key is what a wrong key looks like
+                const override = options.get?.[role as keyof DotNsAddresses];
+                return override ?? DISCOVERED[role as keyof DotNsAddresses];
+            }
+            return undefined;
+        },
+    });
 
     const dispatcher = "dispatcher" in options ? options.dispatcher : DISPATCHER;
     const gatewayApi = {
@@ -287,7 +277,9 @@ describe("resolveDotNsAddresses", () => {
         // Each network runs its own deployment, so the set must follow the
         // runtime's genesis rather than default to one network's.
         for (const network of ["polkadot", "devnet"] as const) {
-            const runtime = onNetwork({} as ContractRuntime, STACK_GENESIS[network].AssetHub);
+            const runtime = createFakeContractRuntime({
+                genesisHash: STACK_GENESIS[network].AssetHub,
+            });
             expect(await resolveDotNsAddresses({ runtime })).toEqual({
                 ok: true,
                 value: { ...PINNED_BY_NETWORK[network] },
@@ -296,7 +288,7 @@ describe("resolveDotNsAddresses", () => {
     });
 
     test("a chain that is no known network's Asset Hub has no pinned set", async () => {
-        const runtime = onNetwork({} as ContractRuntime, `0x${"ab".repeat(32)}`);
+        const runtime = createFakeContractRuntime({ genesisHash: `0x${"ab".repeat(32)}` });
         const r = await resolveDotNsAddresses({ runtime });
         expect(r.ok).toBe(false);
         if (r.ok) return;
@@ -305,15 +297,13 @@ describe("resolveDotNsAddresses", () => {
     });
 
     test("a runtime that cannot read its genesis has no pinned set", async () => {
-        const r = await resolveDotNsAddresses({
-            runtime: { api: { query: {} } } as ContractRuntime,
-        });
+        const r = await resolveDotNsAddresses({ runtime: createFakeContractRuntime() });
         expect(r.ok).toBe(false);
         if (!r.ok) expect(r.error.reason).toBe("UnknownNetwork");
     });
 
     test("a per-field override wins over the pinned table", async () => {
-        const runtime = onNetwork({} as ContractRuntime);
+        const runtime = createFakeContractRuntime({ genesisHash: STACK_GENESIS.paseo.AssetHub });
         const r = await resolveDotNsAddresses({ runtime, registryAddress: addr("c1") });
         expect(r).toEqual({
             ok: true,
@@ -404,21 +394,20 @@ describe("verifyDotNsAddresses", () => {
     /** A chain whose walk lands exactly on the pinned table. */
     const agreeing = (overrides: Partial<DotNsAddresses> = {}) => {
         const answers = { ...DOTNS_ADDRESSES, ...overrides };
-        const runtime = onNetwork(
-            createFakeContractRuntime({
-                abi: WALK_ABIS,
-                onQuery: ({ dest, functionName, args }) => {
-                    const at = dest.toLowerCase();
-                    if (functionName === "TARGET") return POP_CONTROLLER;
-                    if (functionName === "protocolRegistry") return answers.protocolRegistry;
-                    if (functionName === "get" && at === answers.protocolRegistry.toLowerCase()) {
-                        const role = ROLE_BY_KEY.get(String(args?.[0]));
-                        return role ? answers[role as keyof DotNsAddresses] : ZERO;
-                    }
-                    return undefined;
-                },
-            }),
-        );
+        const runtime = createFakeContractRuntime({
+            genesisHash: STACK_GENESIS.paseo.AssetHub,
+            abi: WALK_ABIS,
+            onQuery: ({ dest, functionName, args }) => {
+                const at = dest.toLowerCase();
+                if (functionName === "TARGET") return POP_CONTROLLER;
+                if (functionName === "protocolRegistry") return answers.protocolRegistry;
+                if (functionName === "get" && at === answers.protocolRegistry.toLowerCase()) {
+                    const role = ROLE_BY_KEY.get(String(args?.[0]));
+                    return role ? answers[role as keyof DotNsAddresses] : ZERO;
+                }
+                return undefined;
+            },
+        });
         const gatewayApi = {
             query: { DotnsGateway: { DispatcherAddress: { getValue: async () => DISPATCHER } } },
         } as DotNsGatewayQueryApi;
