@@ -24,7 +24,7 @@ drifted=$(jq -rs 'map(select(.status == "drift") | "`\(.chain)`") | join(", ")' 
     echo "---"
     echo
     echo "Re-pin the descriptors to the live runtime of $drifted."
-} > "pending-changesets/descriptors-refresh-$(date -u +%Y-%m-%d).md"
+} > "pending-changesets/descriptors-refresh-$(date -u +%Y-%m-%d)-$GITHUB_RUN_ID.md"
 
 {
     echo "Re-pins the bundled descriptors to the live runtime of $drifted, from [this run]($run_url)."
