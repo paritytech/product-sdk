@@ -6,6 +6,9 @@ settings:
 
 catalogs:
   default:
+    '@parity/trinity-stack':
+      specifier: ^0.4.0
+      version: 0.4.0
     '@parity/truapi':
       specifier: ^0.33.0
       version: 0.33.0
@@ -618,6 +621,9 @@ importers:
         specifier: 'catalog:'
         version: 3.2.1(esbuild@0.28.1)(rxjs@7.8.2)
     devDependencies:
+      '@parity/trinity-stack':
+        specifier: 'catalog:'
+        version: 0.4.0
       typescript:
         specifier: ^5.8.3
         version: 5.9.3
@@ -633,6 +639,9 @@ importers:
 
   packages/host:
     dependencies:
+      '@parity/product-sdk-descriptors':
+        specifier: workspace:*
+        version: link:../descriptors
       '@parity/product-sdk-errors':
         specifier: workspace:*
         version: link:../errors
@@ -679,6 +688,9 @@ importers:
       '@noble/curves':
         specifier: ^2.2.0
         version: 2.2.0
+      '@parity/product-sdk-descriptors':
+        specifier: workspace:*
+        version: link:../descriptors
       '@parity/product-sdk-errors':
         specifier: workspace:*
         version: link:../errors
@@ -716,9 +728,6 @@ importers:
         specifier: 'catalog:'
         version: 3.2.1(esbuild@0.28.1)(rxjs@7.8.2)
     devDependencies:
-      '@parity/product-sdk-descriptors':
-        specifier: workspace:*
-        version: link:../descriptors
       tsup:
         specifier: 'catalog:'
         version: 8.5.1(postcss@8.5.15)(typescript@5.9.3)
@@ -917,6 +926,9 @@ importers:
       '@parity/product-sdk-crypto':
         specifier: workspace:*
         version: link:../crypto
+      '@parity/product-sdk-descriptors':
+        specifier: workspace:*
+        version: link:../descriptors
       '@parity/product-sdk-errors':
         specifier: workspace:*
         version: link:../errors
@@ -1049,6 +1061,9 @@ importers:
 
   packages/terminal:
     dependencies:
+      '@parity/product-sdk-descriptors':
+        specifier: workspace:*
+        version: link:../descriptors
       '@parity/product-sdk-host':
         specifier: workspace:*
         version: link:../host
@@ -1061,6 +1076,9 @@ importers:
       '@parity/product-sdk-signer':
         specifier: workspace:*
         version: link:../signer
+      '@parity/trinity-stack':
+        specifier: 'catalog:'
+        version: 0.4.0
       '@parity/truapi':
         specifier: 'catalog:'
         version: 0.33.0
@@ -1899,6 +1917,11 @@ packages:
     peerDependencies:
       multiformats: ^14.0.0
       polkadot-api: ^3.1.0
+
+  '@parity/trinity-stack@0.4.0':
+    resolution: {integrity: sha512-mWpDuNDs9s8qbJoHTtREtj/3RS/UL1TJBnreyVffHrTxY8WI3ODGk9SwNlN9yfeNS/IaZmf1JvbSSDfhd5Yeiw==}
+    engines: {node: '>=22.3'}
+    hasBin: true
 
   '@parity/truapi-host@0.33.0':
     resolution: {integrity: sha512-uYBEtg7nJriKFOdsvKvqtVRnz2eOqvZmCokHpcBa53hlEKLlb0dvQ+ZzX+VRPFsuXgZv6sVbbOwD0IO+cc/MYA==}
@@ -4087,6 +4110,8 @@ snapshots:
       ipfs-unixfs: 13.1.2
       multiformats: 14.0.5
       polkadot-api: 3.2.1(esbuild@0.28.1)(rxjs@7.8.2)
+
+  '@parity/trinity-stack@0.4.0': {}
 
   '@parity/truapi-host@0.33.0(@playwright/test@1.60.0)(esbuild@0.28.1)':
     dependencies:

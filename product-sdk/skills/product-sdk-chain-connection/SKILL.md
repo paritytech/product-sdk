@@ -54,7 +54,7 @@ client.destroy();
 
 | | `getChainAPI` (Preset) | `createChainClient` (BYOD) |
 |---|---|---|
-| **When** | Known environments (paseo, devnet; polkadot and kusama reserved), or whatever the host reports when called with no argument | Custom chains or a subset of chains, as long as the host routes them |
+| **When** | Known environments (polkadot, paseo, previewnet, devnet), or whatever the host reports when called with no argument | Custom chains or a subset of chains, as long as the host routes them |
 | **Descriptors** | Built-in, lazy-loaded | You import and provide them |
 | **Chains** | Always assetHub + bulletin + individuality | Any combination you choose |
 | **Bundle size** | Slightly larger (~6.3 MB for all 3 chains) | Minimal (only what you import) |
@@ -142,14 +142,14 @@ another client already follows.
 
 ## Environment Support
 
-> **WARNING:** Only the `"paseo"` and `"devnet"` environments are currently available. Using `"polkadot"` or `"kusama"` will throw an error.
-
 | Environment | Asset Hub | Bulletin | Individuality |
 |-------------|-----------|----------|---------------|
+| **polkadot** (mainnet) | Yes | Yes | Yes, without the testnet-only pallets |
 | **paseo** (Paseo Next v2) | Yes | Yes | Yes |
+| **previewnet** (a step ahead of paseo) | Yes | Yes | Yes |
 | **devnet** (public Paseo testnet) | Yes | Yes | Yes |
-| polkadot (mainnet) | Planned | Planned | Planned |
-| kusama (canary) | Planned | Planned | Planned |
+
+> **Polkadot People runs no `Game`, `Score`, `Airdrop`, `PeopleAirdrops` or `ProofOfInk` pallet.** `getChainAPI("polkadot")` is typed from Polkadot's own descriptors and `getChainAPI()` as any environment's client, so an individuality read that uses one of them does not compile against either. A read from `@parity/product-sdk-individuality` that still reaches such a chain at runtime fails with `IndividualityChainEntryError`, with the entry and the network; a direct read through the typed API throws polkadot-api's own error.
 
 Call `getChainAPI()` with no argument to derive the environment from the host instead of
 hard-coding it. The host reports a genesis hash per chain role (`AssetHub`, `Bulletin`,
@@ -184,7 +184,7 @@ destroyAll();
 
 1. **Forgetting `await`** — `getChainAPI()` and `createChainClient()` return Promises.
 
-2. **Using unavailable environments** — Only `"paseo"` and `"devnet"` work. `"polkadot"` and `"kusama"` throw.
+2. **Calling testnet-only individuality reads on polkadot** — the game, score and airdrop reads need pallets Polkadot People does not run; they do not compile against a `getChainAPI("polkadot")` client or the zero-argument form; pass `getChainAPI("paseo")`.
 
 3. **Not cleaning up** — Call `client.destroy()` when done to release the chains it holds; a chain closes once no other client holds it.
 

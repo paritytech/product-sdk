@@ -550,4 +550,10 @@ export type {
 // channel as a `PersonhoodResult`. `AsPersonError` is the write half's, and
 // unlike the others it is thrown rather than returned, because it happens inside
 // a PAPI 3 `TxCreator` where there is no `Result` channel.
-export { AsPersonError, IndividualityDecodeError, ProductIndividualityError } from "./errors.js";
+export {
+    AsPersonError,
+    IndividualityChainEntryError,
+    IndividualityDecodeError,
+    ProductIndividualityError,
+} from "./errors.js";
+export type { PeopleChainIdentity } from "./errors.js";

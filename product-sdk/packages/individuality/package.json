@@ -32,6 +32,7 @@
     },
     "dependencies": {
         "@noble/curves": "^2.2.0",
+        "@parity/product-sdk-descriptors": "workspace:*",
         "@parity/product-sdk-errors": "workspace:*",
         "@parity/product-sdk-host": "workspace:*",
         "@parity/product-sdk-tx": "workspace:*",
@@ -46,7 +47,6 @@
         "polkadot-api": "catalog:"
     },
     "devDependencies": {
-        "@parity/product-sdk-descriptors": "workspace:*",
         "tsup": "catalog:",
         "typescript": "catalog:",
         "vitest": "catalog:"

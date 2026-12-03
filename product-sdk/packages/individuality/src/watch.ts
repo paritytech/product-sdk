@@ -24,9 +24,8 @@
  * again. Read anything that must not be undone with the pinned reads instead.
  */
 import { jsonSerialize } from "polkadot-api/utils";
-import { normalizeError } from "@parity/result";
 import { toPersonhoodParticipant, type RawParticipant } from "./decode.js";
-import { ProductIndividualityError } from "./errors.js";
+import { normalizeIndividualityError, ProductIndividualityError } from "./errors.js";
 import { toCurrentGame, type RawGameInfo } from "./game-decode.js";
 import type { CurrentGame } from "./game-types.js";
 import type { PlayerKey } from "./player-key.js";
@@ -69,7 +68,12 @@ export interface CurrentGameWatchChain {
     };
 }
 
+/**
+ * The watch reads `Game.Players` through the unsafe API, so the typed
+ * `Game.Players` entry is what rejects a chain without the `Game` pallet.
+ */
 export interface PlayerWatchChain {
+    individuality: { query: { Game: { Players: unknown } } };
     raw: { individuality: UnsafeApiClient };
 }
 
@@ -165,7 +169,7 @@ function watch<Raw, Value>(
             try {
                 decoded = decode(value);
             } catch (cause) {
-                onError(normalizeError(cause, ProductIndividualityError));
+                onError(normalizeIndividualityError(cause));
                 return;
             }
             // New bytes can decode to the same value when only a field the decoder
@@ -176,7 +180,7 @@ function watch<Raw, Value>(
             onValue(decoded, { blockHash: block.hash, blockNumber: block.number });
         },
         error: (cause) => {
-            if (!stopped) onError(normalizeError(cause, ProductIndividualityError));
+            if (!stopped) onError(normalizeIndividualityError(cause));
         },
     });
     return () => {
@@ -231,6 +235,7 @@ if (import.meta.vitest) {
                                 return game.value;
                             },
                         },
+                        Players: {},
                     },
                     Score: {
                         Participants: {

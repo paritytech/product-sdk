@@ -1,15 +1,15 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
+import { STACK_GENESIS } from "@parity/product-sdk-descriptors/stacks";
+
 /**
- * Genesis hashes of well-known chains.
- *
- * Mirrors `WellKnownChain` from `@novasamatech/host-api-wrapper`. Hand-copied
- * (not re-exported) so chain-client doesn't pick up a direct Novasama
- * runtime dependency; genesis hashes are immutable so drift is impossible.
+ * Genesis hashes under the keys of `WellKnownChain` from `@novasamatech/host-api-wrapper`.
+ * Polkadot Asset Hub's comes from the signed polkadot stack; the others have no
+ * signed stack and are copied by hand. Westend can be reset and Rococo no longer runs.
  */
 export const WellKnownChain = {
     polkadotRelay: "0x91b171bb158e2d3848fa23a9f1c25182fb8e20313b2c1eb49219da7a70ce90c3",
-    polkadotAssetHub: "0x68d56f15f85d3136970ec16946040bc1752654e906147f7e43e9d539d7c3de2f",
+    polkadotAssetHub: STACK_GENESIS.polkadot.AssetHub,
     kusamaRelay: "0xb0a8d493285c2df73290dfb7e61f870f17b41801197a149ca93654499ea3dafe",
     kusamaAssetHub: "0x48239ef607d7928874027a43a67689209727dfb3d3dc5e5b03a39bdc2eda771a",
     westendRelay: "0xe143f23803ac50e8f6f8e62695d1ce9e4e1d68aa36c1cd2cfd15340213f3423e",
