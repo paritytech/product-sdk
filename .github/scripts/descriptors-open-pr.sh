@@ -4,7 +4,7 @@
 set -euo pipefail
 
 body="$1"
-title="chore(descriptors): re-pin drifting chains to live runtimes"
+title="chore(descriptors): refresh descriptors from the live networks"
 
 pr_url=$(gh pr list --head "$BRANCH" --state open --json url,isCrossRepository \
     --jq 'map(select(.isCrossRepository | not)) | .[0].url // empty')
