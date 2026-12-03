@@ -64,14 +64,14 @@ jobs:
                   merged_tree=$(read_sdk_tree "$SHA")
                   gated_tree=$(read_sdk_tree "$head")
                   if [ "$merged_tree" != "$gated_tree" ]; then
-                    echo "::error::product-sdk/ in $SHA differs from #$pr's last commit, the one its release gate tested: main changed before the PR was updated. Nothing is published: run this workflow from the Actions tab to gate main and publish it."
+                    echo "::error::product-sdk/ in $SHA differs from #$pr's last commit, the one its release gate tested: main changed before the PR was updated. This run doesn't publish anything: run this workflow from the Actions tab to gate main and publish it."
                     exit 1
                   fi
                   # A run that skips the check, after another label or a dispatch, leaves a skipped one.
                   gate=$(gh api -X GET "repos/$REPOSITORY/commits/$head/check-runs" -f check_name="$GATE_CHECK" -f filter=latest \
                     --jq '[.check_runs[] | select(.conclusion != "skipped")][0].conclusion // "missing"')
                   if [ "$gate" != success ]; then
-                    echo "::error::\"$GATE_CHECK\" is $gate on #$pr ($head). Nothing is published: rerun the gate on the PR, then this run."
+                    echo "::error::\"$GATE_CHECK\" is $gate on #$pr ($head). This run doesn't publish anything: rerun the gate on the PR, then this run."
                     exit 1
                   fi
                   echo "sha=$SHA" >> "$GITHUB_OUTPUT"

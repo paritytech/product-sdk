@@ -49,7 +49,7 @@ jobs:
           for f in "${offenders[@]}"; do
             case "$f" in
               product-sdk/pending-changesets/*)
-                echo "::error file=$f,line=1,title=pending-changesets/ is gone::Nothing reads it any more. Run: git mv $f product-sdk/.changeset/$(basename "$f")" ;;
+                echo "::error file=$f,line=1,title=pending-changesets/ was removed::The release doesn't read it. Run: git mv $f product-sdk/.changeset/$(basename "$f")" ;;
               *)
                 echo "::error file=$f,line=1,title=Nothing may live in a .changeset/ subdirectory::A directory here is read as a legacy v1 changeset, which breaks or silently publishes the next release. Run: git rm -r $(dirname "$f")" ;;
             esac

@@ -143,6 +143,6 @@ jobs:
                   GATE: ${{ needs.gate.result }}
               run: |
                   if [ "$PACK" != success ] || [ "$GATE" != success ]; then
-                    echo "::error::The release gate didn't pass (pack: $PACK, gate: $GATE), so merging this PR publishes nothing"
+                    echo "::error::The release gate didn't pass (pack: $PACK, gate: $GATE), so merging this PR doesn't publish anything"
                     exit 1
                   fi

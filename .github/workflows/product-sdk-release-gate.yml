@@ -16,7 +16,7 @@ on:
                 type: string
                 required: true
             advisory:
-                description: Keep the caller passing when the gate fails.
+                description: When true, a failed gate doesn't fail the caller.
                 type: boolean
                 default: true
 
