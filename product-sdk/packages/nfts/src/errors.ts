@@ -20,7 +20,11 @@
  * recognise any SDK error with `isSdkError(e)` from
  * `@parity/product-sdk-errors`.
  */
-import type { SdkError } from "@parity/product-sdk-errors";
+import {
+    type ChainEntryFailure,
+    type SdkError,
+    parseChainEntryError,
+} from "@parity/product-sdk-errors";
 
 /**
  * Base class for errors raised by `@parity/product-sdk-nfts`.
@@ -90,7 +94,8 @@ export class NftsIdError extends ProductNftsError {
 }
 
 /**
- * A storage entry a read needs cannot be read on the client it was given.
+ * An entry a read needs, a storage entry or a runtime API, cannot be used on
+ * the client it was given.
  *
  * Either the descriptors do not carry the entry or the runtime does not, and the
  * message says which. Carries the entry as a field for programmatic handling,
@@ -112,53 +117,27 @@ export class NftsChainEntryError extends ProductNftsError {
     }
 }
 
-/** `Storage(Scarcity.ItemDefs)`, the one part of the PAPI message worth keeping. */
-function entryFrom(message: string): string | null {
-    return /Storage\(([^)]+)\)/.exec(message)?.[1] ?? null;
-}
-
-function subject(entry: string | null): string {
-    return entry === null ? "A storage entry this read needs" : `Storage entry ${entry}`;
-}
-
-/** The descriptors are missing the entry, or its shape no longer matches. */
-function descriptorMissing(entry: string | null): string {
-    return `${subject(entry)} is absent from the chain descriptors, or its shape drifted from the runtime. An app that prunes its own descriptors must whitelist every entry this package reads.`;
-}
-
-/** The runtime itself has no such entry, so no descriptor could carry it. */
-function runtimeMissing(entry: string | null): string {
-    return `${subject(entry)} does not exist in the runtime. This chain carries neither the Scarcity nor the NftClaims pallet.`;
+function subject({ kind, entry }: ChainEntryFailure): string {
+    return entry === null ? "An entry this read needs" : `${kind} entry ${entry}`;
 }
 
 /**
- * The two PAPI "entry not usable here" errors onto {@link NftsChainEntryError}.
- *
- * Matched on message text, because PAPI raises a bare `Error` for both and
- * neither carries a code. It is the same best-effort shape as `isSigningRejection`
- * in `@parity/product-sdk-tx`. An unrecognised message returns `null` so the caller
- * falls back to the generic normalization, which is also what happens if PAPI
- * ever rewords these.
+ * The two PAPI "entry not usable here" errors onto {@link NftsChainEntryError};
+ * `null` for any other error, which the caller normalizes as usual.
  */
 export function matchChainEntryError(cause: unknown): NftsChainEntryError | null {
-    if (!(cause instanceof Error)) return null;
-    if (cause.message.startsWith("Incompatible runtime entry Storage(")) {
-        const entry = entryFrom(cause.message);
-        return new NftsChainEntryError(descriptorMissing(entry), entry, { cause });
-    }
-    if (cause.message.startsWith("Runtime entry Storage(") && cause.message.endsWith("not found")) {
-        const entry = entryFrom(cause.message);
-        return new NftsChainEntryError(runtimeMissing(entry), entry, { cause });
-    }
-    return null;
+    const failure = parseChainEntryError(cause);
+    if (!failure) return null;
+    const message =
+        failure.reason === "incompatible"
+            ? `${subject(failure)} is absent from the chain descriptors, or its shape drifted from the runtime. An app that prunes its own descriptors must whitelist every entry this package reads.`
+            : `${subject(failure)} does not exist in the runtime. This chain carries neither the Scarcity nor the NftClaims pallet.`;
+    return new NftsChainEntryError(message, failure.entry, { cause });
 }
 
 if (import.meta.vitest) {
     const { describe, test, expect } = import.meta.vitest;
 
-    // Asserted structurally rather than through `isSdkError` from
-    // `@parity/product-sdk-errors`: importing it would make the fast test loop of
-    // this package depend on that package being built first.
     describe("error hierarchy", () => {
         test("ProductNftsError carries the SdkError marker", () => {
             const error = new ProductNftsError("boom");
@@ -229,7 +208,7 @@ if (import.meta.vitest) {
             const error = matchChainEntryError(new Error("Incompatible runtime entry Storage("));
             expect(error).toBeInstanceOf(NftsChainEntryError);
             expect(error?.entry).toBeNull();
-            expect(error?.message).toContain("A storage entry this read needs");
+            expect(error?.message).toContain("An entry this read needs");
         });
 
         test("an unrelated error is left alone", () => {
