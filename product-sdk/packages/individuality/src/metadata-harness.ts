@@ -6,41 +6,25 @@
  *
  * Imported only from in-source test blocks, so no published entry contains it.
  */
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { ENVIRONMENTS } from "@parity/product-sdk-descriptors/stacks";
 import { decAnyMetadata, metadata, unifyMetadata } from "@polkadot-api/substrate-bindings";
 
 const PINNED_METADATA = new URL("../../descriptors/.papi/metadata/", import.meta.url);
 
-/** A pinned metadata blob by file name without `.scale`, e.g. `paseo_asset_hub`. */
-export function readPinnedMetadata(name: string): Uint8Array {
-    return new Uint8Array(readFileSync(new URL(`${name}.scale`, PINNED_METADATA)));
-}
-
 /** A People runtime the descriptors package pins. */
-export interface PinnedRuntime {
+interface PinnedRuntime {
     network: string;
     metadata: Uint8Array;
 }
 
-/** Every pinned People runtime, one per network. */
-export const PINNED_PEOPLE_RUNTIMES: PinnedRuntime[] = readdirSync(PINNED_METADATA)
-    .filter((file) => file.endsWith("_individuality.scale"))
-    .map((file) => ({
-        network: file.slice(0, -"_individuality.scale".length),
-        metadata: readPinnedMetadata(file.slice(0, -".scale".length)),
-    }));
-if (PINNED_PEOPLE_RUNTIMES.length === 0) throw new Error("no pinned People runtime found");
-
-/** The extension identifiers `source` declares, by pipeline version. */
-export function declaredPipelines(source: Uint8Array): Record<number, string[]> {
-    const byVersion = unifyMetadata(decAnyMetadata(source)).extrinsic.extensionsByVersion;
-    return Object.fromEntries(
-        Object.entries(byVersion).map(([version, entries]) => [
-            version,
-            entries.map((entry) => entry.identifier),
-        ]),
-    );
-}
+/** The pinned People runtime of every environment the SDK supports. */
+export const PINNED_PEOPLE_RUNTIMES: PinnedRuntime[] = ENVIRONMENTS.map((network) => ({
+    network,
+    metadata: new Uint8Array(
+        readFileSync(new URL(`${network}_individuality.scale`, PINNED_METADATA)),
+    ),
+}));
 
 /**
  * The pinned People runtimes whose metadata declares `identifier` in any
@@ -50,8 +34,8 @@ export function declaredPipelines(source: Uint8Array): Record<number, string[]> 
  */
 export function peopleRuntimesDeclaring(identifier: string): PinnedRuntime[] {
     const runtimes = PINNED_PEOPLE_RUNTIMES.filter(({ metadata }) =>
-        Object.values(declaredPipelines(metadata)).some((identifiers) =>
-            identifiers.includes(identifier),
+        Object.values(unifyMetadata(decAnyMetadata(metadata)).extrinsic.extensionsByVersion).some(
+            (pipeline) => pipeline.some((entry) => entry.identifier === identifier),
         ),
     );
     if (runtimes.length === 0) throw new Error(`no pinned People runtime declares ${identifier}`);

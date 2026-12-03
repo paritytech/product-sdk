@@ -385,9 +385,7 @@ export async function buildLiteAliasBindTx(
 if (import.meta.vitest) {
     const { describe, expect, test, vi } = import.meta.vitest;
     const { blake2b256 } = await import("@parity/product-sdk-utils");
-    const { OLDER_PEOPLE_RUNTIME, peopleRuntimesDeclaring, readPinnedMetadata } = await import(
-        "./metadata-harness.js"
-    );
+    const { OLDER_PEOPLE_RUNTIME, peopleRuntimesDeclaring } = await import("./metadata-harness.js");
 
     /** Local hex helpers, deliberately not the ones the code under test uses. */
     const hex = (bytes: Uint8Array) =>
@@ -404,7 +402,7 @@ if (import.meta.vitest) {
 
     // The runtime the tests of the build flow run on; the layout tests below
     // run on every pinned runtime that declares PeopleLiteAuth.
-    const PASEO = readPinnedMetadata("paseo_individuality");
+    const [{ metadata: LITE_RUNTIME }] = peopleRuntimesDeclaring(PEOPLE_LITE_AUTH);
 
     const ACCOUNT = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY";
     const VALID_AT = 123456;
@@ -425,7 +423,7 @@ if (import.meta.vitest) {
     };
 
     function fakeChain(
-        metadata: Uint8Array = PASEO,
+        metadata: Uint8Array = LITE_RUNTIME,
         overrides: {
             servedVersions?: number[];
             genesisHash?: string;
@@ -658,14 +656,14 @@ if (import.meta.vitest) {
             await build(preferred.chain);
             expect(preferred.metadataRequests).toEqual([16]);
 
-            const fallback = fakeChain(PASEO, { servedVersions: [15] });
+            const fallback = fakeChain(LITE_RUNTIME, { servedVersions: [15] });
             const { transaction } = await build(fallback.chain);
             expect(fallback.metadataRequests).toEqual([16, 15]);
             expect(hex(transaction)).toBe(hex((await build(preferred.chain)).transaction));
         });
 
         test("throws this package's error when no metadata version is served", async () => {
-            const { chain } = fakeChain(PASEO, { servedVersions: [] });
+            const { chain } = fakeChain(LITE_RUNTIME, { servedVersions: [] });
             await expect(build(chain)).rejects.toThrow(ProductIndividualityError);
             await expect(build(chain)).rejects.toThrow(/metadata/);
         });
@@ -681,7 +679,7 @@ if (import.meta.vitest) {
         });
 
         test("throws on a malformed genesis hash before requesting a proof", async () => {
-            const { chain } = fakeChain(PASEO, { genesisHash: "0xcdcd" });
+            const { chain } = fakeChain(LITE_RUNTIME, { genesisHash: "0xcdcd" });
             const createProof = vi.fn<CreateRingVRFProof>(async () => RING_PROOF);
             await expect(build(chain, createProof)).rejects.toThrow(ProductIndividualityError);
             expect(createProof).not.toHaveBeenCalled();

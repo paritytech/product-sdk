@@ -348,7 +348,6 @@ if (import.meta.vitest) {
     const {
         OLDER_PEOPLE_RUNTIME,
         PINNED_PEOPLE_RUNTIMES,
-        declaredPipelines,
         peopleRuntimesDeclaring,
         removeExtension,
     } = await import("./metadata-harness.js");
@@ -393,9 +392,9 @@ if (import.meta.vitest) {
                         (pinned) => pinned.network === network,
                     );
                     if (!runtime) return true;
-                    const pipelines = declaredPipelines(runtime.metadata);
-                    const highest = Math.max(...Object.keys(pipelines).map(Number));
-                    return !pipelines[highest]!.includes(identifier);
+                    return !readExtensionPipeline(runtime.metadata).extensions.some(
+                        (slot) => slot.identifier === identifier,
+                    );
                 });
                 expect(lacking).toEqual([]);
             },
