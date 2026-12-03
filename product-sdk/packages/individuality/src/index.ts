@@ -243,10 +243,21 @@ export type {
 } from "./game-decode.js";
 
 // The pinned current-game read. `players` asks about registration in the same
-// read; it needs the `Players` entry, which `GamePlayersChain` adds on top.
+// read; it needs the raw client, which `GamePlayersChain` adds on top.
 export { readCurrentGame } from "./game-read.js";
-export type { GameChain, GamePlayersChain, ReadCurrentGameOptions } from "./game-read.js";
+export type { GameChain, ReadCurrentGameOptions } from "./game-read.js";
 export type { PlayerKey } from "./player-key.js";
+
+// `Game.Players` changed shape across People runtimes, so it is read through the
+// raw client's unsafe API and decoded from either shape.
+export { toPlayerRegistrationState } from "./players.js";
+export type {
+    GamePlayersChain,
+    PlayerRegistrationState,
+    PlayersEntry,
+    RawPlayer,
+    UnsafeApiClient,
+} from "./players.js";
 
 // Best-block subscriptions over the same decoders as the pinned reads, for a UI that
 // follows the game live. Each returns its stop function and reports errors to `onError`.
