@@ -72,6 +72,10 @@ jobs:
                     echo "::warning::None of the $TOTAL chains could be probed, so this run doesn't change anything."
                     exit 0
                   fi
+                  if [[ "$DRIFT" == 0 && "$UNREACHABLE" != 0 ]]; then
+                    echo "::error::$UNREACHABLE of $TOTAL chains could not be probed, see the run summary."
+                    exit 1
+                  fi
                   if [[ "$DRIFT" == 0 ]]; then
                     echo "Every chain matches its pinned runtime."
                     exit 0
