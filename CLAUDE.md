@@ -74,7 +74,7 @@ Every PR that changes a published artifact needs a changeset. See [`product-sdk/
 | Read Scarcity NFTs and the claims a player holds | `product-sdk/packages/nfts/src/claims.ts`, `product-sdk/packages/nfts/src/collections.ts` |
 | Draw a Pocket card from a worker | `product-sdk/packages/host/src/pocket.ts`, `product-sdk/examples/pocket-card-example/` |
 | Release pipeline | `.github/workflows/product-sdk-release.yml`, `product-sdk/RELEASES.md` |
-| Descriptor drift detection | `.github/workflows/product-sdk-descriptors-drift.yml`, `product-sdk/packages/descriptors/README.md` |
+| Descriptor drift refresh PRs | `.github/workflows/product-sdk-descriptors-drift.yml`, `.github/scripts/descriptors-probe.sh`, `product-sdk/packages/descriptors/README.md` |
 
 ## Don't touch without good reason
 
