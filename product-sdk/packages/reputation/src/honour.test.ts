@@ -1,6 +1,7 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 import { unwrapErr, unwrapOk } from "@parity/result";
+import { asProductId } from "@parity/truapi";
 import { describe, expect, it, vi } from "vitest";
 import { ReputationDecodeError, ReputationError, ReputationInputError } from "./errors.js";
 import {
@@ -31,50 +32,24 @@ function fakeChain(score: unknown = undefined, scores: unknown[] = []) {
 }
 
 describe("honourSubjectId", () => {
-    const product = (value: string): HonourSubject => ({ tag: "Product", value });
-
     // The host computes the same id before it votes, so a product reads the
     // score of the subject its users voted on.
-    it("hashes the prefixed product name", () => {
-        expect(unwrapOk(honourSubjectId(product("chess.dot")))).toBe(
+    it("hashes the prefixed product id", () => {
+        const subject: HonourSubject = { tag: "Product", value: asProductId("chess.dot") };
+        expect(unwrapOk(honourSubjectId(subject))).toBe(
             "0xf6c74224b43a0bd2953d3c5772fadf65608e46eb458c64be4cce6c0feba7b36e",
         );
     });
 
-    it.each([" Chess.DOT ", "chess.dot\u0085", "\u3000chess.dot"])(
-        "maps one product the way the host normalizes it: %j",
+    // The host votes on the normalized id, so this one would read a score
+    // nobody votes on.
+    it.each(["Chess.dot", " chess.dot", "chess.dot\u3000"])(
+        "rejects an id that is not normalized: %j",
         (name) => {
-            expect(unwrapOk(honourSubjectId(product(name)))).toBe(
-                unwrapOk(honourSubjectId(product("chess.dot"))),
-            );
+            const subject: HonourSubject = { tag: "Product", value: asProductId(name) };
+            expect(unwrapErr(honourSubjectId(subject))).toBeInstanceOf(ReputationInputError);
         },
     );
-
-    // An id the host never votes on would read the default score forever.
-    it.each([
-        "",
-        " ",
-        "chess",
-        "localhost",
-        "localhost:3000",
-        "localhost.dot",
-        "not a name.dot",
-        "chess.dot.",
-        "-chess.dot",
-        "chess_board.dot",
-        "\ufeffchess.dot",
-        `${"a".repeat(64)}.dot`,
-        `${"a.".repeat(127)}dot`,
-    ])("rejects a name the host does not vote on: %j", (name) => {
-        expect(unwrapErr(honourSubjectId(product(name)))).toBeInstanceOf(ReputationInputError);
-    });
-
-    it("accepts the longest name the host accepts", () => {
-        const longest = `${`${"a".repeat(63)}.`.repeat(3)}${"a".repeat(60)}.dot`;
-        expect(longest.length).toBe(256);
-        expect(honourSubjectId(product(longest)).ok).toBe(true);
-        expect(honourSubjectId(product(`${"a".repeat(63)}.dot`)).ok).toBe(true);
-    });
 
     it("rejects a subject kind it does not know", () => {
         const person = { tag: "Person", value: "alice.dot" } as unknown as HonourSubject;

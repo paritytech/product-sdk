@@ -2,67 +2,47 @@
 // SPDX-License-Identifier: Apache-2.0
 import { blake2b256, bytesToHex, utf8ToBytes } from "@parity/product-sdk-utils";
 import { err, normalizeError, ok, type Result } from "@parity/result";
+import type { ProductId } from "@parity/truapi";
 import { ReputationDecodeError, ReputationError, ReputationInputError } from "./errors.js";
 
 export type SubjectId = `0x${string}`;
 
 /**
  * What an Honour vote is about, in the shape the host's `honour.vote` takes.
- * A product is identified by its full dotNS name, such as `chess.dot`.
+ * A product is identified by its normalized dotNS name, such as a product id
+ * the host returned or `asProductId("chess.dot")`.
  */
-export type HonourSubject = { tag: "Product"; value: string };
+export type HonourSubject = { tag: "Product"; value: ProductId };
 
 const PRODUCT_PREFIX = "honour/subject/product:";
-/** The longest product name the host accepts, in bytes. */
-const PRODUCT_NAME_MAX_BYTES = 256;
-const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-// The set Rust's `str::trim` strips, which differs from `String.prototype.trim`.
-const EDGE_WHITE_SPACE = /^\p{White_Space}+|\p{White_Space}+$/gu;
 
 /** The most subject ids {@link readHonourTallies} reads in one call. */
 export const MAX_HONOUR_TALLY_READ_IDS = 1000;
 
 /**
  * The subject id the People chain keys scores by:
- * `blake2b-256("honour/subject/product:" ++ name)`, with the name trimmed and
- * in ASCII lower case, as the host normalizes it before a vote. Fails with
- * {@link ReputationInputError} for a name the host does not vote on.
+ * `blake2b-256("honour/subject/product:" ++ id)`. Fails with
+ * {@link ReputationInputError} for an id that is not trimmed and in lower
+ * case, because the host votes on the normalized id, so such an id would read
+ * a score nobody votes on.
  */
 export function honourSubjectId(subject: HonourSubject): Result<SubjectId, ReputationError> {
     try {
-        const { tag } = subject;
+        const { tag, value } = subject;
         if (tag !== "Product") {
             const unknown: never = tag;
             throw new ReputationInputError(`Unknown Honour subject kind: ${String(unknown)}`);
         }
-        const name = normalizeProductName(subject.value);
-        const id: SubjectId = `0x${bytesToHex(blake2b256(utf8ToBytes(PRODUCT_PREFIX + name)))}`;
+        if (value !== value.trim().toLowerCase()) {
+            throw new ReputationInputError(
+                `Honour subject ${JSON.stringify(value)} is not a normalized product id, such as chess.dot`,
+            );
+        }
+        const id: SubjectId = `0x${bytesToHex(blake2b256(utf8ToBytes(PRODUCT_PREFIX + value)))}`;
         return ok(id);
     } catch (cause) {
         return err(normalizeError(cause, ReputationError));
     }
-}
-
-/** `value` normalized the way the host parses a product id. Fails for a value that is not a dotNS name. */
-function normalizeProductName(value: unknown): string {
-    const name =
-        typeof value === "string"
-            ? value
-                  .replace(EDGE_WHITE_SPACE, "")
-                  .replace(/[A-Z]/g, (letter) => letter.toLowerCase())
-            : "";
-    const labels = name.split(".");
-    if (
-        name.length > PRODUCT_NAME_MAX_BYTES ||
-        labels.length < 2 ||
-        !labels.every((label) => DNS_LABEL.test(label)) ||
-        labels.slice(0, -1).join(".") === "localhost"
-    ) {
-        throw new ReputationInputError(
-            "An Honour subject must be a product's dotNS name, such as chess.dot",
-        );
-    }
-    return name;
 }
 
 export interface HonourSnapshot {

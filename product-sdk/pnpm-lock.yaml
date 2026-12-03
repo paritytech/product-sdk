@@ -880,6 +880,9 @@ importers:
       '@parity/result':
         specifier: workspace:*
         version: link:../result
+      '@parity/truapi':
+        specifier: 'catalog:'
+        version: 0.33.0
       viem:
         specifier: 'catalog:'
         version: 2.52.0(typescript@5.9.3)

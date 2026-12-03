@@ -28,6 +28,7 @@
         "@parity/product-sdk-tx": "workspace:*",
         "@parity/product-sdk-utils": "workspace:*",
         "@parity/result": "workspace:*",
+        "@parity/truapi": "catalog:",
         "viem": "catalog:"
     },
     "devDependencies": {
