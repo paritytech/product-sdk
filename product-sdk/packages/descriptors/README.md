@@ -7,6 +7,8 @@ PAPI-generated chain descriptors for the Polkadot ecosystem. These provide fully
 | Chain | Import Path | Network |
 |-------|-------------|---------|
 | Polkadot Asset Hub | `@parity/product-sdk-descriptors/polkadot-asset-hub` | Production |
+| Polkadot Bulletin | `@parity/product-sdk-descriptors/polkadot-bulletin` | Production |
+| Polkadot Individuality | `@parity/product-sdk-descriptors/polkadot-individuality` | Production |
 | Paseo Asset Hub | `@parity/product-sdk-descriptors/paseo-asset-hub` | Testnet |
 | Paseo Bulletin | `@parity/product-sdk-descriptors/paseo-bulletin` | Testnet |
 | Paseo Individuality | `@parity/product-sdk-descriptors/paseo-individuality` | Testnet |

@@ -34,6 +34,14 @@
             "types": "./chains/polkadot-asset-hub/generated/dist/index.d.ts",
             "import": "./chains/polkadot-asset-hub/generated/dist/index.js"
         },
+        "./polkadot-bulletin": {
+            "types": "./chains/polkadot-bulletin/generated/dist/index.d.ts",
+            "import": "./chains/polkadot-bulletin/generated/dist/index.js"
+        },
+        "./polkadot-individuality": {
+            "types": "./chains/polkadot-individuality/generated/dist/index.d.ts",
+            "import": "./chains/polkadot-individuality/generated/dist/index.js"
+        },
         "./previewnet-asset-hub": {
             "types": "./chains/previewnet-asset-hub/generated/dist/index.d.ts",
             "import": "./chains/previewnet-asset-hub/generated/dist/index.js"
