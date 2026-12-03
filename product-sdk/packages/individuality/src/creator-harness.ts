@@ -90,7 +90,7 @@ export function pipelineHelpers(pipeline: ExtensionPipeline) {
     const restrictOrigins = pipeline.extensions.some(
         (slot) => slot.identifier === RESTRICT_ORIGINS,
     );
-    /** RestrictOrigins = true in the chain's own encoding, or `undefined` when it has no such slot. */
+    /** RestrictOrigins = true in the chain's own encoding, or `undefined` when it does not have that slot. */
     const restrictOriginsTrue: Uint8Array | undefined = restrictOrigins
         ? pipeline.codec(pipeline.slot(RESTRICT_ORIGINS).type)[0](true)
         : undefined;

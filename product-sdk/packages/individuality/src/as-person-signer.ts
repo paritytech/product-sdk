@@ -92,13 +92,10 @@ export type AsPersonInfo =
      * No signature: a general transaction with a `None` origin, authorized by the
      * proof alone.
      *
-     * The chain accepts this for `People.set_alias_account` and nothing else, and
-     * requires the proof's context to be one the runtime allows accounts to be
-     * bound in. Individuality up to v0.11.2 fixes those as constants that no
-     * host-minted context can equal, so a runtime on those versions rejects the
-     * call however correct the bytes are. From v0.12.0 the runtime derives them
-     * with the same product-scoped construction the host uses. Nothing here
-     * depends on which of the two a chain runs.
+     * The chain accepts this only for `People.set_alias_account`, and only with a
+     * proof context the runtime allows accounts to be bound in. Runtimes on
+     * Individuality up to v0.11.2 reject every host-minted context; from v0.12.0
+     * they derive the contexts the same way the host does.
      */
     | { tag: "AliasWithProof"; createProof: CreateRingVRFProof }
     /**
@@ -293,7 +290,7 @@ if (import.meta.vitest) {
                         },
                     });
 
-                    // AsPerson ends up holding the proof.
+                    // AsPerson contains the proof.
                     expect(decodeSlot(seen, AS_PERSON).type).toBe("AsPersonalAliasWithProof");
 
                     // And re-hashing the *final* map, proof and all, reproduces the very

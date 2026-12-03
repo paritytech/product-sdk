@@ -702,7 +702,7 @@ type RejectsPlayerWatchWithoutGame = Assert<
 >;
 
 // The zero-argument `getChainAPI()` may return any environment's client, and
-// Polkadot People runs no Game pallet, so a Game read requires an explicit network.
+// Polkadot People does not run the Game pallet, so a Game read requires an explicit network.
 // @ts-expect-error Polkadot People has no Game pallet
 type AnyPresetLacksGame = Assert<AnyPresetClient extends GameChain ? true : false>;
 

@@ -443,7 +443,6 @@ if (import.meta.vitest) {
         });
 
         test("a fee estimate on a pipeline without VerifyMultiSignature is priced as a plain account transaction", async () => {
-            // A runtime whose version 1 adds the origin extensions but not VerifyMultiSignature.
             const withoutVerify = runtimeWithPipelines({
                 0: PLAIN_EXTENSIONS,
                 1: FROZEN_EXTENSIONS.filter((identifier) => identifier !== "VerifyMultiSignature"),

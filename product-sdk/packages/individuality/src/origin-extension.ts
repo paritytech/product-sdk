@@ -353,7 +353,7 @@ if (import.meta.vitest) {
     } = await import("./metadata-harness.js");
     const { AS_PERSON } = await import("./as-person-codec.js");
 
-    // A fixed runtime for the helpers that only need some pipeline.
+    // A fixed runtime for the helpers that work with any pipeline.
     const PIPELINE = readExtensionPipeline(OLDER_PEOPLE_RUNTIME);
 
     /** Every declared slot except VerifyMultiSignature, as PAPI hands the map over. */
@@ -443,13 +443,12 @@ if (import.meta.vitest) {
         ({ metadata }) => {
             const pipeline = readExtensionPipeline(metadata);
             const METADATA_HEX = toHex(metadata);
-            /** `extra` read back with the chain's own codec for `identifier`. */
             const decodeExtra = (identifier: string, extra: string) =>
                 pipeline.codec(pipeline.slot(identifier).type)[1](fromHex(extra));
 
             /**
-             * A payload holding CheckNonce and CheckMortality, the two slots whose
-             * PAPI enhancers read the chain, because the test passes no chain
+             * A payload containing CheckNonce and CheckMortality, the two slots whose
+             * PAPI enhancers read the chain, because the test does not pass chain
              * bindings. The wrapper and the enhancers fill every other slot.
              */
             const payload = (): TxPayloadV1 => ({

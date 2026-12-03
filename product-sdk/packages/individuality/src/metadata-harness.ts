@@ -12,7 +12,6 @@ import { decAnyMetadata, metadata, unifyMetadata } from "@polkadot-api/substrate
 
 const PINNED_METADATA = new URL("../../descriptors/.papi/metadata/", import.meta.url);
 
-/** A People runtime the descriptors package pins. */
 interface PinnedRuntime {
     network: string;
     metadata: Uint8Array;
@@ -29,8 +28,8 @@ export const PINNED_PEOPLE_RUNTIMES: PinnedRuntime[] = ENVIRONMENTS.map((network
 /**
  * The pinned People runtimes whose metadata declares `identifier` in any
  * pipeline version. A runtime that declares it only below its highest version
- * stays in, so the tests on it fail. Throws when none declares it, because the
- * SDK then has no runtime to sign it on.
+ * stays in, so the tests on it fail. Throws when the pinned runtimes do not
+ * declare it, because the SDK then does not have a runtime to sign it on.
  */
 export function peopleRuntimesDeclaring(identifier: string): PinnedRuntime[] {
     const runtimes = PINNED_PEOPLE_RUNTIMES.filter(({ metadata }) =>
@@ -38,7 +37,8 @@ export function peopleRuntimesDeclaring(identifier: string): PinnedRuntime[] {
             (pipeline) => pipeline.some((entry) => entry.identifier === identifier),
         ),
     );
-    if (runtimes.length === 0) throw new Error(`no pinned People runtime declares ${identifier}`);
+    if (runtimes.length === 0)
+        throw new Error(`the pinned People runtimes do not declare ${identifier}`);
     return runtimes;
 }
 
@@ -62,7 +62,6 @@ function rewriteExtrinsic(source: Uint8Array, edit: (extrinsic: V16Extrinsic) =>
     return metadata.enc(decoded);
 }
 
-/** `source` with `identifier` taken out of every extension pipeline. */
 export function removeExtension(source: Uint8Array, identifier: string): Uint8Array {
     return rewriteExtrinsic(source, (extrinsic) => {
         const removed = extrinsic.signedExtensions.findIndex(

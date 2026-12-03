@@ -128,7 +128,7 @@ if (import.meta.vitest) {
         return [{ network, builder, chain }];
     });
     if (GAME_RUNTIMES.length === 0) {
-        throw new Error("no pinned People runtime has a Game.report call");
+        throw new Error("the pinned People runtimes do not have a Game.report call");
     }
 
     function recordingChain() {

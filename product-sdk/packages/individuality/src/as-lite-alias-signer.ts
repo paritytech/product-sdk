@@ -268,7 +268,7 @@ if (import.meta.vitest) {
                 });
 
                 test("hashes the slice after PeopleLiteAuth", async () => {
-                    // The identifier is load-bearing: a proof taken over another origin
+                    // The identifier is critical: a proof taken over another origin
                     // extension's implication is a bad proof with nothing local to read.
                     let seenMessage: Uint8Array | undefined;
                     await sign({
@@ -300,7 +300,7 @@ if (import.meta.vitest) {
                         },
                     });
 
-                    // PeopleLiteAuth ends up holding the proof.
+                    // PeopleLiteAuth contains the proof.
                     expect(decodeSlot(seen, PEOPLE_LITE_AUTH).type).toBe("AsLiteAliasWithProof");
 
                     // Re-hashing the final map, proof and all, reproduces the very

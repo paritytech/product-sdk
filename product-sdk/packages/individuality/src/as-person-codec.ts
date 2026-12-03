@@ -53,13 +53,9 @@ export const AS_PERSON = "AsPerson";
  * one version, 0, as all metadata before V16 does, gives the same answer under
  * any rule.
  *
- * A runtime that declares several is where the rule matters: for example
- * version 0 as the plain pipeline a signed V4 extrinsic uses, and version 1
- * adding the origin extensions (`AsPerson`, `ScoreAsParticipant`,
- * `PeopleLiteAuth`, …), the only one a person-origin call can use. The
- * wrapping signers in `origin-extension.ts` put this version on the PAPI 3
- * payload, so the host is told the version the implication was built for
- * rather than inferring one.
+ * With several versions, such as 0 for plain signed transactions and 1 adding
+ * the origin extensions, only the highest contains `AsPerson`. The wrapping
+ * signers in `origin-extension.ts` pass this version to the host.
  */
 function encodingPipelineVersion(declared: number[]): number {
     if (declared.length === 0) {

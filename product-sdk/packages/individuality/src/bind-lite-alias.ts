@@ -511,7 +511,7 @@ if (import.meta.vitest) {
         CheckMetadataHash: { type: "Disabled", value: undefined },
     };
 
-    /** The implicit each slot signs, by identifier; a slot not listed signs nothing. */
+    /** The implicit each slot signs, by identifier; a slot not listed here does not sign anything. */
     const EXPECTED_IMPLICITS: Record<string, Uint8Array> = {
         CheckSpecVersion: u32le(SPEC_VERSION),
         CheckTxVersion: u32le(TX_VERSION),

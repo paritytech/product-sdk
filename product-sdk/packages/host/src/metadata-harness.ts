@@ -50,7 +50,8 @@ export function runtimeWithPipelines(pipelines: Record<number, readonly string[]
         const index = extrinsic.signedExtensions.findIndex(
             (entry) => entry.identifier === identifier,
         );
-        if (index === -1) throw new Error(`the frozen runtime has no ${identifier} extension`);
+        if (index === -1)
+            throw new Error(`the frozen runtime does not declare the ${identifier} extension`);
         return index;
     };
     extrinsic.signedExtensionsByVersion = Object.entries(pipelines).map(
