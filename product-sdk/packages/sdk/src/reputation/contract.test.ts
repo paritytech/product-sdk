@@ -1,8 +1,9 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
-import type { ChainClient, getChainAPI, PresetChains } from "@parity/product-sdk-chain-client";
+import type { getChainAPI } from "@parity/product-sdk-chain-client";
 import type { HonourChain } from "@parity/product-sdk-reputation";
 import { expect, test } from "vitest";
+import type { WithoutPallets } from "../contract-harness.js";
 import { createAttestationClient, readHonourTally } from "./index.js";
 
 type Assert<T extends true> = T;
@@ -11,10 +12,9 @@ type PreviewnetClient = Awaited<ReturnType<typeof getChainAPI<"previewnet">>>;
 type PaseoHonour = Assert<PaseoClient extends HonourChain ? true : false>;
 type PreviewnetHonour = Assert<PreviewnetClient extends HonourChain ? true : false>;
 // Polkadot Asset Hub has no Honour pallet. Renaming it to individuality must not satisfy the contract.
-type PolkadotAssetHubClient = ChainClient<{
-    individuality: PresetChains<"polkadot">["assetHub"];
-}>;
-type RejectMissingPallet = Assert<PolkadotAssetHubClient extends HonourChain ? false : true>;
+// The negative control: a paseo client with the Honour pallet taken out.
+type ClientWithoutHonour = WithoutPallets<PaseoClient, "individuality", "Honour">;
+type RejectMissingPallet = Assert<ClientWithoutHonour extends HonourChain ? false : true>;
 type TallyValue = Awaited<
     ReturnType<PaseoClient["individuality"]["query"]["Honour"]["Tally"]["getValue"]>
 >;

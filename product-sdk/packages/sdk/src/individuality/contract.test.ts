@@ -74,6 +74,7 @@ import type {
     RingVRFProof as AsPersonRingVRFProof,
 } from "@parity/product-sdk-individuality";
 import { expect, test } from "vitest";
+import type { WithoutPallets } from "../contract-harness.js";
 
 // The false branch must be `false`, not `never`. `never` is assignable to
 // `true`, so a `never` branch would make the assertion unfalsifiable.
@@ -128,7 +129,7 @@ type PreviewnetSatisfiesPeopleAirdropsRegister = Assert<
 >;
 
 // Same again for the current-game contract, which shares no entry with either of
-// the other two. Polkadot, which has no Game pallet, is the negative control below.
+// the other two. A paseo client without Game is the negative control below.
 type PaseoSatisfiesGameContract = Assert<PaseoClient extends GameChain ? true : false>;
 type PreviewnetSatisfiesGameContract = Assert<PreviewnetClient extends GameChain ? true : false>;
 type DevnetHasTheGameContract = Assert<DevnetClient extends GameChain ? true : false>;
@@ -247,7 +248,8 @@ type AirdropEventIdBase = Awaited<ReturnType<GameConstants["airdrop_event_id_bas
 type EventIdBaseIsAString = Assert<AirdropEventIdBase extends string ? true : false>;
 
 // The composed prize-status read spans both pallets, so it is the intersection
-// that has to hold. It inherits `GameChain`, so Polkadot is its negative control.
+// that has to be satisfied. It inherits `GameChain`, so a paseo client without Game is
+// its negative control below.
 type PaseoSatisfiesPrizeStatusContract = Assert<
     PaseoClient extends PrizeStatusChain ? true : false
 >;
@@ -494,8 +496,8 @@ type RejectsItemMissingValue = Assert<
 
 // The lite sign-up surface: the alias binding, the lite-person marker, the
 // invite pin, the ring membership entry and the free sign-up call. Paseo,
-// previewnet and devnet carry all five; Polkadot, which has no Game pallet, is
-// the negative control below.
+// previewnet and devnet carry all five; a paseo client without Game is the
+// negative control below.
 type PaseoSatisfiesLiteSignUpContract = Assert<PaseoClient extends LiteSignUpChain ? true : false>;
 type PreviewnetSatisfiesLiteSignUpContract = Assert<
     PreviewnetClient extends LiteSignUpChain ? true : false
@@ -680,40 +682,49 @@ type ThresholdIsNotOptional = Assert<undefined extends ThresholdValue ? false : 
 type ParticipantsValue = Awaited<ReturnType<ScoreStorage["Participants"]["getValue"]>>;
 type ParticipantsIsOptional = Assert<undefined extends ParticipantsValue ? true : false>;
 
-// Polkadot People doesn't run the testnet-only pallets, so a read that uses one
-// must not type-check against `getChainAPI("polkadot")`.
 type PolkadotClient = Awaited<ReturnType<typeof getChainAPI<"polkadot">>>;
 type PolkadotSatisfiesConsumers = Assert<PolkadotClient extends ConsumersChain ? true : false>;
 type PolkadotHasSuffixStorage = Assert<PolkadotClient extends NetworkSuffixChain ? true : false>;
-// @ts-expect-error Polkadot People has no Score pallet, which the personhood batch reads
-type PolkadotLacksScore = Assert<PolkadotClient extends IndividualityChain ? true : false>;
-// @ts-expect-error Polkadot People has no Game pallet
-type PolkadotLacksGame = Assert<PolkadotClient extends GameChain ? true : false>;
-// @ts-expect-error Polkadot People has no Airdrop pallet
-type PolkadotLacksAirdrop = Assert<PolkadotClient extends AirdropChain ? true : false>;
-// @ts-expect-error Polkadot People has no PeopleAirdrops pallet
-type PolkadotNoPeopleAirdrops = Assert<PolkadotClient extends PeopleAirdropsChain ? true : false>;
-// @ts-expect-error Polkadot People has no Score pallet
-type PolkadotLacksScoreContext = Assert<PolkadotClient extends ScoreContextChain ? true : false>;
-// @ts-expect-error Polkadot People has no Game pallet to sign up for
-type PolkadotLacksSignUp = Assert<PolkadotClient extends SignUpChain ? true : false>;
-// @ts-expect-error Polkadot People has no roster, which the Game pallet stores
-type PolkadotLacksRoster = Assert<PolkadotClient extends RosterChain ? true : false>;
-// @ts-expect-error Polkadot People has no Game pallet, whose draws the prize status reads
-type PolkadotLacksPrizeStatus = Assert<PolkadotClient extends PrizeStatusChain ? true : false>;
-// @ts-expect-error Polkadot People has no Game.LiteInvites and no lite sign-up call
-type PolkadotLacksLiteSignUp = Assert<PolkadotClient extends LiteSignUpChain ? true : false>;
-// @ts-expect-error Polkadot People has no Game pallet, which the lite read composes with
-type PolkadotLacksTheLiteRead = Assert<PolkadotClient extends LiteSignUpReadBase ? true : false>;
-// Polkadot People has no Game pallet, whose registrations this reads.
-type PolkadotLacksRegistration = Assert<
-    PolkadotClient extends GameRegistrationChain ? false : true
+
+// Negative controls: a paseo client with the pallet a contract requires taken out.
+// If a contract ever stopped requiring that pallet, its line here would fail.
+type ClientWithoutScore = WithoutPallets<PaseoClient, "individuality", "Score">;
+type ClientWithoutGame = WithoutPallets<PaseoClient, "individuality", "Game">;
+type ClientWithoutAirdrop = WithoutPallets<PaseoClient, "individuality", "Airdrop">;
+type ClientWithoutPeopleAirdrops = WithoutPallets<PaseoClient, "individuality", "PeopleAirdrops">;
+type RejectsClientWithoutScore = Assert<
+    ClientWithoutScore extends IndividualityChain ? false : true
 >;
-// The zero-argument `getChainAPI()` may return any environment's client, Polkadot's included.
+type RejectsClientWithoutScoreContext = Assert<
+    ClientWithoutScore extends ScoreContextChain ? false : true
+>;
+type RejectsClientWithoutGame = Assert<ClientWithoutGame extends GameChain ? false : true>;
+type RejectsClientWithoutAirdrop = Assert<ClientWithoutAirdrop extends AirdropChain ? false : true>;
+type RejectsClientWithoutPeopleAirdrops = Assert<
+    ClientWithoutPeopleAirdrops extends PeopleAirdropsChain ? false : true
+>;
+type RejectsSignUpWithoutGame = Assert<ClientWithoutGame extends SignUpChain ? false : true>;
+type RejectsRosterWithoutGame = Assert<ClientWithoutGame extends RosterChain ? false : true>;
+type RejectsPrizeStatusWithoutGame = Assert<
+    ClientWithoutGame extends PrizeStatusChain ? false : true
+>;
+type RejectsLiteSignUpWithoutGame = Assert<
+    ClientWithoutGame extends LiteSignUpChain ? false : true
+>;
+type RejectsLiteReadWithoutGame = Assert<
+    ClientWithoutGame extends LiteSignUpReadBase ? false : true
+>;
+type RejectsRegistrationWithoutGame = Assert<
+    ClientWithoutGame extends GameRegistrationChain ? false : true
+>;
+type RejectsPlayerWatchWithoutGame = Assert<
+    ClientWithoutGame extends PlayerWatchChain ? false : true
+>;
+
+// The zero-argument `getChainAPI()` may return any environment's client, and
+// Polkadot People runs no Game pallet, so a Game read requires an explicit network.
 // @ts-expect-error Polkadot People has no Game pallet
 type AnyPresetLacksGame = Assert<AnyPresetClient extends GameChain ? true : false>;
-// @ts-expect-error Polkadot People has no Game pallet, whose players the watch reads
-type PolkadotLacksPlayerWatch = Assert<PolkadotClient extends PlayerWatchChain ? true : false>;
 
 test("the individuality chain contract is asserted at compile time", () => {
     // The type assertions above are the test. This keeps vitest from reporting
