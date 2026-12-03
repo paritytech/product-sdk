@@ -105,7 +105,8 @@ export async function resolveNetwork(
  * The stack at `value`, a trimmed link, URL or file path. A link is fetched and verified under its key; a
  * descriptor URL or file must verify under a known stack's key and runs under
  * that stack's link. A copy of a known stack newer than the shipped one replaces
- * it; an older copy or a failed fetch leaves the shipped copy in use. Fails on an
+ * it; an older copy, a failed fetch or a document the reader rejects leaves the
+ * shipped copy in use. Fails on an
  * expired stack.
  */
 async function loadStack(value: string): Promise<TerminalStack> {
@@ -137,11 +138,6 @@ async function loadStack(value: string): Promise<TerminalStack> {
     } catch (error) {
         throw new Error(`stack '${value}' is unusable: ${messageOf(error)}`);
     }
-    if (accepted.status === "refused") {
-        throw new Error(
-            `stack '${value}' is unusable: the descriptor breaks the rule ${accepted.refused}`,
-        );
-    }
     if (accepted.expired) {
         throw new Error(
             `stack '${value}' is unusable: the stack expired at ${accepted.descriptor.expiresAt}`,
@@ -151,6 +147,7 @@ async function loadStack(value: string): Promise<TerminalStack> {
         log.warn("running the shipped copy of the stack, not the one at its source", {
             source: value,
             status: accepted.status,
+            ...(accepted.status === "refused" && { refused: accepted.refused }),
         });
     }
     return {
@@ -334,6 +331,21 @@ if (import.meta.vitest) {
             await expect(
                 resolveNetwork(encodeLink({ url }) as TerminalNetworkOption),
             ).rejects.toThrow(/is not signed by a known stack/);
+        });
+
+        test("a known stack's link that serves a document the reader rejects starts on the shipped copy and warns", async () => {
+            serve("<html>maintenance</html>");
+            const { configure } = await import("@parity/product-sdk-logger");
+            const warnings: unknown[] = [];
+            configure({ handler: (entry) => entry.level === "warn" && warnings.push(entry.data) });
+            expect(
+                await resolveNetwork(
+                    TerminalNetworks.polkadot.stack.pointer as TerminalNetworkOption,
+                ),
+            ).toEqual(TerminalNetworks.polkadot);
+            expect(warnings).toContainEqual(
+                expect.objectContaining({ status: "refused", refused: "not-json" }),
+            );
         });
 
         test("a known stack's link whose fetch fails falls back to the shipped copy", async () => {
