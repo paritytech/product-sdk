@@ -11,7 +11,7 @@
  * serves constants from the client's runtime, not from a block. It is read only when
  * `StoredPhaseDurations` is empty, and can only disagree across an upgrade mid-read.
  */
-import { err, normalizeError, ok, type Result } from "@parity/result";
+import { err, ok, type Result } from "@parity/result";
 import {
     toCurrentGame,
     toGamePhaseDurations,
@@ -22,7 +22,7 @@ import {
 } from "./game-decode.js";
 import type { CurrentGameResult, GamePhaseDurations, PlayerRegistration } from "./game-types.js";
 import type { AirdropRegistrant } from "./airdrop-types.js";
-import { ProductIndividualityError } from "./errors.js";
+import { normalizeChainError, ProductIndividualityError, readConstant } from "./errors.js";
 import { readAt, readPinned, type PinnedChain, type ReadAt } from "./pinned.js";
 import { playerKey, type PlayerKey } from "./player-key.js";
 import { readPlayerRegistration, type GamePlayersChain, type RawPlayer } from "./players.js";
@@ -109,8 +109,8 @@ export async function readCurrentGame(
     try {
         return ok(await runGameRead(chain, options));
     } catch (cause) {
-        // normalizeError passes an existing package error through unchanged.
-        return err(normalizeError(cause, ProductIndividualityError));
+        // normalizeChainError passes an existing package error through unchanged.
+        return err(await normalizeChainError(cause, chain));
     }
 }
 
@@ -144,7 +144,10 @@ export async function runGameRead(
         // not fetched otherwise — which also keeps the un-pinned read out of the
         // common path entirely.
         const durations: GamePhaseDurations = toGamePhaseDurations(
-            storedDurations ?? (await chain.individuality.constants.Game.DefaultPhaseDurations()),
+            storedDurations ??
+                (await readConstant("Game.DefaultPhaseDurations", () =>
+                    chain.individuality.constants.Game.DefaultPhaseDurations(),
+                )),
         );
 
         // Already chronological: the chain rejects a schedule that overlaps or

@@ -94,6 +94,7 @@
         "@parity/product-sdk-chain-client": "workspace:*",
         "@parity/product-sdk-contracts": "workspace:*",
         "@parity/product-sdk-crypto": "workspace:*",
+        "@parity/product-sdk-descriptors": "workspace:*",
         "@parity/product-sdk-host": "workspace:*",
         "@parity/product-sdk-individuality": "workspace:*",
         "@parity/product-sdk-keys": "workspace:*",

@@ -22,8 +22,12 @@
  * Both names are ASCII on chain, so any decode failure here means the descriptor
  * and the chain disagree.
  */
-import { err, normalizeError, ok, type Result } from "@parity/result";
-import { IndividualityDecodeError, ProductIndividualityError } from "./errors.js";
+import { err, ok, type Result } from "@parity/result";
+import {
+    IndividualityDecodeError,
+    normalizeChainError,
+    type ProductIndividualityError,
+} from "./errors.js";
 
 /** `fatal` so malformed bytes throw instead of becoming U+FFFD, a name nobody owns. */
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
@@ -263,9 +267,9 @@ export async function lookupUsername(
         return ok(decodeConsumerInfo(value));
     } catch (cause) {
         // Every failure lands here: the decode errors thrown above, the early
-        // abort, and any transport rejection. normalizeError passes an existing
+        // abort, and any transport rejection. normalizeChainError passes an existing
         // package error through unchanged, so callers can still narrow it.
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 

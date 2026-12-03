@@ -5,8 +5,8 @@
         "previewnet_individuality": {
             "wsUrl": "wss://previewnet.substrate.dev/people",
             "metadata": "../../.papi/metadata/previewnet_individuality.scale",
-            "genesis": "0x55e3e689ecfa9d2fffcf7d309b8011956671493982230bfd0420c683542249e9",
-            "codeHash": "0x69e7126f098bdf708302e52b892fd76c5d2477627bce47cbfcee7fcd5db17871"
+            "genesis": "0x7f3a2a7ca80d660192d3e898968919c3abfbde64d77f0ca4ae9afe69682c17ee",
+            "codeHash": "0xcc4449bbb11fd1411727f25f7c97720ec21ca2b9c9d201d22d489b01e13f0fa0"
         }
     }
 }

@@ -10,6 +10,7 @@ import {
     QUERY_FALLBACK_ORIGIN,
 } from "@parity/product-sdk-contracts";
 import { createFakeContractRuntime, fakeDryRunResult } from "@parity/product-sdk-contracts/testing";
+import { STACK_GENESIS } from "@parity/product-sdk-descriptors/stacks";
 import { ss58ToH160 } from "@parity/product-sdk-address";
 import type { SS58String } from "polkadot-api";
 import { describe, expect, test } from "vitest";
@@ -23,7 +24,7 @@ import {
     DOTNS_RESOLVER_WRITE_ABI,
     DOTNS_REVERSE_RESOLVER_ABI,
     DOTNS_ROOT_GATEWAY_DISPATCHER_ABI,
-    DOTNS_ADDRESSES,
+    DOTNS_ADDRESSES as PINNED_BY_NETWORK,
     POP_STATUS,
 } from "./dotns-abis.js";
 import { DOTNS_REGISTRY_KEYS, type DotNsGatewayQueryApi } from "./dotns-addresses.js";
@@ -49,6 +50,12 @@ const OTHER_REGISTRY = "0x9999999999999999999999999999999999999999" as const;
 // assert an `InvalidName` against a runtime that would throw if touched.
 // Never reached on the validation path (the calls reject before touching it).
 const opts = { runtime: {} as ContractRuntime, tld: DOT_TLD };
+
+/** The pinned set the runtimes below select: they all report Paseo's Asset Hub genesis. */
+const DOTNS_ADDRESSES = PINNED_BY_NETWORK.paseo;
+
+/** Paseo's Asset Hub genesis, so the pinned source picks {@link DOTNS_ADDRESSES}. */
+const PASEO_ASSET_HUB_GENESIS = STACK_GENESIS.paseo.AssetHub;
 
 /** Any SS58 account. The writes only need one to dry-run against. */
 const SIGNER = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY" as const;
@@ -91,6 +98,7 @@ const holderQuote = (status: number) => ({
 /** A runtime whose view calls answer from `answers`, keyed by function name. */
 function runtimeWith(answers: Record<string, unknown>) {
     return createFakeContractRuntime({
+        genesisHash: PASEO_ASSET_HUB_GENESIS,
         abi: ALL_ABIS,
         onQuery: ({ functionName }) =>
             functionName && functionName in answers ? answers[functionName] : undefined,
@@ -371,7 +379,8 @@ describe("setDotNsRecord", () => {
             { runtime, origin: SIGNER, tld: DOT_TLD },
         );
         const setResolver = runtime.calls.find((c) => c.functionName === "setResolver");
-        expect(setResolver?.args?.[1]).toBe(FORWARD_RESOLVER);
+        // viem checksums a decoded address; the pinned set is lowercase.
+        expect(String(setResolver?.args?.[1]).toLowerCase()).toBe(FORWARD_RESOLVER);
         const setAddress = runtime.calls.find((c) => c.functionName === "setAddress");
         expect(setAddress?.args?.[0]).toBe(setResolver?.args?.[0]);
     });
@@ -584,6 +593,7 @@ describe("prepareDotNsRegistration", () => {
     test("the register value is re-quoted, not the stale prepare-time price", async () => {
         let current = 1000n;
         const runtime = createFakeContractRuntime({
+            genesisHash: PASEO_ASSET_HUB_GENESIS,
             abi: ALL_ABIS,
             onQuery: ({ functionName }) => {
                 if (functionName === "makeCommitment") return `0x${"ab".repeat(32)}`;
@@ -858,6 +868,7 @@ describe("resolveTld", () => {
     /** A runtime whose protocol registry answers `tld()` / `tldNode()` as told. */
     function registryRuntime(answers: { tld?: unknown; tldNode?: unknown }) {
         return createFakeContractRuntime({
+            genesisHash: PASEO_ASSET_HUB_GENESIS,
             abi: [...ALL_ABIS, ...DOTNS_PROTOCOL_REGISTRY_ABI],
             onQuery: ({ functionName }) => {
                 if (functionName === "tld") return answers.tld;
@@ -972,6 +983,7 @@ describe("resolveTld", () => {
     test("a failed read is not cached, so the next call retries", async () => {
         let firstCall = true;
         const runtime = createFakeContractRuntime({
+            genesisHash: PASEO_ASSET_HUB_GENESIS,
             abi: [...ALL_ABIS, ...DOTNS_PROTOCOL_REGISTRY_ABI],
             onQuery: ({ functionName }) => {
                 if (functionName === "tldNode") return PASEO.node;
@@ -1029,6 +1041,7 @@ describe("the deployment's TLD reaches every entry point", () => {
     /** A deployment whose protocol registry reports `.paseo`. */
     function paseoRuntime(answers: Record<string, unknown> = {}) {
         return createFakeContractRuntime({
+            genesisHash: PASEO_ASSET_HUB_GENESIS,
             abi: [...ALL_ABIS, ...DOTNS_PROTOCOL_REGISTRY_ABI],
             onQuery: ({ functionName }) => {
                 if (functionName === "tld") return ".paseo";
@@ -1146,9 +1159,9 @@ describe("the deployment's TLD reaches every entry point", () => {
     });
 
     test("a legacy deployment with no tld() getter still resolves .dot names", async () => {
-        // Guards the pre-b4096968 shape, which Previewnet was thought to have
-        // until it reported `.test`. Kept: nothing proves the shape is extinct.
+        // Guards the pre-b4096968 shape. Kept: nothing proves the shape is extinct.
         const runtime = createFakeContractRuntime({
+            genesisHash: PASEO_ASSET_HUB_GENESIS,
             abi: [...ALL_ABIS, ...DOTNS_PROTOCOL_REGISTRY_ABI],
             onQuery: ({ functionName }) => {
                 if (functionName === "tld" || functionName === "tldNode") {
@@ -1181,6 +1194,7 @@ describe("the resolver pointer is an allowlist, not a denylist", () => {
     /** A runtime where the node is owned and points at `resolverAddr`. */
     const ownedPointingAt = (resolverAddr: string) =>
         createFakeContractRuntime({
+            genesisHash: PASEO_ASSET_HUB_GENESIS,
             abi: ALL_ABIS,
             onQuery: ({ functionName }) => {
                 if (functionName === "owner") return OWNER;
@@ -1212,6 +1226,7 @@ describe("the resolver pointer is an allowlist, not a denylist", () => {
 
     test("the forward resolver is still asked, and still answers", async () => {
         const runtime = createFakeContractRuntime({
+            genesisHash: PASEO_ASSET_HUB_GENESIS,
             abi: ALL_ABIS,
             onQuery: ({ functionName }) => {
                 if (functionName === "owner") return OWNER;
@@ -1230,6 +1245,7 @@ describe("the resolver pointer is an allowlist, not a denylist", () => {
         // override silently turns every name into "no forward record".
         const custom = "0x5555555555555555555555555555555555555555";
         const runtime = createFakeContractRuntime({
+            genesisHash: PASEO_ASSET_HUB_GENESIS,
             abi: ALL_ABIS,
             onQuery: ({ functionName }) => {
                 if (functionName === "owner") return OWNER;
@@ -1278,6 +1294,7 @@ describe("the discovered addresses reach every entry point", () => {
      */
     function discoveringRuntime(answers: Record<string, unknown> = {}) {
         return createFakeContractRuntime({
+            genesisHash: PASEO_ASSET_HUB_GENESIS,
             abi: [
                 ...ALL_ABIS,
                 ...DOTNS_PROTOCOL_REGISTRY_ABI,

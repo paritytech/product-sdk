@@ -49,9 +49,9 @@
  * caller-supplied parameter this package never derives.
  */
 import { AccountId } from "polkadot-api";
-import { err, normalizeError, ok, type Result } from "@parity/result";
+import { err, ok, type Result } from "@parity/result";
 import { bytesToHex } from "@parity/product-sdk-utils";
-import { ProductIndividualityError } from "./errors.js";
+import { normalizeChainError, ProductIndividualityError } from "./errors.js";
 import type { GameChain } from "./game-read.js";
 import { readAt, readPinned, type ReadAt } from "./pinned.js";
 import { sameAccount } from "./same-account.js";
@@ -251,7 +251,7 @@ export async function readLiteSignUpRequirement(
     try {
         return ok(await runLiteSignUpRequirementRead(chain, options));
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 

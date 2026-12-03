@@ -16,6 +16,7 @@
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { TerminalNetworks } from "@parity/product-sdk-terminal";
 import { describe, expect, test } from "vitest";
 import { createAuthClient } from "./auth.js";
 import type { AuthConfig } from "./types.js";
@@ -43,7 +44,8 @@ describe("createAuthClient", () => {
     });
 
     test("clearLocalAppStorage returns (no throw) when the dir does not exist", async () => {
-        const client = createAuthClient(config);
+        // A network object, so the client resolves its folder without fetching the stack.
+        const client = createAuthClient({ ...config, network: TerminalNetworks["paseo-next-v2"] });
         await expect(
             client.clearLocalAppStorage("/nonexistent/dir/should-not-exist-xyz"),
         ).resolves.toBeUndefined();
@@ -74,6 +76,32 @@ describe("createAuthClient", () => {
             });
         } finally {
             await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    test("a storage folder that fails to prepare is prepared again on the next call", async () => {
+        const home = await mkdtemp(join(tmpdir(), "auth-home-"));
+        const appDir = join(home, ".polkadot-apps", config.dappId);
+        const previousHome = process.env.HOME;
+        process.env.HOME = home;
+        try {
+            await mkdir(join(appDir, "core"), { recursive: true });
+            // A file where the stack's folder goes makes moving the session there fail.
+            await writeFile(join(appDir, "paseo-next-v2"), "");
+            const client = createAuthClient({
+                ...config,
+                network: TerminalNetworks["paseo-next-v2"],
+            });
+            const first = await client.clearLocalAppStorage(home).then(
+                () => "cleared",
+                (error: NodeJS.ErrnoException) => error.code,
+            );
+            await rm(join(appDir, "paseo-next-v2"));
+            await client.clearLocalAppStorage(home);
+            expect([first, await readdir(appDir)]).toEqual(["EEXIST", ["paseo-next-v2"]]);
+        } finally {
+            process.env.HOME = previousHome;
+            await rm(home, { recursive: true, force: true });
         }
     });
 });

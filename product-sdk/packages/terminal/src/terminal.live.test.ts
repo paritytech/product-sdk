@@ -22,6 +22,8 @@ import { createClient } from "polkadot-api";
 import { getWsProvider } from "polkadot-api/ws";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
+import { parse } from "@parity/trinity-stack";
+import { chain } from "@parity/trinity-stack/reader";
 import {
     createSessionSigner,
     createTerminalAdapter,
@@ -38,7 +40,10 @@ const { TRUAPI_HOST_CLI, TRUAPI_HOST_BASE, TRUAPI_HOST_SESSION, TERMINAL_LIVE_ST
     process.env;
 const APP_ID = "terminal-live.dot";
 const MINUTE = 60_000;
-const PEOPLE = TerminalNetworks["paseo-next-v2"].people;
+const PEOPLE = chain(
+    parse(new TextEncoder().encode(TerminalNetworks["paseo-next-v2"].stack.descriptor)).descriptor,
+    "People",
+);
 
 /**
  * Whether the People runtime accepts the extrinsic's signature, by asking it
@@ -47,7 +52,7 @@ const PEOPLE = TerminalNetworks["paseo-next-v2"].people;
  */
 async function signatureAccepted(extrinsic: Uint8Array): Promise<string> {
     const rpc = async (method: string, params: unknown[]) => {
-        const response = await fetch(PEOPLE.endpoint.replace(/^wss:/, "https:"), {
+        const response = await fetch(PEOPLE.rpc[0]!.replace(/^wss:/, "https:"), {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({ id: 1, jsonrpc: "2.0", method, params }),
@@ -134,7 +139,7 @@ describe.skipIf(!TRUAPI_HOST_CLI || !TRUAPI_HOST_BASE)(
                         derivationIndex: 0,
                     }),
                 );
-                const people = createClient(getWsProvider(PEOPLE.endpoint));
+                const people = createClient(getWsProvider(PEOPLE.rpc[0]!));
                 try {
                     const remark = people
                         .getUnsafeApi()

@@ -7,7 +7,8 @@ PAPI-generated chain descriptors for the Polkadot ecosystem. These provide fully
 | Chain | Import Path | Network |
 |-------|-------------|---------|
 | Polkadot Asset Hub | `@parity/product-sdk-descriptors/polkadot-asset-hub` | Production |
-| Kusama Asset Hub | `@parity/product-sdk-descriptors/kusama-asset-hub` | Production |
+| Polkadot Bulletin | `@parity/product-sdk-descriptors/polkadot-bulletin` | Production |
+| Polkadot Individuality | `@parity/product-sdk-descriptors/polkadot-individuality` | Production |
 | Paseo Asset Hub | `@parity/product-sdk-descriptors/paseo-asset-hub` | Testnet |
 | Paseo Bulletin | `@parity/product-sdk-descriptors/paseo-bulletin` | Testnet |
 | Paseo Individuality | `@parity/product-sdk-descriptors/paseo-individuality` | Testnet |
@@ -33,6 +34,17 @@ generation time** (fetching metadata, pinning `genesis`/`codeHash`). At runtime 
 SDK never dials these URLs: all connections route through the host container, which
 selects the RPC endpoint for a given genesis hash. There is no standalone (non-host)
 transport path in the SDK.
+
+## Trinity stacks
+
+`.trinity/` contains a signed copy of each network's [Trinity stack descriptor](https://github.com/paritytech/trinity-user-agents/blob/main/docs/rfcs/trinity-stack-descriptor.md): `polkadot`, `paseo-next-v2` (the `paseo-*` chains), `previewnet` and `pcf-devnet` (the `devnet-*` chains). `pnpm build` verifies each copy against the key in its link and writes two modules from them:
+
+- `@parity/product-sdk-descriptors/stacks` exports `ENVIRONMENTS` (`polkadot`, `paseo`, `previewnet`, `devnet`), the `Environment` type, `environmentOfGenesis(role, genesisHash)`, and, keyed by environment: `STACK_NAMES`, the name of its stack; `STACK_GENESIS`, the genesis hash of its `AssetHub`, `People` and `Bulletin` chains; `STACK_BULLETIN_RPCS`, its Bulletin RPC endpoints; `STACK_TLDS`, its dotNS TLD; and `STACK_DOTNS`, its dotNS contract addresses. These are plain values, so a bundle that imports them does not load a descriptor reader.
+- `@parity/product-sdk-descriptors/stacks/signed` exports `stacks`, the module `trinity-stack generate` writes: each stack's pointer and signed descriptor by stack name, for a host that runs a stack. Its types come from `@parity/trinity-stack`, an optional peer dependency that a consumer of this subpath installs.
+
+The build fails when a chain's pinned `genesis` differs from its stack's: `chains/<environment>-<chain>/.papi/polkadot-api.json` is compared with the stack's `AssetHub` (`asset-hub`), `Bulletin` (`bulletin`) or `People` (`individuality`) chain.
+
+`pnpm stacks:update` fetches each stack from its link and writes a newer signed copy when there is one; it exits 2 when a copy changed. `pnpm exec trinity-stack add <name>` adds a known stack.
 
 ## Usage
 
@@ -75,36 +87,36 @@ pnpm build
 
 ## Adding a New Chain
 
-1. Create a new directory under `chains/`:
+1. Create a directory under `chains/` called `<environment>-<chain>`, where `<chain>` is `asset-hub`, `bulletin` or `individuality`, so the build can check its genesis against the environment's stack:
    ```bash
-   mkdir -p chains/new-chain/.papi
+   mkdir -p chains/polkadot-bulletin/.papi
    ```
 
-2. Create the PAPI config file `chains/new-chain/.papi/polkadot-api.json`:
+2. Create the PAPI config file `chains/polkadot-bulletin/.papi/polkadot-api.json`:
    ```json
    {
      "version": 0,
      "descriptorPath": "generated",
      "entries": {
-       "new_chain": {
-         "wsUrl": "wss://new-chain-rpc.example.com",
-         "metadata": "../../.papi/metadata/new_chain.scale"
+       "polkadot_bulletin": {
+         "wsUrl": "wss://bulletin-rpc.polkadot.io",
+         "metadata": "../../.papi/metadata/polkadot_bulletin.scale"
        }
      }
    }
    ```
 
-3. Create `chains/new-chain/tsconfig.json` (copy from an existing chain)
+3. Copy `package.json`, `tsconfig.json`, `generated/.gitignore` and `generated/package.json` from an existing chain, and set the chain name in `package.json`.
 
-4. Add the export to the main `package.json`:
+4. Add the export to the main `package.json`, and the chain to `CHAINS` in `scripts/build.sh`:
    ```json
-   "./new-chain": {
-     "types": "./chains/new-chain/generated/new_chain.d.ts",
-     "default": "./chains/new-chain/generated/new_chain.js"
+   "./polkadot-bulletin": {
+     "types": "./chains/polkadot-bulletin/generated/dist/index.d.ts",
+     "import": "./chains/polkadot-bulletin/generated/dist/index.js"
    }
    ```
 
-5. Run `pnpm generate` to fetch metadata and generate descriptors
+5. Fetch the metadata and pin `genesis` and `codeHash` from the chain directory with `npx papi update polkadot_bulletin --config .papi/polkadot-api.json --skip-codegen`, restore the four-space indentation from `product-sdk/` with `npx biome format --write packages/descriptors/chains/*/.papi/polkadot-api.json`, then run `pnpm build`.
 
 ## Detecting Drift
 

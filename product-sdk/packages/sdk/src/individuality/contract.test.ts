@@ -30,7 +30,7 @@
  * property honest: if `IndividualityChain` ever stopped constraining, the
  * `@ts-expect-error` would report as unused and this file would fail.
  */
-import type { getChainAPI } from "@parity/product-sdk-chain-client";
+import type { AnyPresetClient, getChainAPI } from "@parity/product-sdk-chain-client";
 import type {
     RingLocation as HostRingLocation,
     RingVRFProof as HostRingVRFProof,
@@ -687,6 +687,31 @@ type ThresholdValue = Awaited<ReturnType<ScoreStorage["PersonhoodThreshold"]["ge
 type ThresholdIsNotOptional = Assert<undefined extends ThresholdValue ? false : true>;
 type ParticipantsValue = Awaited<ReturnType<ScoreStorage["Participants"]["getValue"]>>;
 type ParticipantsIsOptional = Assert<undefined extends ParticipantsValue ? true : false>;
+
+// Polkadot People doesn't run the testnet-only pallets, so a read that uses one
+// must not type-check against `getChainAPI("polkadot")`.
+type PolkadotClient = Awaited<ReturnType<typeof getChainAPI<"polkadot">>>;
+type PolkadotSatisfiesConsumers = Assert<PolkadotClient extends ConsumersChain ? true : false>;
+type PolkadotHasSuffixStorage = Assert<PolkadotClient extends NetworkSuffixChain ? true : false>;
+// @ts-expect-error Polkadot People has no Score pallet, which the personhood batch reads
+type PolkadotLacksScore = Assert<PolkadotClient extends IndividualityChain ? true : false>;
+// @ts-expect-error Polkadot People has no Game pallet
+type PolkadotLacksGame = Assert<PolkadotClient extends GameChain ? true : false>;
+// @ts-expect-error Polkadot People has no Airdrop pallet
+type PolkadotLacksAirdrop = Assert<PolkadotClient extends AirdropChain ? true : false>;
+// @ts-expect-error Polkadot People has no PeopleAirdrops pallet
+type PolkadotNoPeopleAirdrops = Assert<PolkadotClient extends PeopleAirdropsChain ? true : false>;
+// @ts-expect-error Polkadot People has no Score pallet
+type PolkadotLacksScoreContext = Assert<PolkadotClient extends ScoreContextChain ? true : false>;
+// @ts-expect-error Polkadot People has no Game pallet to sign up for
+type PolkadotLacksSignUp = Assert<PolkadotClient extends SignUpChain ? true : false>;
+// @ts-expect-error Polkadot People has no roster, which the Game pallet stores
+type PolkadotLacksRoster = Assert<PolkadotClient extends RosterChain ? true : false>;
+// The zero-argument `getChainAPI()` may return any environment's client, Polkadot's included.
+// @ts-expect-error Polkadot People has no Game pallet
+type AnyPresetLacksGame = Assert<AnyPresetClient extends GameChain ? true : false>;
+// @ts-expect-error Polkadot People has no Game pallet, whose players the watch reads
+type PolkadotLacksPlayerWatch = Assert<PolkadotClient extends PlayerWatchChain ? true : false>;
 
 test("the individuality chain contract is asserted at compile time", () => {
     // The type assertions above are the test. This keeps vitest from reporting

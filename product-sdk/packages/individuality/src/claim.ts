@@ -19,14 +19,14 @@
  * **Persist the ticket when you claim.** Once the row is gone it is the only local
  * evidence separating "claimed" from "never won" ({@link confirmClaim}).
  */
-import { err, normalizeError, ok, type Result } from "@parity/result";
+import { err, ok, type Result } from "@parity/result";
 import { readAirdropEventId, runDrawRead, type AirdropChain } from "./airdrop-read.js";
 import type { AirdropRegistrant } from "./airdrop-types.js";
 import { deriveClaimEligibility } from "./claim-derive.js";
 import type { ClaimEligibilityResult, ClaimOutcome } from "./claim-types.js";
 import { airdropPhase, statusTag, toRawRegistrationEntry } from "./airdrop-decode.js";
 import { toPersonhoodParticipant, type RawParticipant } from "./decode.js";
-import { ProductIndividualityError } from "./errors.js";
+import { normalizeChainError, ProductIndividualityError } from "./errors.js";
 import { readAt, readPinned, type PinnedChain, type ReadAt } from "./pinned.js";
 import type { PersonhoodParticipant } from "./types.js";
 
@@ -100,7 +100,7 @@ export async function readClaimEligibility(
     try {
         return ok(await runClaimEligibilityRead(chain, options));
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 
@@ -186,7 +186,7 @@ export async function confirmClaim(
     try {
         return ok(await runConfirmClaim(chain, options));
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 

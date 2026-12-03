@@ -20,7 +20,7 @@
  * Ported from jollity-next `packages/game-chain/src/engine.ts`.
  */
 import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
-import { err, normalizeError, ok, type Result } from "@parity/result";
+import { err, ok, type Result } from "@parity/result";
 
 import { withLiteAlias } from "./as-lite-alias-signer.js";
 import { withScoreParticipant } from "./as-score-participant-signer.js";
@@ -38,7 +38,7 @@ import {
     type DrawEntries,
     type DrawRequirement,
 } from "./draw-entries.js";
-import { ProductIndividualityError } from "./errors.js";
+import { normalizeChainError, type ProductIndividualityError } from "./errors.js";
 import {
     asRegistrationError,
     errorDetail,
@@ -198,7 +198,7 @@ export async function registerForGame(
     try {
         return ok(await runRegistration(chain, capabilities, options, CHAIN_STEPS));
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 
