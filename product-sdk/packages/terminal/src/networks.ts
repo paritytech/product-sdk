@@ -21,8 +21,10 @@ import {
     isTrinityStackError,
     MAX_DESCRIPTOR_BYTES,
     open,
+    parse,
     stackId,
     type Accepted,
+    type Descriptor,
     type Pointer,
 } from "@parity/trinity-stack";
 import { chain } from "@parity/trinity-stack/reader";
@@ -76,11 +78,38 @@ export type TerminalNetworkOption =
 
 const LINK_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//i;
 
-/** Each known stack with its pointer, to find it by key. */
+function parseShipped(name: TerminalNetworkName): Descriptor {
+    return parse(new TextEncoder().encode(stacks[name].document)).descriptor;
+}
+
+/**
+ * Polkadot's Relay, Asset Hub, People and Bulletin genesis hashes, which with
+ * the `dot` TLD are the values the core rejects unless `allowsReservedValues`
+ * is set (truapi `stack.rs`).
+ */
+const RESERVED_GENESIS = new Set(
+    ["Relay", "AssetHub", "People", "Bulletin"].map((role) =>
+        chain(parseShipped("polkadot"), role).genesisHash.toLowerCase(),
+    ),
+);
+
+function usesReservedValues(descriptor: Descriptor): boolean {
+    return (
+        descriptor.tld === "dot" ||
+        descriptor.chains.some((chain) => RESERVED_GENESIS.has(chain.genesisHash.toLowerCase()))
+    );
+}
+
+/**
+ * Each known stack with its pointer, to find it by key. Only a stack whose
+ * shipped copy uses a reserved value may use one, so a testnet key cannot
+ * sign a stack that claims Polkadot's.
+ */
 const KNOWN_STACKS = (Object.keys(TerminalNetworks) as TerminalNetworkName[]).map((name) => ({
     name,
     pointer: stacks[name].pointer,
     stack: TerminalNetworks[name].stack,
+    allowsReservedValues: usesReservedValues(parseShipped(name)),
 }));
 
 /** The known stack signed with `pointer`'s key, as the core receives it. */
@@ -201,8 +230,8 @@ export interface NetworkChains {
 /**
  * The People, Bulletin and Asset Hub chains of `network`'s stack, checked
  * against its link's key. Fails when the stack is unsigned, its signature does
- * not verify, or it lacks one of those chains. A known stack may use Polkadot's
- * genesis hashes or the `dot` TLD; any other stack may not.
+ * not verify, or it lacks one of those chains. Only a known stack whose shipped
+ * copy uses Polkadot's genesis hashes or the `dot` TLD may use them.
  */
 export function readNetworkChains(network: TerminalNetwork): NetworkChains {
     const pointer = decodeLink(network.stack.pointer);
@@ -217,7 +246,9 @@ export function readNetworkChains(network: TerminalNetwork): NetworkChains {
         stack: {
             pointer: network.stack.pointer,
             descriptor,
-            allowsReservedValues: knownCopy(pointer) !== undefined,
+            allowsReservedValues:
+                KNOWN_STACKS.find((known) => known.pointer.key === pointer.key)
+                    ?.allowsReservedValues ?? false,
         },
         chains: ["People", "Bulletin", "AssetHub"].map((role) => {
             const { genesisHash, rpc } = chain(stackDescriptor, role);
@@ -406,7 +437,7 @@ if (import.meta.vitest) {
             expect(() => readNetworkChains({ stack: { pointer: otherKey, descriptor } })).toThrow();
         });
 
-        test("only a known stack may use Polkadot's reserved values", () => {
+        test("only a known stack whose shipped copy uses Polkadot's reserved values may use them", () => {
             const { descriptor } = parse(
                 new TextEncoder().encode(TerminalNetworks.polkadot.stack.descriptor),
             );
@@ -422,10 +453,21 @@ if (import.meta.vitest) {
                     ),
                 },
             };
-            expect([
-                readNetworkChains(TerminalNetworks.polkadot).stack.allowsReservedValues,
-                readNetworkChains(fork).stack.allowsReservedValues,
-            ]).toEqual([true, false]);
+            const allows = (network: TerminalNetwork) =>
+                readNetworkChains(network).stack.allowsReservedValues;
+            expect({
+                polkadot: allows(TerminalNetworks.polkadot),
+                "pcf-devnet": allows(TerminalNetworks["pcf-devnet"]),
+                "paseo-next-v2": allows(TerminalNetworks["paseo-next-v2"]),
+                previewnet: allows(TerminalNetworks.previewnet),
+                fork: allows(fork),
+            }).toEqual({
+                polkadot: true,
+                "pcf-devnet": true,
+                "paseo-next-v2": false,
+                previewnet: false,
+                fork: false,
+            });
         });
     });
 }
