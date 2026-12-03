@@ -118,7 +118,7 @@ When a chain drifts, the workflow opens a PR from the `auto/descriptors-refresh`
 
 1. If the PR body reports that the bindings fail to build, the runtime change needs code changes: push them to the PR branch.
 2. Update the files the PR body lists for a reset chain's old genesis.
-3. Run `pnpm test:e2e` against the regenerated bindings. Drift can hide a consumer-side break, such as a renamed pallet.
+3. CI runs `E2E Tests` on the PR, but it isn't a required check, so confirm that `E2E Tests` and `product-sdk: Build`, including its Typecheck step, are green before merging. When one of them is red, push the consumer fix to the PR branch, since drift can hide a break such as a renamed pallet.
 4. If a runtime added pallets or changed a decode shape, bump the changeset to `minor` and list `@parity/product-sdk` as `minor` too.
 
 Scheduled runs leave the branch alone while its PR is open, so fixes pushed to it stay. Merging or closing the PR resumes them. Running the workflow by hand rebuilds the branch from `main` and drops anything pushed to it. A run that finds every chain matching its pinned runtime closes an open refresh PR, for example after `main` was re-pinned in another PR.

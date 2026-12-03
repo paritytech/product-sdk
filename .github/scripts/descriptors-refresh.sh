@@ -59,7 +59,8 @@ drifted=$(jq -rs 'map(select(.status == "drift") | "`\(.chain)`") | join(", ")' 
     if [[ "$build_exit" != 0 ]]; then
         echo "- The regenerated bindings fail to build ([log]($run_url)), so this runtime change needs code changes pushed to this branch."
     fi
-    echo "- Run \`pnpm test:e2e\` against these bindings before merging, since drift can hide a consumer-side break such as a renamed pallet."
+    echo "- CI runs \`E2E Tests\` on this PR, but it isn't a required check, so confirm that \`E2E Tests\` and \`product-sdk: Build\`, including its Typecheck step, are green before merging."
+    echo "- When one of them is red, push the consumer fix to this branch, since drift can hide a break such as a renamed pallet."
     echo "- The changeset is a patch, so bump it to minor, with \`@parity/product-sdk\` as minor too, if a runtime added pallets or changed a decode shape."
     echo "- Scheduled runs of [the drift workflow]($workflow_url) leave this branch alone while this PR is open."
     echo "- Running that workflow by hand rebuilds this branch from \`main\` and drops anything pushed to it."
