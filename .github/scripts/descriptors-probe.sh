@@ -25,23 +25,22 @@ for chain_dir in chains/*/; do
     (cd "$chain_dir" && timeout 60 npx papi update "$key" --config .papi/polkadot-api.json --skip-codegen) || probe_exit=$?
     echo "::endgroup::"
 
-    status=unreachable
     kind=""
-    reason=failed
-    [[ "$probe_exit" == 124 ]] && reason=timeout
+    reason=""
     live_code=""
     live_gen=""
-    if [[ "$probe_exit" == 0 ]]; then
+    if [[ "$probe_exit" == 124 ]]; then
+        status=unreachable reason=timeout
+    elif [[ "$probe_exit" != 0 ]]; then
+        status=unreachable reason=failed
+    else
         live_code=$(entry codeHash)
         live_gen=$(entry genesis)
         status=clean
-        reason=""
         if [[ "$pinned_gen" != "$live_gen" ]]; then
-            status=drift
-            kind=genesis
+            status=drift kind=genesis
         elif [[ "$pinned_code" != "$live_code" ]]; then
-            status=drift
-            kind=codeHash
+            status=drift kind=codeHash
         fi
     fi
     if [[ "$status" != drift ]]; then
@@ -50,7 +49,7 @@ for chain_dir in chains/*/; do
 
     # kind: genesis | codeHash for a drift; reason: timeout | failed when unreachable.
     jq -nc \
-        --arg chain "$chain" --arg key "$key" \
+        --arg chain "$chain" \
         --arg pinnedCodeHash "$pinned_code" --arg liveCodeHash "$live_code" \
         --arg pinnedGenesis "$pinned_gen" --arg liveGenesis "$live_gen" \
         --arg status "$status" --arg kind "$kind" --arg reason "$reason" \
