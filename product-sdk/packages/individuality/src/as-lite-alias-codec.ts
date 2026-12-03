@@ -115,27 +115,15 @@ export function encodePeopleLiteAuthInfo(
 
 if (import.meta.vitest) {
     const { describe, expect, test } = import.meta.vitest;
-    const { readFileSync } = await import("node:fs");
     const { readExtensionPipeline } = await import("./as-person-codec.js");
     const { AsPersonError } = await import("./errors.js");
-
-    const blob = (name: string) =>
-        new Uint8Array(
-            readFileSync(
-                new URL(`../../descriptors/.papi/metadata/${name}.scale`, import.meta.url),
-            ),
-        );
-
-    const PASEO = readExtensionPipeline(blob("paseo_individuality"));
-    const PREVIEWNET = readExtensionPipeline(blob("previewnet_individuality"));
-    const DEVNET = readExtensionPipeline(blob("devnet_individuality"));
-    // A frozen older People runtime (people-paseo 2004003) whose proof variants
-    // have no RevisionIndex field, so it is a real negative case for the field list.
-    const OLDER_PEOPLE = readExtensionPipeline(
-        new Uint8Array(
-            readFileSync(new URL("../fixtures/people-paseo-2004003.scale", import.meta.url)),
-        ),
+    const { OLDER_PEOPLE_RUNTIME, peopleRuntimesDeclaring, removeExtension } = await import(
+        "./metadata-harness.js"
     );
+
+    // Its proof variants have no RevisionIndex field, so it is a real negative
+    // case for the field list.
+    const OLDER_PEOPLE = readExtensionPipeline(OLDER_PEOPLE_RUNTIME);
 
     /** Local hex formatter, deliberately not the one the code under test uses. */
     const hex = (bytes: Uint8Array) =>
@@ -146,83 +134,94 @@ if (import.meta.vitest) {
     const CONTEXT_HEX = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20";
     const PROOF = Uint8Array.from([0xaa, 0xbb, 0xcc]);
 
-    describe("the pipeline slot", () => {
-        test("every individuality chain declares PeopleLiteAuth right after GameAsInvited", () => {
-            for (const pipeline of [PASEO, PREVIEWNET, DEVNET]) {
-                expect(pipeline.indexOf(PEOPLE_LITE_AUTH)).toBe(6);
-                expect(pipeline.indexOf("GameAsInvited")).toBe(5);
-            }
-        });
-    });
+    describe.each(peopleRuntimesDeclaring(PEOPLE_LITE_AUTH))(
+        "encodePeopleLiteAuthInfo on $network",
+        ({ metadata }) => {
+            const pipeline = readExtensionPipeline(metadata);
+            const [, decode] = pipeline.codec(pipeline.slot(PEOPLE_LITE_AUTH).type);
+
+            test("encodes every variant so the chain's own codec reads back each field", () => {
+                // The revision field is the one an upstream-derived encoder omits,
+                // and the full 32-byte context is what a Uint8Array mangles.
+                const values = [
+                    { tag: "AsLiteAliasWithAccount", nonce: 7 },
+                    {
+                        tag: "AsLiteAliasWithProof",
+                        proof: PROOF,
+                        ringIndex: 4,
+                        revision: 5,
+                        context: CONTEXT,
+                    },
+                    {
+                        tag: "AsLiteAliasWithAccountRevised",
+                        nonce: 9,
+                        proof: PROOF,
+                        ringIndex: 4,
+                        revision: 5,
+                        context: CONTEXT,
+                    },
+                ] as const;
+                expect(
+                    values.map((value) => decode(encodePeopleLiteAuthInfo(pipeline, value))),
+                ).toEqual([
+                    { type: "AsLiteAliasWithAccount", value: 7 },
+                    { type: "AsLiteAliasWithProof", value: [PROOF, 4, 5, `0x${CONTEXT_HEX}`] },
+                    {
+                        type: "AsLiteAliasWithAccountRevised",
+                        value: [9, PROOF, 4, 5, `0x${CONTEXT_HEX}`],
+                    },
+                ]);
+            });
+
+            test("rejects a context that is not 32 bytes", () => {
+                // The round-trip guard provably cannot catch this: PAPI's fixed-size
+                // codec validates no width. Same guard, same reason as AsPerson.
+                for (const length of [0, 31, 33, 64]) {
+                    expect(() =>
+                        encodePeopleLiteAuthInfo(pipeline, {
+                            tag: "AsLiteAliasWithProof",
+                            proof: PROOF,
+                            ringIndex: 4,
+                            revision: 5,
+                            context: new Uint8Array(length),
+                        }),
+                    ).toThrow(AsPersonError);
+                }
+            });
+
+            test("rejects an empty proof", () => {
+                expect(() =>
+                    encodePeopleLiteAuthInfo(pipeline, {
+                        tag: "AsLiteAliasWithProof",
+                        proof: new Uint8Array(),
+                        ringIndex: 4,
+                        revision: 5,
+                        context: CONTEXT,
+                    }),
+                ).toThrow(AsPersonError);
+            });
+
+            test("never puts the value in the error message", () => {
+                // A contextual alias is pseudonymous identity. It must not reach a
+                // log line through a thrown message.
+                try {
+                    encodePeopleLiteAuthInfo(pipeline, {
+                        tag: "AsLiteAliasWithProof",
+                        proof: PROOF,
+                        ringIndex: 4,
+                        revision: 5,
+                        context: CONTEXT.slice(0, 31),
+                    });
+                    expect.unreachable("should have thrown");
+                } catch (error) {
+                    expect((error as Error).message).not.toContain("0102");
+                    expect((error as Error).message).not.toContain("aabbcc");
+                }
+            });
+        },
+    );
 
     describe("encodePeopleLiteAuthInfo", () => {
-        test("encodes AsLiteAliasWithAccount as Some, variant 1, u32 nonce", () => {
-            // Variant 1, not 0: AsLitePerson holds index 0 even though this
-            // module never encodes it.
-            const bytes = encodePeopleLiteAuthInfo(PASEO, {
-                tag: "AsLiteAliasWithAccount",
-                nonce: 7,
-            });
-            expect(hex(bytes)).toBe("0x010107000000");
-        });
-
-        test("encodes AsLiteAliasWithProof with the revision index the chain declares", () => {
-            const bytes = encodePeopleLiteAuthInfo(PASEO, {
-                tag: "AsLiteAliasWithProof",
-                proof: PROOF,
-                ringIndex: 4,
-                revision: 5,
-                context: CONTEXT,
-            });
-            // Some, variant 2, compact-3 proof, ring u32, revision u32, 32-byte
-            // context — byte-identical to the hand encoder verified on
-            // previewnet (dim2's `encodeLiteAuthWithProof`).
-            expect(hex(bytes)).toBe(`0x01020caabbcc0400000005000000${CONTEXT_HEX}`);
-            expect(bytes).toHaveLength(46);
-        });
-
-        test("encodes AsLiteAliasWithAccountRevised with the nonce first", () => {
-            const bytes = encodePeopleLiteAuthInfo(PASEO, {
-                tag: "AsLiteAliasWithAccountRevised",
-                nonce: 9,
-                proof: PROOF,
-                ringIndex: 4,
-                revision: 5,
-                context: CONTEXT,
-            });
-            expect(hex(bytes)).toBe(`0x0103090000000caabbcc0400000005000000${CONTEXT_HEX}`);
-        });
-
-        test("previewnet and paseo agree on the encoding", () => {
-            // Previewnet is the chain the two-transaction lite flow was verified
-            // on, so its blob is pinned alongside the descriptor chain's.
-            for (const value of [
-                { tag: "AsLiteAliasWithAccount", nonce: 7 },
-                {
-                    tag: "AsLiteAliasWithProof",
-                    proof: PROOF,
-                    ringIndex: 4,
-                    revision: 5,
-                    context: CONTEXT,
-                },
-            ] as const) {
-                expect(hex(encodePeopleLiteAuthInfo(PREVIEWNET, value))).toBe(
-                    hex(encodePeopleLiteAuthInfo(PASEO, value)),
-                );
-            }
-        });
-
-        test("carries the full 32-byte context, not a truncated one", () => {
-            const bytes = encodePeopleLiteAuthInfo(PASEO, {
-                tag: "AsLiteAliasWithProof",
-                proof: PROOF,
-                ringIndex: 4,
-                revision: 5,
-                context: CONTEXT,
-            });
-            expect(hex(bytes).endsWith(CONTEXT_HEX)).toBe(true);
-        });
-
         test("rejects a proof variant on a chain without the revision field", () => {
             // The older runtime's PeopleLiteAuthData has no RevisionIndex. An
             // encoder that guessed the field list would emit a value that looks
@@ -260,59 +259,12 @@ if (import.meta.vitest) {
         });
 
         test("throws for a chain that does not declare PeopleLiteAuth", () => {
-            const assetHub = readExtensionPipeline(blob("paseo_asset_hub"));
+            const pipeline = readExtensionPipeline(
+                removeExtension(OLDER_PEOPLE_RUNTIME, PEOPLE_LITE_AUTH),
+            );
             expect(() =>
-                encodePeopleLiteAuthInfo(assetHub, { tag: "AsLiteAliasWithAccount", nonce: 1 }),
-            ).toThrow(AsPersonError);
-            expect(() =>
-                encodePeopleLiteAuthInfo(assetHub, { tag: "AsLiteAliasWithAccount", nonce: 1 }),
+                encodePeopleLiteAuthInfo(pipeline, { tag: "AsLiteAliasWithAccount", nonce: 1 }),
             ).toThrow(/does not declare the PeopleLiteAuth/);
-        });
-
-        test("rejects a context that is not 32 bytes", () => {
-            // The round-trip guard provably cannot catch this: PAPI's fixed-size
-            // codec validates no width. Same guard, same reason as AsPerson.
-            for (const length of [0, 31, 33, 64]) {
-                expect(() =>
-                    encodePeopleLiteAuthInfo(PASEO, {
-                        tag: "AsLiteAliasWithProof",
-                        proof: PROOF,
-                        ringIndex: 4,
-                        revision: 5,
-                        context: new Uint8Array(length),
-                    }),
-                ).toThrow(AsPersonError);
-            }
-        });
-
-        test("rejects an empty proof", () => {
-            expect(() =>
-                encodePeopleLiteAuthInfo(PASEO, {
-                    tag: "AsLiteAliasWithProof",
-                    proof: new Uint8Array(),
-                    ringIndex: 4,
-                    revision: 5,
-                    context: CONTEXT,
-                }),
-            ).toThrow(AsPersonError);
-        });
-
-        test("never puts the value in the error message", () => {
-            // A contextual alias is pseudonymous identity. It must not reach a
-            // log line through a thrown message.
-            try {
-                encodePeopleLiteAuthInfo(PASEO, {
-                    tag: "AsLiteAliasWithProof",
-                    proof: PROOF,
-                    ringIndex: 4,
-                    revision: 5,
-                    context: CONTEXT.slice(0, 31),
-                });
-                expect.unreachable("should have thrown");
-            } catch (error) {
-                expect((error as Error).message).not.toContain("0102");
-                expect((error as Error).message).not.toContain("aabbcc");
-            }
         });
     });
 }

@@ -95,35 +95,41 @@ function toRawVote(vote: ReportVote): RawReportVote {
 
 if (import.meta.vitest) {
     const { describe, expect, test } = import.meta.vitest;
-    const { readFileSync } = await import("node:fs");
     const { decAnyMetadata, unifyMetadata } = await import("@polkadot-api/substrate-bindings");
     const { getDynamicBuilder, getLookupFn } = await import("@polkadot-api/metadata-builders");
+    const { PINNED_PEOPLE_RUNTIMES } = await import("./metadata-harness.js");
 
-    const hex = (bytes: Uint8Array) =>
-        `0x${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+    /** The pinned People runtimes that run the Game pallet, each with its call builder. */
+    const GAME_RUNTIMES = PINNED_PEOPLE_RUNTIMES.map(({ network, metadata }) => ({
+        network,
+        builder: getDynamicBuilder(getLookupFn(unifyMetadata(decAnyMetadata(metadata)))),
+    })).filter(({ builder }) => {
+        try {
+            builder.buildCall("Game", "report");
+            return true;
+        } catch {
+            return false;
+        }
+    });
 
-    const PASEO = new Uint8Array(
-        readFileSync(
-            new URL("../../descriptors/.papi/metadata/paseo_individuality.scale", import.meta.url),
-        ),
-    );
-    const builder = getDynamicBuilder(getLookupFn(unifyMetadata(decAnyMetadata(PASEO))));
-    const encodeCall = (name: string, args: unknown) => {
-        const { codec, location } = builder.buildCall("Game", name);
-        return hex(Uint8Array.from([...location, ...codec.enc(args)]));
-    };
-
-    /** Encodes each call against the paseo metadata, the way PAPI would. */
-    const paseo: ReportChain<string> = {
-        individuality: {
-            tx: {
-                Game: {
-                    report: (args) => encodeCall("report", args),
-                    offboard: () => encodeCall("offboard", {}),
+    /** A chain whose calls are encoded with `builder`, the way PAPI would. */
+    function encodingChain(builder: (typeof GAME_RUNTIMES)[number]["builder"]) {
+        const encodeCall = (name: string, args: unknown) => {
+            const { codec, location } = builder.buildCall("Game", name);
+            return Uint8Array.from([...location, ...codec.enc(args)]);
+        };
+        const chain: ReportChain<Uint8Array> = {
+            individuality: {
+                tx: {
+                    Game: {
+                        report: (args) => encodeCall("report", args),
+                        offboard: () => encodeCall("offboard", {}),
+                    },
                 },
             },
-        },
-    };
+        };
+        return chain;
+    }
 
     function recordingChain() {
         const reports: Array<{ full_report: RawReportVote[][] }> = [];
@@ -144,13 +150,30 @@ if (import.meta.vitest) {
     }
 
     describe("reportTx", () => {
-        test("encodes a two-round report to the pinned call bytes", () => {
-            // Game is pallet 55 and report its call 3. Two rounds, the first with
-            // two votes, `Person` as variant 0 and `NotPerson` as variant 1.
-            expect(reportTx(paseo, { fullReport: [["Person", "NotPerson"], ["NotPerson"]] })).toBe(
-                "0x3703080800010401",
-            );
-        });
+        test.each(GAME_RUNTIMES)(
+            "encodes a two-round report that the $network runtime reads back as the same call",
+            ({ builder }) => {
+                const { codec, location } = builder.buildCall("Game", "report");
+                const bytes = reportTx(encodingChain(builder), {
+                    fullReport: [["Person", "NotPerson"], ["NotPerson"]],
+                });
+                expect([
+                    Array.from(bytes.slice(0, location.length)),
+                    codec.dec(bytes.slice(location.length)),
+                ]).toEqual([
+                    Array.from(location),
+                    {
+                        full_report: [
+                            [
+                                { type: "Person", value: undefined },
+                                { type: "NotPerson", value: undefined },
+                            ],
+                            [{ type: "NotPerson", value: undefined }],
+                        ],
+                    },
+                ]);
+            },
+        );
 
         test("keeps the order of rounds and of votes within a round", () => {
             const { chain, reports } = recordingChain();
@@ -177,8 +200,13 @@ if (import.meta.vitest) {
     });
 
     describe("offboardTx", () => {
-        test("encodes to the bare call, which takes no arguments", () => {
-            expect(offboardTx(paseo)).toBe("0x3704");
-        });
+        test.each(GAME_RUNTIMES)(
+            "encodes to the bare call on the $network runtime, which takes no arguments",
+            ({ builder }) => {
+                expect(offboardTx(encodingChain(builder))).toEqual(
+                    Uint8Array.from(builder.buildCall("Game", "offboard").location),
+                );
+            },
+        );
     });
 }

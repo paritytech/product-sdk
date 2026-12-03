@@ -199,8 +199,10 @@ export function withAsPerson(
 
 if (import.meta.vitest) {
     const { describe, expect, test, vi } = import.meta.vitest;
-    const { readFileSync } = await import("node:fs");
     const { signTx, spyCreator } = await import("./creator-harness.js");
+    const { OLDER_PEOPLE_RUNTIME, peopleRuntimesDeclaring, copyPipeline } = await import(
+        "./metadata-harness.js"
+    );
 
     /**
      * Local hex formatter, deliberately not the one the code under test uses.
@@ -209,13 +211,6 @@ if (import.meta.vitest) {
      */
     const hex = (bytes: Uint8Array) =>
         `0x${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
-
-    const METADATA = new Uint8Array(
-        readFileSync(
-            new URL("../../descriptors/.papi/metadata/paseo_individuality.scale", import.meta.url),
-        ),
-    );
-    const PIPELINE = readExtensionPipeline(METADATA);
 
     const PUBLIC_KEY = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
     const CALL_DATA = Uint8Array.from([0x33, 0x01, 0xaa]);
@@ -234,10 +229,10 @@ if (import.meta.vitest) {
      * `VerifyMultiSignature`, which PAPI drops whenever the host is to sign.
      * Values are positional so a wrong slot is readable in a failure.
      */
-    function papiExtensions(nonce = 7): PapiSignedExtensions {
-        const nonceBytes = PIPELINE.codec(PIPELINE.slot(CHECK_NONCE).type)[0](nonce);
+    function papiExtensions(pipeline: ExtensionPipeline, nonce = 7): PapiSignedExtensions {
+        const nonceBytes = pipeline.codec(pipeline.slot(CHECK_NONCE).type)[0](nonce);
         return Object.fromEntries(
-            PIPELINE.extensions
+            pipeline.extensions
                 .filter((slot) => slot.identifier !== VERIFY_SIGNATURE)
                 .map((slot, index) => [
                     slot.identifier,
@@ -259,90 +254,392 @@ if (import.meta.vitest) {
         );
     }
 
-    const sign = async (info: AsPersonInfo, extensions = papiExtensions()) => {
-        const { signer, calls } = spySigner();
-        const result = await signTx(withAsPerson(signer, info), CALL_DATA, extensions, METADATA);
-        return { result, calls, seen: calls[0].extensions };
-    };
+    describe.each(peopleRuntimesDeclaring(AS_PERSON))(
+        "withAsPerson on $network",
+        ({ metadata }) => {
+            const METADATA = metadata;
+            const PIPELINE = readExtensionPipeline(metadata);
+            const extensionsFor = (nonce = 7) => papiExtensions(PIPELINE, nonce);
+            /** `identifier`'s value in `extensions`, read back with the chain's own codec. */
+            const decodeSlot = (extensions: PapiSignedExtensions, identifier: string) =>
+                PIPELINE.codec(PIPELINE.slot(identifier).type)[1](extensions[identifier].value);
 
-    describe("withAsPerson, shared behaviour", () => {
-        test("sets RestrictOrigins to true", () => {
-            // False is an immediate InvalidTransaction::Call for a person origin,
-            // and PAPI's default is false.
-            return sign({ tag: "AliasWithAccount" }).then(({ seen }) => {
-                expect(hex(seen[RESTRICT_ORIGINS].value)).toBe("0x01");
+            const sign = async (info: AsPersonInfo, extensions = extensionsFor()) => {
+                const { signer, calls } = spySigner();
+                const result = await signTx(
+                    withAsPerson(signer, info),
+                    CALL_DATA,
+                    extensions,
+                    METADATA,
+                );
+                return { result, calls, seen: calls[0].extensions };
+            };
+
+            describe("shared behaviour", () => {
+                test("sets RestrictOrigins to true", () => {
+                    // False is an immediate InvalidTransaction::Call for a person origin,
+                    // and PAPI's default is false.
+                    return sign({ tag: "AliasWithAccount" }).then(({ seen }) => {
+                        expect(decodeSlot(seen, RESTRICT_ORIGINS)).toBe(true);
+                    });
+                });
+
+                test("patches RestrictOrigins before hashing, so it is inside the proof", async () => {
+                    // The ordering claim, asserted rather than asserted-in-a-comment: the
+                    // message the proof covers must be the one computed over
+                    // RestrictOrigins = true.
+                    let seenMessage: Uint8Array | undefined;
+                    await sign({
+                        tag: "AliasWithProof",
+                        createProof: async (message) => {
+                            seenMessage = message;
+                            return RING_PROOF;
+                        },
+                    });
+
+                    const patched = withSlot(
+                        PIPELINE,
+                        withSlot(
+                            PIPELINE,
+                            extensionsFor(),
+                            RESTRICT_ORIGINS,
+                            Uint8Array.from([0x01]),
+                        ),
+                        VERIFY_SIGNATURE,
+                        Uint8Array.from([0x00]),
+                    );
+                    expect(seenMessage).toEqual(
+                        implicationMessage(PIPELINE, CALL_DATA, patched, AS_PERSON),
+                    );
+                });
+
+                test("writes AsPerson last, and its value is outside its own hash", async () => {
+                    let seenMessage: Uint8Array | undefined;
+                    const { seen } = await sign({
+                        tag: "AliasWithProof",
+                        createProof: async (message) => {
+                            seenMessage = message;
+                            return RING_PROOF;
+                        },
+                    });
+
+                    // AsPerson ends up holding the proof.
+                    expect(decodeSlot(seen, AS_PERSON).type).toBe("AsPersonalAliasWithProof");
+
+                    // And re-hashing the *final* map, proof and all, reproduces the very
+                    // message the proof was taken over. That equality is the property the
+                    // whole ordering rests on: writing the proof into AsPerson cannot
+                    // invalidate the proof, because AsPerson is outside its own hash. If
+                    // this ever became an inequality the design would be circular.
+                    expect(seenMessage).toEqual(
+                        implicationMessage(PIPELINE, CALL_DATA, seen, AS_PERSON),
+                    );
+                });
+
+                test("keeps the map in the order the chain declares", async () => {
+                    const { seen } = await sign({ tag: "AliasWithAccount" });
+                    const declared = PIPELINE.extensions
+                        .map((slot) => slot.identifier)
+                        .filter((identifier) => identifier in seen);
+                    expect(Object.keys(seen)).toEqual(declared);
+                });
+
+                test("passes the call data through and names the pipeline version", async () => {
+                    const { signer, calls } = spySigner();
+                    await signTx(
+                        withAsPerson(signer, { tag: "AliasWithAccount" }),
+                        CALL_DATA,
+                        extensionsFor(),
+                        METADATA,
+                    );
+                    expect(calls[0].callData).toEqual(CALL_DATA);
+                    expect(calls[0].txExtVersion).toBe(PIPELINE.version);
+                });
+
+                test("returns whatever the inner signer returned", async () => {
+                    const { result } = await sign({ tag: "AliasWithAccount" });
+                    expect(result).toBe("0xdead");
+                });
             });
-        });
 
-        test("patches RestrictOrigins before hashing, so it is inside the proof", async () => {
-            // The ordering claim, asserted rather than asserted-in-a-comment: the
-            // message the proof covers must be the one computed over
-            // RestrictOrigins = true.
-            let seenMessage: Uint8Array | undefined;
-            await sign({
-                tag: "AliasWithProof",
-                createProof: async (message) => {
-                    seenMessage = message;
-                    return RING_PROOF;
-                },
+            describe("input validation at the package boundary", () => {
+                test("an unrecognized tag throws instead of silently encoding None", async () => {
+                    // None would run the call under a plain account origin, so it could
+                    // succeed while doing the wrong thing. Reachable from JavaScript,
+                    // including by passing the on-chain variant name by mistake.
+                    for (const tag of [
+                        "aliasWithAccount",
+                        "AsPersonalAliasWithAccount",
+                        "Typo",
+                        undefined,
+                    ]) {
+                        await expect(sign({ tag } as unknown as AsPersonInfo)).rejects.toThrow(
+                            AsPersonError,
+                        );
+                    }
+                });
             });
 
-            const patched = withSlot(
-                PIPELINE,
-                withSlot(PIPELINE, papiExtensions(), RESTRICT_ORIGINS, Uint8Array.from([0x01])),
-                VERIFY_SIGNATURE,
-                Uint8Array.from([0x00]),
-            );
-            expect(seenMessage).toEqual(
-                implicationMessage(PIPELINE, CALL_DATA, patched, AS_PERSON),
-            );
-        });
+            describe("AliasWithAccount", () => {
+                test("encodes variant 0 with the nonce PAPI already put in CheckNonce", async () => {
+                    const { seen } = await sign({ tag: "AliasWithAccount" }, extensionsFor(7));
+                    // Taking the nonce from the slot PAPI filled is what makes the two
+                    // impossible to disagree.
+                    expect(decodeSlot(seen, AS_PERSON)).toEqual({
+                        type: "AsPersonalAliasWithAccount",
+                        value: 7,
+                    });
+                });
 
-        test("writes AsPerson last, and its value is outside its own hash", async () => {
-            let seenMessage: Uint8Array | undefined;
-            const { seen } = await sign({
-                tag: "AliasWithProof",
-                createProof: async (message) => {
-                    seenMessage = message;
-                    return RING_PROOF;
-                },
+                test("tracks the nonce rather than assuming one", async () => {
+                    const { seen } = await sign({ tag: "AliasWithAccount" }, extensionsFor(300));
+                    expect(decodeSlot(seen, AS_PERSON).value).toBe(300);
+                });
+
+                test("leaves VerifyMultiSignature absent so the host signs", async () => {
+                    // Origin has to be Signed for this variant. The host owns the slot
+                    // whenever it is not supplied.
+                    const { seen } = await sign({ tag: "AliasWithAccount" });
+                    expect(VERIFY_SIGNATURE in seen).toBe(false);
+                });
+
+                test("fills the nonce before building the value when the payload has none", async () => {
+                    // The PAPI 3 nonce enhancer runs inside the wrapper, so the value is
+                    // built from the nonce it filled, here the one the caller passed.
+                    const extensions = Object.fromEntries(
+                        Object.entries(extensionsFor()).filter(([key]) => key !== CHECK_NONCE),
+                    ) as PapiSignedExtensions;
+                    const { signer, calls } = spySigner();
+                    await signTx(
+                        withAsPerson(signer, { tag: "AliasWithAccount" }),
+                        CALL_DATA,
+                        extensions,
+                        METADATA,
+                        { nonce: 9 },
+                    );
+                    expect(decodeSlot(calls[0].extensions, AS_PERSON).value).toBe(9);
+                });
             });
 
-            // AsPerson ends up holding the proof.
-            expect(hex(seen[AS_PERSON].value).startsWith("0x0101")).toBe(true);
+            describe("AliasWithProof", () => {
+                const info = (
+                    createProof: CreateRingVRFProof = async () => RING_PROOF,
+                ): AsPersonInfo => ({
+                    tag: "AliasWithProof",
+                    createProof,
+                });
 
-            // And re-hashing the *final* map, proof and all, reproduces the very
-            // message the proof was taken over. That equality is the property the
-            // whole ordering rests on: writing the proof into AsPerson cannot
-            // invalidate the proof, because AsPerson is outside its own hash. If
-            // this ever became an inequality the design would be circular.
-            expect(seenMessage).toEqual(implicationMessage(PIPELINE, CALL_DATA, seen, AS_PERSON));
-        });
+                test("sets VerifyMultiSignature to Disabled so the origin is None", async () => {
+                    // The host returns an unsigned general transaction only when the
+                    // caller supplies this slot.
+                    const { seen } = await sign(info());
+                    expect(decodeSlot(seen, VERIFY_SIGNATURE)).toEqual({ type: "Disabled" });
+                    expect(hex(seen[VERIFY_SIGNATURE].additionalSigned)).toBe("0x");
+                });
 
-        test("keeps the map in the order the chain declares", async () => {
-            const { seen } = await sign({ tag: "AliasWithAccount" });
-            const declared = PIPELINE.extensions
-                .map((slot) => slot.identifier)
-                .filter((identifier) => identifier in seen);
-            expect(Object.keys(seen)).toEqual(declared);
-        });
+                test("encodes the proof variant from the returned proof, including the revision", async () => {
+                    const { seen } = await sign(info());
+                    expect(decodeSlot(seen, AS_PERSON)).toEqual({
+                        type: "AsPersonalAliasWithProof",
+                        value: [PROOF_BYTES, 4, 5, hex(CONTEXT)],
+                    });
+                });
 
-        test("passes the call data through and names the pipeline version", async () => {
-            const { signer, calls } = spySigner();
-            await signTx(
-                withAsPerson(signer, { tag: "AliasWithAccount" }),
-                CALL_DATA,
-                papiExtensions(),
-                METADATA,
-            );
-            expect(calls[0].callData).toEqual(CALL_DATA);
-            expect(calls[0].txExtVersion).toBe(PIPELINE.version);
-        });
+                test("takes the context from the proof, not from the request", async () => {
+                    // Whichever call mints the proof decides the context, which is what
+                    // lets a future host call slot in with no change here.
+                    const other = Uint8Array.from({ length: 32 }, () => 0x99);
+                    const { seen } = await sign(
+                        info(async () => ({
+                            ...RING_PROOF,
+                            contextualAlias: { context: other, alias: new Uint8Array(32) },
+                        })),
+                    );
+                    expect(decodeSlot(seen, AS_PERSON).value[3]).toBe(hex(other));
+                });
 
-        test("returns whatever the inner signer returned", async () => {
-            const { result } = await sign({ tag: "AliasWithAccount" });
-            expect(result).toBe("0xdead");
-        });
+                test("calls createProof exactly once, with a 32-byte message", async () => {
+                    const createProof = vi.fn<CreateRingVRFProof>(async () => RING_PROOF);
+                    await sign(info(createProof));
+                    expect(createProof).toHaveBeenCalledOnce();
+                    expect(createProof.mock.calls[0][0]).toHaveLength(32);
+                });
+
+                test("reports a proof that resolves with the wrong shape as this package's error", async () => {
+                    // The likelier mistake than a rejection: callers adapt a host call
+                    // that returns a Result into a promise of a plain object.
+                    const malformed = [
+                        async () => undefined,
+                        async () => ({}),
+                        async () => ({ proof: PROOF_BYTES, ringIndex: 1, ringRevision: 1 }),
+                        async () => ({ ...RING_PROOF, ringIndex: "4" }),
+                    ] as unknown as CreateRingVRFProof[];
+
+                    for (const createProof of malformed) {
+                        await expect(sign(info(createProof))).rejects.toThrow(AsPersonError);
+                    }
+                });
+
+                test("does not sign when the proof shape is wrong", async () => {
+                    const { signer, calls } = spySigner();
+                    await signTx(
+                        withAsPerson(signer, {
+                            tag: "AliasWithProof",
+                            createProof: (async () => undefined) as unknown as CreateRingVRFProof,
+                        }),
+                        CALL_DATA,
+                        extensionsFor(),
+                        METADATA,
+                    ).catch(() => {});
+                    expect(calls).toHaveLength(0);
+                });
+
+                test("rejects an empty proof", async () => {
+                    await expect(
+                        sign(info(async () => ({ ...RING_PROOF, proof: new Uint8Array() }))),
+                    ).rejects.toThrow(AsPersonError);
+                });
+
+                test("rejects a proof larger than the chain accepts", async () => {
+                    // PAPI's byte encoder enforces no BoundedVec bound, so without this
+                    // the SDK builds an extrinsic the node rejects on decode.
+                    await expect(
+                        sign(info(async () => ({ ...RING_PROOF, proof: new Uint8Array(100_000) }))),
+                    ).rejects.toThrow(AsPersonError);
+                });
+
+                test("reports a rejected proof as this package's error", async () => {
+                    const boom = new Error("user declined");
+                    await expect(
+                        sign(
+                            info(async () => {
+                                throw boom;
+                            }),
+                        ),
+                    ).rejects.toThrow(AsPersonError);
+                });
+
+                test("keeps the underlying rejection as the cause", async () => {
+                    const boom = new Error("host unavailable");
+                    await sign(
+                        info(async () => {
+                            throw boom;
+                        }),
+                    ).then(
+                        () => expect.unreachable("should have thrown"),
+                        (error) => expect((error as Error).cause).toBe(boom),
+                    );
+                });
+
+                test("does not sign when the proof fails", async () => {
+                    const { signer, calls } = spySigner();
+                    await signTx(
+                        withAsPerson(signer, {
+                            tag: "AliasWithProof",
+                            createProof: async () => {
+                                throw new Error("nope");
+                            },
+                        }),
+                        CALL_DATA,
+                        extensionsFor(),
+                        METADATA,
+                    ).catch(() => {});
+                    expect(calls).toHaveLength(0);
+                });
+
+                test("rejects a proof whose context is not 32 bytes", async () => {
+                    // Caught by the codec's round-trip guard rather than by a length
+                    // check here, so the metadata stays the authority on the width.
+                    await expect(
+                        sign(
+                            info(async () => ({
+                                ...RING_PROOF,
+                                contextualAlias: {
+                                    context: CONTEXT.slice(0, 31),
+                                    alias: new Uint8Array(32),
+                                },
+                            })),
+                        ),
+                    ).rejects.toThrow(AsPersonError);
+                });
+            });
+
+            describe("AliasWithAccountRevised", () => {
+                const info = (
+                    createProof: CreateRingVRFProof = async () => RING_PROOF,
+                ): AsPersonInfo => ({
+                    tag: "AliasWithAccountRevised",
+                    createProof,
+                });
+
+                test("encodes the revised variant with the nonce first", async () => {
+                    const { seen } = await sign(info(), extensionsFor(9));
+                    expect(decodeSlot(seen, AS_PERSON)).toEqual({
+                        type: "AsPersonalAliasWithAccountRevised",
+                        value: [9, PROOF_BYTES, 4, 5, hex(CONTEXT)],
+                    });
+                });
+
+                test("binds the revise message, not the plain implication hash", async () => {
+                    let seenMessage: Uint8Array | undefined;
+                    await sign(
+                        info(async (message) => {
+                            seenMessage = message;
+                            return RING_PROOF;
+                        }),
+                        extensionsFor(9),
+                    );
+
+                    const patched = withSlot(
+                        PIPELINE,
+                        extensionsFor(9),
+                        RESTRICT_ORIGINS,
+                        Uint8Array.from([0x01]),
+                    );
+                    const implication = buildImplication(PIPELINE, CALL_DATA, patched, AS_PERSON);
+                    expect(seenMessage).toEqual(reviseMessage(implication, PUBLIC_KEY, 9));
+                    // The distinction that matters: it is not the plain message.
+                    expect(seenMessage).not.toEqual(
+                        implicationMessage(PIPELINE, CALL_DATA, patched, AS_PERSON),
+                    );
+                });
+
+                test("uses the signer's own public key as the alias account", async () => {
+                    let seenMessage: Uint8Array | undefined;
+                    await sign(
+                        info(async (message) => {
+                            seenMessage = message;
+                            return RING_PROOF;
+                        }),
+                        extensionsFor(9),
+                    );
+                    const patched = withSlot(
+                        PIPELINE,
+                        extensionsFor(9),
+                        RESTRICT_ORIGINS,
+                        Uint8Array.from([0x01]),
+                    );
+                    const wrongAccount = Uint8Array.from({ length: 32 }, () => 0x07);
+                    expect(seenMessage).not.toEqual(
+                        reviseMessage(
+                            buildImplication(PIPELINE, CALL_DATA, patched, AS_PERSON),
+                            wrongAccount,
+                            9,
+                        ),
+                    );
+                });
+
+                test("leaves VerifyMultiSignature absent, because the origin must be signed", async () => {
+                    const { seen } = await sign(info());
+                    expect(VERIFY_SIGNATURE in seen).toBe(false);
+                });
+            });
+        },
+    );
+
+    describe("withAsPerson", () => {
+        const METADATA = OLDER_PEOPLE_RUNTIME;
+        const PIPELINE = readExtensionPipeline(METADATA);
 
         test("passes publicKey and signBytes straight through", async () => {
             const { signer } = spySigner();
@@ -350,24 +647,6 @@ if (import.meta.vitest) {
             expect(wrapped.publicKey).toBe(signer.publicKey);
             expect(hex(await wrapped.signBytes(Uint8Array.from([1])))).toBe("0xff");
             expect(signer.signBytes).toHaveBeenCalledOnce();
-        });
-    });
-
-    describe("input validation at the package boundary", () => {
-        test("an unrecognized tag throws instead of silently encoding None", async () => {
-            // None would run the call under a plain account origin, so it could
-            // succeed while doing the wrong thing. Reachable from JavaScript,
-            // including by passing the on-chain variant name by mistake.
-            for (const tag of [
-                "aliasWithAccount",
-                "AsPersonalAliasWithAccount",
-                "Typo",
-                undefined,
-            ]) {
-                await expect(sign({ tag } as unknown as AsPersonInfo)).rejects.toThrow(
-                    AsPersonError,
-                );
-            }
         });
 
         test("reads the metadata once per signer, not once per signature", async () => {
@@ -377,11 +656,11 @@ if (import.meta.vitest) {
             const wrapped = withAsPerson(signer, { tag: "AliasWithAccount" });
 
             const first = process.hrtime.bigint();
-            await signTx(wrapped, CALL_DATA, papiExtensions(), METADATA);
+            await signTx(wrapped, CALL_DATA, papiExtensions(PIPELINE), METADATA);
             const firstMs = Number(process.hrtime.bigint() - first) / 1e6;
 
             const second = process.hrtime.bigint();
-            await signTx(wrapped, CALL_DATA, papiExtensions(), METADATA);
+            await signTx(wrapped, CALL_DATA, papiExtensions(PIPELINE), METADATA);
             const secondMs = Number(process.hrtime.bigint() - second) / 1e6;
 
             // Generous ratio so this is not a flaky timing test: the point is that
@@ -391,269 +670,14 @@ if (import.meta.vitest) {
 
         test("re-reads the metadata when the runtime changes", async () => {
             // Different metadata means a different runtime, so the cache must miss
-            // and the second transaction is built against the devnet pipeline.
+            // and the second transaction is built against the other runtime's
+            // highest pipeline, here a copy of version 0 declared as version 3.
             const { signer, calls } = spySigner();
             const wrapped = withAsPerson(signer, { tag: "AliasWithAccount" });
-            const devnet = new Uint8Array(
-                readFileSync(
-                    new URL(
-                        "../../descriptors/.papi/metadata/devnet_individuality.scale",
-                        import.meta.url,
-                    ),
-                ),
-            );
-            await signTx(wrapped, CALL_DATA, papiExtensions(), METADATA);
-            await signTx(wrapped, CALL_DATA, papiExtensions(), devnet);
-            expect(calls.map((call) => call.txExtVersion)).toEqual([
-                PIPELINE.version,
-                readExtensionPipeline(devnet).version,
-            ]);
-        });
-    });
-
-    describe("AliasWithAccount", () => {
-        test("encodes variant 0 with the nonce PAPI already put in CheckNonce", async () => {
-            const { seen } = await sign({ tag: "AliasWithAccount" }, papiExtensions(7));
-            // Some, variant 0, then 7 as a plain u32. Taking the nonce from the
-            // slot PAPI filled is what makes the two impossible to disagree.
-            expect(hex(seen[AS_PERSON].value)).toBe("0x010007000000");
-        });
-
-        test("tracks the nonce rather than assuming one", async () => {
-            const { seen } = await sign({ tag: "AliasWithAccount" }, papiExtensions(300));
-            expect(hex(seen[AS_PERSON].value)).toBe("0x01002c010000");
-        });
-
-        test("leaves VerifyMultiSignature absent so the host signs", async () => {
-            // Origin has to be Signed for this variant. The host owns the slot
-            // whenever it is not supplied.
-            const { seen } = await sign({ tag: "AliasWithAccount" });
-            expect(VERIFY_SIGNATURE in seen).toBe(false);
-        });
-
-        test("fills the nonce before building the value when the payload has none", async () => {
-            // The PAPI 3 nonce enhancer runs inside the wrapper, so the value is
-            // built from the nonce it filled, here the one the caller passed.
-            const extensions = Object.fromEntries(
-                Object.entries(papiExtensions()).filter(([key]) => key !== CHECK_NONCE),
-            ) as PapiSignedExtensions;
-            const { signer, calls } = spySigner();
-            await signTx(
-                withAsPerson(signer, { tag: "AliasWithAccount" }),
-                CALL_DATA,
-                extensions,
-                METADATA,
-                { nonce: 9 },
-            );
-            expect(hex(calls[0].extensions[AS_PERSON].value)).toBe("0x010009000000");
-        });
-    });
-
-    describe("AliasWithProof", () => {
-        const info = (createProof: CreateRingVRFProof = async () => RING_PROOF): AsPersonInfo => ({
-            tag: "AliasWithProof",
-            createProof,
-        });
-
-        test("sets VerifyMultiSignature to Disabled so the origin is None", async () => {
-            // The host returns an unsigned general transaction only when the
-            // caller supplies this slot. Disabled is variant 0.
-            const { seen } = await sign(info());
-            expect(hex(seen[VERIFY_SIGNATURE].value)).toBe("0x00");
-            expect(hex(seen[VERIFY_SIGNATURE].additionalSigned)).toBe("0x");
-        });
-
-        test("encodes variant 1 from the returned proof, including the revision", async () => {
-            const { seen } = await sign(info());
-            expect(hex(seen[AS_PERSON].value)).toBe(
-                `0x01010caabbcc0400000005000000${hex(CONTEXT).slice(2)}`,
-            );
-        });
-
-        test("takes the context from the proof, not from the request", async () => {
-            // Whichever call mints the proof decides the context, which is what
-            // lets a future host call slot in with no change here.
-            const other = Uint8Array.from({ length: 32 }, () => 0x99);
-            const { seen } = await sign(
-                info(async () => ({
-                    ...RING_PROOF,
-                    contextualAlias: { context: other, alias: new Uint8Array(32) },
-                })),
-            );
-            expect(hex(seen[AS_PERSON].value).endsWith(hex(other).slice(2))).toBe(true);
-        });
-
-        test("calls createProof exactly once, with a 32-byte message", async () => {
-            const createProof = vi.fn<CreateRingVRFProof>(async () => RING_PROOF);
-            await sign(info(createProof));
-            expect(createProof).toHaveBeenCalledOnce();
-            expect(createProof.mock.calls[0][0]).toHaveLength(32);
-        });
-
-        test("reports a proof that resolves with the wrong shape as this package's error", async () => {
-            // The likelier mistake than a rejection: callers adapt a host call
-            // that returns a Result into a promise of a plain object.
-            const malformed = [
-                async () => undefined,
-                async () => ({}),
-                async () => ({ proof: PROOF_BYTES, ringIndex: 1, ringRevision: 1 }),
-                async () => ({ ...RING_PROOF, ringIndex: "4" }),
-            ] as unknown as CreateRingVRFProof[];
-
-            for (const createProof of malformed) {
-                await expect(sign(info(createProof))).rejects.toThrow(AsPersonError);
-            }
-        });
-
-        test("does not sign when the proof shape is wrong", async () => {
-            const { signer, calls } = spySigner();
-            await signTx(
-                withAsPerson(signer, {
-                    tag: "AliasWithProof",
-                    createProof: (async () => undefined) as unknown as CreateRingVRFProof,
-                }),
-                CALL_DATA,
-                papiExtensions(),
-                METADATA,
-            ).catch(() => {});
-            expect(calls).toHaveLength(0);
-        });
-
-        test("rejects an empty proof", async () => {
-            await expect(
-                sign(info(async () => ({ ...RING_PROOF, proof: new Uint8Array() }))),
-            ).rejects.toThrow(AsPersonError);
-        });
-
-        test("rejects a proof larger than the chain accepts", async () => {
-            // PAPI's byte encoder enforces no BoundedVec bound, so without this
-            // the SDK builds an extrinsic the node rejects on decode.
-            await expect(
-                sign(info(async () => ({ ...RING_PROOF, proof: new Uint8Array(100_000) }))),
-            ).rejects.toThrow(AsPersonError);
-        });
-
-        test("reports a rejected proof as this package's error", async () => {
-            const boom = new Error("user declined");
-            await expect(
-                sign(
-                    info(async () => {
-                        throw boom;
-                    }),
-                ),
-            ).rejects.toThrow(AsPersonError);
-        });
-
-        test("keeps the underlying rejection as the cause", async () => {
-            const boom = new Error("host unavailable");
-            await sign(
-                info(async () => {
-                    throw boom;
-                }),
-            ).then(
-                () => expect.unreachable("should have thrown"),
-                (error) => expect((error as Error).cause).toBe(boom),
-            );
-        });
-
-        test("does not sign when the proof fails", async () => {
-            const { signer, calls } = spySigner();
-            await signTx(
-                withAsPerson(signer, {
-                    tag: "AliasWithProof",
-                    createProof: async () => {
-                        throw new Error("nope");
-                    },
-                }),
-                CALL_DATA,
-                papiExtensions(),
-                METADATA,
-            ).catch(() => {});
-            expect(calls).toHaveLength(0);
-        });
-
-        test("rejects a proof whose context is not 32 bytes", async () => {
-            // Caught by the codec's round-trip guard rather than by a length
-            // check here, so the metadata stays the authority on the width.
-            await expect(
-                sign(
-                    info(async () => ({
-                        ...RING_PROOF,
-                        contextualAlias: {
-                            context: CONTEXT.slice(0, 31),
-                            alias: new Uint8Array(32),
-                        },
-                    })),
-                ),
-            ).rejects.toThrow(AsPersonError);
-        });
-    });
-
-    describe("AliasWithAccountRevised", () => {
-        const info = (createProof: CreateRingVRFProof = async () => RING_PROOF): AsPersonInfo => ({
-            tag: "AliasWithAccountRevised",
-            createProof,
-        });
-
-        test("encodes variant 4 with the nonce first", async () => {
-            const { seen } = await sign(info(), papiExtensions(9));
-            expect(hex(seen[AS_PERSON].value)).toBe(
-                `0x0104090000000caabbcc0400000005000000${hex(CONTEXT).slice(2)}`,
-            );
-        });
-
-        test("binds the revise message, not the plain implication hash", async () => {
-            let seenMessage: Uint8Array | undefined;
-            await sign(
-                info(async (message) => {
-                    seenMessage = message;
-                    return RING_PROOF;
-                }),
-                papiExtensions(9),
-            );
-
-            const patched = withSlot(
-                PIPELINE,
-                papiExtensions(9),
-                RESTRICT_ORIGINS,
-                Uint8Array.from([0x01]),
-            );
-            const implication = buildImplication(PIPELINE, CALL_DATA, patched, AS_PERSON);
-            expect(seenMessage).toEqual(reviseMessage(implication, PUBLIC_KEY, 9));
-            // The distinction that matters: it is not the plain message.
-            expect(seenMessage).not.toEqual(
-                implicationMessage(PIPELINE, CALL_DATA, patched, AS_PERSON),
-            );
-        });
-
-        test("uses the signer's own public key as the alias account", async () => {
-            let seenMessage: Uint8Array | undefined;
-            await sign(
-                info(async (message) => {
-                    seenMessage = message;
-                    return RING_PROOF;
-                }),
-                papiExtensions(9),
-            );
-            const patched = withSlot(
-                PIPELINE,
-                papiExtensions(9),
-                RESTRICT_ORIGINS,
-                Uint8Array.from([0x01]),
-            );
-            const wrongAccount = Uint8Array.from({ length: 32 }, () => 0x07);
-            expect(seenMessage).not.toEqual(
-                reviseMessage(
-                    buildImplication(PIPELINE, CALL_DATA, patched, AS_PERSON),
-                    wrongAccount,
-                    9,
-                ),
-            );
-        });
-
-        test("leaves VerifyMultiSignature absent, because the origin must be signed", async () => {
-            const { seen } = await sign(info());
-            expect(VERIFY_SIGNATURE in seen).toBe(false);
+            const other = copyPipeline(METADATA, 3);
+            await signTx(wrapped, CALL_DATA, papiExtensions(PIPELINE), METADATA);
+            await signTx(wrapped, CALL_DATA, papiExtensions(PIPELINE), other);
+            expect(calls.map((call) => call.txExtVersion)).toEqual([0, 3]);
         });
     });
 }

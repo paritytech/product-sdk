@@ -345,20 +345,18 @@ export function withOriginExtension<Value>(
 
 if (import.meta.vitest) {
     const { describe, expect, test, vi } = import.meta.vitest;
-    const { readFileSync } = await import("node:fs");
-    const { unifyMetadata, decAnyMetadata } = await import("@polkadot-api/substrate-bindings");
-
-    const METADATA = new Uint8Array(
-        readFileSync(
-            new URL("../../descriptors/.papi/metadata/paseo_individuality.scale", import.meta.url),
-        ),
+    const { OLDER_PEOPLE_RUNTIME, peopleRuntimesDeclaring, removeExtension } = await import(
+        "./metadata-harness.js"
     );
-    const PIPELINE = readExtensionPipeline(METADATA);
+    const { AS_PERSON } = await import("./as-person-codec.js");
+
+    // A fixed runtime for the helpers that only need some pipeline.
+    const PIPELINE = readExtensionPipeline(OLDER_PEOPLE_RUNTIME);
 
     /** Every declared slot except VerifyMultiSignature, as PAPI hands the map over. */
-    function papiExtensions(): PapiSignedExtensions {
+    function papiExtensions(pipeline: ExtensionPipeline = PIPELINE): PapiSignedExtensions {
         return Object.fromEntries(
-            PIPELINE.extensions
+            pipeline.extensions
                 .filter((slot) => slot.identifier !== VERIFY_SIGNATURE)
                 .map((slot, index) => [
                     slot.identifier,
@@ -385,7 +383,6 @@ if (import.meta.vitest) {
                 .map((slot) => slot.identifier)
                 .filter((identifier) => identifier in patched);
             expect(Object.keys(patched)).toEqual(declared);
-            expect(Object.keys(patched)[1]).toBe(VERIFY_SIGNATURE);
         });
 
         test("carries an existing slot's implicit through untouched", () => {
@@ -409,123 +406,141 @@ if (import.meta.vitest) {
         });
     });
 
-    describe("withOriginExtension", () => {
-        // People runtime 3004000 on paseo: version 0 is the plain account
-        // pipeline, version 1 adds the person and origin extensions.
-        const METADATA_HEX = toHex(METADATA);
-        const versionZero = unifyMetadata(decAnyMetadata(METADATA)).extrinsic
-            .extensionsByVersion[0];
+    describe.each(peopleRuntimesDeclaring(AS_PERSON))(
+        "withOriginExtension on $network",
+        ({ metadata }) => {
+            const PIPELINE = readExtensionPipeline(metadata);
+            const METADATA_HEX = toHex(metadata);
+            /** `extra` read back with the chain's own codec for `identifier`. */
+            const decodeExtra = (identifier: string, extra: string) =>
+                PIPELINE.codec(PIPELINE.slot(identifier).type)[1](fromHex(extra));
 
-        /** A payload holding version 0 only, filled, so no enhancer needs chain bindings. */
-        const payload = (): TxPayloadV1 => ({
-            version: 1,
-            signer: null,
-            callData: "0x3301aa",
-            extensions: versionZero.map(({ identifier }, index) => ({
-                id: identifier,
-                extra: identifier === CHECK_NONCE ? "0x1c" : toHex(Uint8Array.of(index)),
-                additionalSigned: "0x",
-            })),
-            txExtVersion: null,
-            context: {
-                metadata: METADATA_HEX,
-                token: null,
-                bestBlockHeight: 1,
-                bestBlockHash: `0x${"11".repeat(32)}`,
-                genesisHash: `0x${"22".repeat(32)}`,
-            },
-        });
+            /**
+             * A payload holding only the plain account extensions, the ones
+             * after RestrictOrigins, filled so no enhancer has to read the chain.
+             * The wrapper and the enhancers fill the origin ones.
+             */
+            const payload = (): TxPayloadV1 => ({
+                version: 1,
+                signer: null,
+                callData: "0x3301aa",
+                extensions: PIPELINE.extensions
+                    .slice(PIPELINE.indexOf(RESTRICT_ORIGINS) + 1)
+                    .map(({ identifier }, index) => ({
+                        id: identifier,
+                        extra: identifier === CHECK_NONCE ? "0x1c" : toHex(Uint8Array.of(index)),
+                        additionalSigned: "0x",
+                    })),
+                txExtVersion: null,
+                context: {
+                    metadata: METADATA_HEX,
+                    token: null,
+                    bestBlockHeight: 1,
+                    bestBlockHash: `0x${"11".repeat(32)}`,
+                    genesisHash: `0x${"22".repeat(32)}`,
+                },
+            });
 
-        function spySigner() {
-            const inner = vi.fn(async (_payload: TxPayloadV1, ..._rest: unknown[]) => "0xdead");
-            const signer = Object.assign(inner, {
-                publicKey: new Uint8Array(32).fill(7),
-                signBytes: async () => new Uint8Array(64),
-            }) as unknown as CommonSignerTxCreator;
-            return { signer, inner };
-        }
-
-        const spec = (unsigned: boolean) => ({
-            identifier: "AsPerson",
-            unsigned,
-            encode: () => Uint8Array.of(0x01, 0x00, 0x07, 0x00, 0x00, 0x00),
-            buildValue: vi.fn(async () => ({})),
-        });
-
-        test("names the pipeline that carries the extension on the payload", async () => {
-            const { signer, inner } = spySigner();
-            await withOriginExtension(signer, spec(false))(payload(), {}, {} as never, false);
-            const handed = inner.mock.calls[0][0];
-            expect(handed.txExtVersion).toBe(PIPELINE.version);
-            expect(handed.txExtVersion).toBe(1);
-        });
-
-        test("hands over every slot of that pipeline, the person ones filled", async () => {
-            const { signer, inner } = spySigner();
-            await withOriginExtension(signer, spec(false))(payload(), {}, {} as never, false);
-            const handed = inner.mock.calls[0][0];
-            const byId = Object.fromEntries(handed.extensions.map((e) => [e.id, e]));
-            expect(handed.extensions.map((e) => e.id)).toEqual(
-                PIPELINE.extensions
-                    .map((slot) => slot.identifier)
-                    .filter((identifier) => identifier !== VERIFY_SIGNATURE),
-            );
-            expect(byId.AsPerson.extra).toBe("0x010007000000");
-            expect(byId[RESTRICT_ORIGINS].extra).toBe("0x01");
-            for (const name of ["ScoreAsParticipant", "PeopleLiteAuth", "AsMember", "HonourAuth"]) {
-                expect(byId[name].extra).toBe("0x00");
+            function spySigner() {
+                const inner = vi.fn(async (_payload: TxPayloadV1, ..._rest: unknown[]) => "0xdead");
+                const signer = Object.assign(inner, {
+                    publicKey: new Uint8Array(32).fill(7),
+                    signBytes: async () => new Uint8Array(64),
+                }) as unknown as CommonSignerTxCreator;
+                return { signer, inner };
             }
-            expect(byId[CHECK_NONCE].extra).toBe("0x1c");
-        });
 
-        test("an unsigned origin disables VerifyMultiSignature for the host", async () => {
-            const { signer, inner } = spySigner();
-            await withOriginExtension(signer, spec(true))(payload(), {}, {} as never, false);
-            const handed = inner.mock.calls[0][0];
-            expect(handed.extensions.find((e) => e.id === VERIFY_SIGNATURE)?.extra).toBe("0x00");
-        });
+            const spec = (unsigned: boolean) => ({
+                identifier: "AsPerson",
+                unsigned,
+                encode: () => Uint8Array.of(0x01, 0x00, 0x07, 0x00, 0x00, 0x00),
+                buildValue: vi.fn(async () => ({})),
+            });
 
-        test("hashes over the slots the standard enhancers filled", async () => {
-            const { signer } = spySigner();
-            const withSpy = spec(false);
-            await withOriginExtension(signer, withSpy)(payload(), {}, {} as never, false);
-            const seen = withSpy.buildValue.mock.calls[0] as unknown as [
-                ExtensionPipeline,
-                Uint8Array,
-                PapiSignedExtensions,
-            ];
-            expect(Object.keys(seen[2])).toContain("GameAsInvited");
-            expect(seen[1]).toEqual(Uint8Array.of(0x33, 0x01, 0xaa));
-        });
+            test("names the pipeline that carries the extension on the payload", async () => {
+                const { signer, inner } = spySigner();
+                await withOriginExtension(signer, spec(false))(payload(), {}, {} as never, false);
+                const handed = inner.mock.calls[0][0];
+                expect(handed.txExtVersion).toBe(PIPELINE.version);
+            });
 
-        test("the first of two entries for one extension is the one the proof covers", async () => {
-            const { signer } = spySigner();
-            const withSpy = spec(false);
-            const original = payload();
-            const later = { id: CHECK_NONCE, extra: "0xffff", additionalSigned: "0x" };
-            await withOriginExtension(signer, withSpy)(
-                { ...original, extensions: [...original.extensions, later] },
-                {},
-                {} as never,
-                false,
-            );
-            const seen = withSpy.buildValue.mock.calls[0] as unknown as [
-                ExtensionPipeline,
-                Uint8Array,
-                PapiSignedExtensions,
-            ];
-            expect(seen[2][CHECK_NONCE].value).toEqual(Uint8Array.of(0x1c));
-        });
+            test("hands over every slot of that pipeline, the person ones filled", async () => {
+                const { signer, inner } = spySigner();
+                await withOriginExtension(signer, spec(false))(payload(), {}, {} as never, false);
+                const handed = inner.mock.calls[0][0];
+                const byId = Object.fromEntries(handed.extensions.map((e) => [e.id, e]));
+                expect(handed.extensions.map((e) => e.id)).toEqual(
+                    PIPELINE.extensions
+                        .map((slot) => slot.identifier)
+                        .filter((identifier) => identifier !== VERIFY_SIGNATURE),
+                );
+                expect(byId.AsPerson.extra).toBe("0x010007000000");
+                expect(decodeExtra(RESTRICT_ORIGINS, byId[RESTRICT_ORIGINS].extra)).toBe(true);
+                // The other origin extensions default to None.
+                for (const name of [
+                    "ScoreAsParticipant",
+                    "PeopleLiteAuth",
+                    "AsMember",
+                    "HonourAuth",
+                ]) {
+                    if (name in byId) expect(decodeExtra(name, byId[name].extra)).toBeUndefined();
+                }
+                expect(byId[CHECK_NONCE].extra).toBe("0x1c");
+            });
 
-        test("a fee estimate reaches the inner signer untouched and asks for no proof", async () => {
-            const { signer, inner } = spySigner();
-            const withSpy = spec(false);
-            const original = payload();
-            await withOriginExtension(signer, withSpy)(original, {}, {} as never, true);
-            expect(inner).toHaveBeenCalledWith(original, {}, {}, true);
-            expect(withSpy.buildValue).not.toHaveBeenCalled();
-        });
-    });
+            test("an unsigned origin disables VerifyMultiSignature for the host", async () => {
+                const { signer, inner } = spySigner();
+                await withOriginExtension(signer, spec(true))(payload(), {}, {} as never, false);
+                const handed = inner.mock.calls[0][0];
+                const verify = handed.extensions.find((e) => e.id === VERIFY_SIGNATURE);
+                expect(decodeExtra(VERIFY_SIGNATURE, verify!.extra)).toEqual({ type: "Disabled" });
+            });
+
+            test("hashes over the slots the standard enhancers filled", async () => {
+                const { signer } = spySigner();
+                const withSpy = spec(false);
+                await withOriginExtension(signer, withSpy)(payload(), {}, {} as never, false);
+                const seen = withSpy.buildValue.mock.calls[0] as unknown as [
+                    ExtensionPipeline,
+                    Uint8Array,
+                    PapiSignedExtensions,
+                ];
+                const afterAsPerson = PIPELINE.extensions
+                    .slice(PIPELINE.indexOf(AS_PERSON) + 1)
+                    .map((slot) => slot.identifier);
+                expect(Object.keys(seen[2])).toEqual(expect.arrayContaining(afterAsPerson));
+                expect(seen[1]).toEqual(Uint8Array.of(0x33, 0x01, 0xaa));
+            });
+
+            test("the first of two entries for one extension is the one the proof covers", async () => {
+                const { signer } = spySigner();
+                const withSpy = spec(false);
+                const original = payload();
+                const later = { id: CHECK_NONCE, extra: "0xffff", additionalSigned: "0x" };
+                await withOriginExtension(signer, withSpy)(
+                    { ...original, extensions: [...original.extensions, later] },
+                    {},
+                    {} as never,
+                    false,
+                );
+                const seen = withSpy.buildValue.mock.calls[0] as unknown as [
+                    ExtensionPipeline,
+                    Uint8Array,
+                    PapiSignedExtensions,
+                ];
+                expect(seen[2][CHECK_NONCE].value).toEqual(Uint8Array.of(0x1c));
+            });
+
+            test("a fee estimate reaches the inner signer untouched and asks for no proof", async () => {
+                const { signer, inner } = spySigner();
+                const withSpy = spec(false);
+                const original = payload();
+                await withOriginExtension(signer, withSpy)(original, {}, {} as never, true);
+                expect(inner).toHaveBeenCalledWith(original, {}, {}, true);
+                expect(withSpy.buildValue).not.toHaveBeenCalled();
+            });
+        },
+    );
 
     describe("nonceFrom", () => {
         test("reads back the compact nonce PAPI put in the body", () => {
@@ -545,16 +560,9 @@ if (import.meta.vitest) {
     describe("cachedPipelineReader", () => {
         test("decodes a runtime once and again for different metadata", () => {
             const read = cachedPipelineReader();
-            const first = read(toHex(METADATA));
-            expect(read(toHex(METADATA))).toBe(first);
-            const other = new Uint8Array(
-                readFileSync(
-                    new URL(
-                        "../../descriptors/.papi/metadata/devnet_individuality.scale",
-                        import.meta.url,
-                    ),
-                ),
-            );
+            const first = read(toHex(OLDER_PEOPLE_RUNTIME));
+            expect(read(toHex(OLDER_PEOPLE_RUNTIME))).toBe(first);
+            const other = removeExtension(OLDER_PEOPLE_RUNTIME, "CheckMetadataHash");
             expect(read(toHex(other))).not.toBe(first);
         });
     });

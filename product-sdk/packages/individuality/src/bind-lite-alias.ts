@@ -384,8 +384,10 @@ export async function buildLiteAliasBindTx(
 
 if (import.meta.vitest) {
     const { describe, expect, test, vi } = import.meta.vitest;
-    const { readFileSync } = await import("node:fs");
     const { blake2b256 } = await import("@parity/product-sdk-utils");
+    const { OLDER_PEOPLE_RUNTIME, peopleRuntimesDeclaring, readPinnedMetadata } = await import(
+        "./metadata-harness.js"
+    );
 
     /** Local hex helpers, deliberately not the ones the code under test uses. */
     const hex = (bytes: Uint8Array) =>
@@ -400,20 +402,9 @@ if (import.meta.vitest) {
         return out;
     };
 
-    const blob = (name: string) =>
-        new Uint8Array(
-            readFileSync(
-                new URL(`../../descriptors/.papi/metadata/${name}.scale`, import.meta.url),
-            ),
-        );
-    // The chain the two-transaction lite flow ran live on (spec 1000036).
-    const PREVIEWNET = blob("previewnet_individuality");
-    const PASEO = blob("paseo_individuality");
-    // A frozen older People runtime (people-paseo 2004003) whose proof variants
-    // have no RevisionIndex field: a real negative case.
-    const OLDER_PEOPLE = new Uint8Array(
-        readFileSync(new URL("../fixtures/people-paseo-2004003.scale", import.meta.url)),
-    );
+    // The runtime the tests of the build flow run on; the layout tests below
+    // run on every pinned runtime that declares PeopleLiteAuth.
+    const PASEO = readPinnedMetadata("paseo_individuality");
 
     const ACCOUNT = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY";
     const VALID_AT = 123456;
@@ -434,7 +425,7 @@ if (import.meta.vitest) {
     };
 
     function fakeChain(
-        metadata: Uint8Array = PREVIEWNET,
+        metadata: Uint8Array = PASEO,
         overrides: {
             servedVersions?: number[];
             genesisHash?: string;
@@ -501,89 +492,116 @@ if (import.meta.vitest) {
     ) => buildLiteAliasBindTx(chain, { account: ACCOUNT, createProof, signal });
 
     /**
-     * The whole extrinsic, hand-derived rather than recomputed, so the layout
-     * is pinned and an encoder change is a readable diff. Previewnet's encoding
-     * pipeline (version 1 since runtime 3004000) declares 23 extensions; each
-     * line is one slot's extra in declared order.
+     * The extra a general transaction carries in each slot, by identifier, as
+     * the chain's own codec reads it back. A slot not listed carries None or
+     * unit.
      */
-    const EXPECTED_EXTRAS = [
-        "", // UnitTransactionExtension: unit
-        "00", // VerifyMultiSignature: Disabled — the origin stays None
-        "00", // AsPerson: None
-        "00", // AsProofOfInkParticipant: None
-        "00", // ScoreAsParticipant: None
-        "00", // GameAsInvited: None
-        `01020caabbcc0400000005000000${CONTEXT_HEX}`, // PeopleLiteAuth: Some(AsLiteAliasWithProof)
-        "00", // AsMember: None
-        "00", // AsCoinage: None
-        "00", // AsResources: None
-        "00", // HonourAuth: None
-        "", // AuthorizeCall: unit on this chain
-        "01", // RestrictOrigins: true — a lite alias is a restricted origin
-        "", // CheckNonZeroSender: unit
-        "", // CheckSpecVersion: unit (implicitly signed)
-        "", // CheckTxVersion: unit (implicitly signed)
-        "", // CheckGenesis: unit (implicitly signed)
-        "00", // CheckMortality: immortal
-        "00", // CheckNonce: compact 0, a pass-through for a LiteAlias origin
-        "", // CheckWeight: unit
-        "0000", // ChargeAssetTxPayment: tip 0, no fee asset
-        "00", // CheckMetadataHash: Disabled
-        "", // StorageWeightReclaim: unit
-    ].join("");
+    const EXPECTED_EXTRAS: Record<string, unknown> = {
+        // Disabled leaves the origin None for PeopleLiteAuth to change.
+        VerifyMultiSignature: { type: "Disabled", value: undefined },
+        PeopleLiteAuth: {
+            type: "AsLiteAliasWithProof",
+            value: [PROOF_BYTES, 4, 5, `0x${CONTEXT_HEX}`],
+        },
+        // A lite alias is a restricted origin.
+        RestrictOrigins: true,
+        CheckMortality: { type: "Immortal", value: undefined },
+        // A pass-through for a LiteAlias origin.
+        CheckNonce: 0,
+        ChargeAssetTxPayment: { tip: 0n, asset_id: undefined },
+        CheckMetadataHash: { type: "Disabled", value: undefined },
+    };
 
-    // preamble ++ extensionVersion ++ extras ++ call = 2 + 61 + 3 = 66 bytes,
-    // and compact(66) is the two-byte mode: ((66 << 2) | 0b01) little-endian.
-    // The extension version byte is 1: the pipeline carrying PeopleLiteAuth.
-    const EXPECTED_EXTRINSIC = `0x09014501${EXPECTED_EXTRAS}${hex(CALL_DATA).slice(2)}`;
+    /** The implicit each slot signs, by identifier; a slot not listed signs nothing. */
+    const EXPECTED_IMPLICITS: Record<string, Uint8Array> = {
+        CheckSpecVersion: u32le(SPEC_VERSION),
+        CheckTxVersion: u32le(TX_VERSION),
+        CheckGenesis: bytes(GENESIS),
+        // Immortal, so the era's implicit is the genesis hash too.
+        CheckMortality: bytes(GENESIS),
+        // Option<[u8; 32]>, None while the mode is Disabled.
+        CheckMetadataHash: bytes("00"),
+    };
 
-    describe("buildLiteAliasBindTx", () => {
-        test("encodes the pinned V5 general extrinsic byte for byte", async () => {
-            const { transaction } = await build(fakeChain().chain);
-            expect(hex(transaction)).toBe(EXPECTED_EXTRINSIC);
+    /**
+     * Reads `transaction` back slot by slot with the chain's own codecs: the
+     * pipeline version, each slot's extra and its bytes, and the call data left
+     * after the last slot.
+     */
+    function readGeneralTransaction(pipeline: ExtensionPipeline, transaction: Uint8Array) {
+        const length = compactNumber.dec(transaction);
+        let offset = compactNumber.enc(length).length;
+        expect(transaction.length - offset).toBe(length);
+        expect(transaction[offset]).toBe(0x45);
+        const version = transaction[offset + 1];
+        offset += 2;
+        const slots = pipeline.extensions.map(({ identifier, type }) => {
+            const [encode, decode] = pipeline.codec(type);
+            const value = decode(transaction.slice(offset));
+            const encoded = encode(value);
+            offset += encoded.length;
+            return { identifier, value, encoded };
         });
+        return { version, slots, callData: transaction.slice(offset) };
+    }
 
-        test("previewnet and paseo agree on the encoding", async () => {
-            // Paseo's blob is the descriptor chain's; previewnet's is the chain
-            // the flow was verified on. Same pipeline, same bytes.
-            const onPreviewnet = await build(fakeChain(PREVIEWNET).chain);
-            const onPaseo = await build(fakeChain(PASEO).chain);
-            expect(hex(onPaseo.transaction)).toBe(hex(onPreviewnet.transaction));
-        });
+    describe.each(peopleRuntimesDeclaring(PEOPLE_LITE_AUTH))(
+        "buildLiteAliasBindTx on $network",
+        ({ metadata }) => {
+            const pipeline = readExtensionPipeline(metadata);
 
-        test("requests the proof over the implication after PeopleLiteAuth", async () => {
-            // Hand-derived from the layout, not via buildImplication, so the
-            // two cannot be wrong together: pipeline version, call, the extras
-            // of every slot after PeopleLiteAuth, then their implicits — which
-            // for a general transaction are the runtime version pair and the
-            // genesis hash twice (CheckGenesis, and immortal CheckMortality).
-            let seenMessage: Uint8Array | undefined;
-            await build(fakeChain().chain, async (message) => {
-                seenMessage = message;
-                return RING_PROOF;
+            test("puts each slot's extra in its own slot of a V5 general extrinsic", async () => {
+                const { transaction } = await build(fakeChain(metadata).chain);
+                const read = readGeneralTransaction(pipeline, transaction);
+                expect(read.version).toBe(pipeline.version);
+                expect(
+                    Object.fromEntries(
+                        read.slots.map(({ identifier, value }) => [identifier, value]),
+                    ),
+                ).toEqual(
+                    Object.fromEntries(
+                        pipeline.extensions.map(({ identifier }) => [
+                            identifier,
+                            EXPECTED_EXTRAS[identifier],
+                        ]),
+                    ),
+                );
+                expect(read.callData).toEqual(CALL_DATA);
             });
 
-            // AsMember..HonourAuth None, AuthorizeCall empty, RestrictOrigins
-            // true, CheckMortality immortal, CheckNonce 0, tip 0 and no asset,
-            // CheckMetadataHash disabled.
-            const valuesAfter = bytes(`${"00000000"}01${"00"}${"00"}0000${"00"}`);
-            const implicitsAfter = [
-                u32le(SPEC_VERSION),
-                u32le(TX_VERSION),
-                bytes(GENESIS),
-                bytes(GENESIS),
-                // CheckMetadataHash: Option<[u8; 32]>, None when disabled.
-                bytes("00"),
-            ];
-            expect(hex(seenMessage!)).toBe(
-                hex(
-                    blake2b256(
-                        concatBytes(Uint8Array.of(1), CALL_DATA, valuesAfter, ...implicitsAfter),
+            test("requests the proof over the implication after PeopleLiteAuth", async () => {
+                // Assembled from the slots read back above and the implicit of
+                // each, not via buildImplication, so the two cannot be wrong
+                // together: pipeline version, call, the extras of every slot
+                // after PeopleLiteAuth, then their implicits.
+                let seenMessage: Uint8Array | undefined;
+                const { transaction } = await build(fakeChain(metadata).chain, async (message) => {
+                    seenMessage = message;
+                    return RING_PROOF;
+                });
+                const after = readGeneralTransaction(pipeline, transaction).slots.slice(
+                    pipeline.indexOf(PEOPLE_LITE_AUTH) + 1,
+                );
+                expect(hex(seenMessage!)).toBe(
+                    hex(
+                        blake2b256(
+                            concatBytes(
+                                Uint8Array.of(pipeline.version),
+                                CALL_DATA,
+                                ...after.map(({ encoded }) => encoded),
+                                ...after.map(
+                                    ({ identifier }) =>
+                                        EXPECTED_IMPLICITS[identifier] ?? new Uint8Array(),
+                                ),
+                            ),
+                        ),
                     ),
-                ),
-            );
-        });
+                );
+            });
+        },
+    );
 
+    describe("buildLiteAliasBindTx", () => {
         test("takes valid_at_block from the finalized block, which the pallet requires", async () => {
             const { chain, txCalls, numberAt } = fakeChain();
             const { validAtBlock } = await build(chain);
@@ -640,14 +658,14 @@ if (import.meta.vitest) {
             await build(preferred.chain);
             expect(preferred.metadataRequests).toEqual([16]);
 
-            const fallback = fakeChain(PREVIEWNET, { servedVersions: [15] });
+            const fallback = fakeChain(PASEO, { servedVersions: [15] });
             const { transaction } = await build(fallback.chain);
             expect(fallback.metadataRequests).toEqual([16, 15]);
-            expect(hex(transaction)).toBe(EXPECTED_EXTRINSIC);
+            expect(hex(transaction)).toBe(hex((await build(preferred.chain)).transaction));
         });
 
         test("throws this package's error when no metadata version is served", async () => {
-            const { chain } = fakeChain(PREVIEWNET, { servedVersions: [] });
+            const { chain } = fakeChain(PASEO, { servedVersions: [] });
             await expect(build(chain)).rejects.toThrow(ProductIndividualityError);
             await expect(build(chain)).rejects.toThrow(/metadata/);
         });
@@ -663,7 +681,7 @@ if (import.meta.vitest) {
         });
 
         test("throws on a malformed genesis hash before requesting a proof", async () => {
-            const { chain } = fakeChain(PREVIEWNET, { genesisHash: "0xcdcd" });
+            const { chain } = fakeChain(PASEO, { genesisHash: "0xcdcd" });
             const createProof = vi.fn<CreateRingVRFProof>(async () => RING_PROOF);
             await expect(build(chain, createProof)).rejects.toThrow(ProductIndividualityError);
             expect(createProof).not.toHaveBeenCalled();
@@ -697,7 +715,9 @@ if (import.meta.vitest) {
             // The older runtime declares the proof variants without RevisionIndex.
             // The round trip through the chain's own codec turns that into a
             // clear error instead of a wrong encoding that looks valid.
-            await expect(build(fakeChain(OLDER_PEOPLE).chain)).rejects.toThrow(AsPersonError);
+            await expect(build(fakeChain(OLDER_PEOPLE_RUNTIME).chain)).rejects.toThrow(
+                AsPersonError,
+            );
         });
 
         test("aborting while the proof is in flight throws instead of encoding", async () => {
