@@ -10,7 +10,7 @@ START
 ├─ Need to connect to Polkadot chains?
 │  YES → @parity/product-sdk-chain-client + polkadot-api (always required)
 │  │
-│  ├─ Want zero-config for a known environment (paseo/polkadot/kusama)?
+│  ├─ Want zero-config for a known environment (polkadot/paseo/previewnet/devnet)?
 │  │  YES → getChainAPI("paseo") — built-in descriptors
 │  │
 │  └─ Need custom chains or minimal bundle?

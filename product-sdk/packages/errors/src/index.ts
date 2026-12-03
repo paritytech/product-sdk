@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * @parity/product-sdk-errors — the cross-package `SdkError` marker for the
- * `@parity/product-sdk` family.
+ * `@parity/product-sdk` family, and the parser for PAPI's runtime entry errors
+ * the packages report in their own error classes.
  *
  * This is intentionally separate from the generic `@parity/result` package:
  * `@parity/result` is a domain-agnostic `Result` primitive (safe to embed
@@ -11,6 +12,9 @@
  *
  * @packageDocumentation
  */
+
+export { parseChainEntryError } from "./chain-entry.js";
+export type { ChainEntryFailure } from "./chain-entry.js";
 
 /**
  * Structural marker implemented by every `@parity/product-sdk-*` base error.

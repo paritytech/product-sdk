@@ -7,7 +7,8 @@ PAPI-generated chain descriptors for the Polkadot ecosystem. These provide fully
 | Chain | Import Path | Network |
 |-------|-------------|---------|
 | Polkadot Asset Hub | `@parity/product-sdk-descriptors/polkadot-asset-hub` | Production |
-| Kusama Asset Hub | `@parity/product-sdk-descriptors/kusama-asset-hub` | Production |
+| Polkadot Bulletin | `@parity/product-sdk-descriptors/polkadot-bulletin` | Production |
+| Polkadot Individuality | `@parity/product-sdk-descriptors/polkadot-individuality` | Production |
 | Paseo Asset Hub | `@parity/product-sdk-descriptors/paseo-asset-hub` | Testnet |
 | Paseo Bulletin | `@parity/product-sdk-descriptors/paseo-bulletin` | Testnet |
 | Paseo Individuality | `@parity/product-sdk-descriptors/paseo-individuality` | Testnet |
@@ -33,6 +34,17 @@ generation time** (fetching metadata, pinning `genesis`/`codeHash`). At runtime 
 SDK never dials these URLs: all connections route through the host container, which
 selects the RPC endpoint for a given genesis hash. There is no standalone (non-host)
 transport path in the SDK.
+
+## Trinity stacks
+
+`.trinity/` contains a signed copy of each network's [Trinity stack descriptor](https://github.com/paritytech/trinity-user-agents/blob/main/docs/rfcs/trinity-stack-descriptor.md): `polkadot`, `paseo-next-v2` (the `paseo-*` chains), `previewnet` and `pcf-devnet` (the `devnet-*` chains). `pnpm build` verifies each copy against the key in its link and writes two modules from them:
+
+- `@parity/product-sdk-descriptors/stacks` exports `ENVIRONMENTS` (`polkadot`, `paseo`, `previewnet`, `devnet`), the `Environment` type, `environmentOfGenesis(role, genesisHash)`, and, keyed by environment: `STACK_NAMES`, the name of its stack; `STACK_GENESIS`, the genesis hash of its `AssetHub`, `People` and `Bulletin` chains; `STACK_BULLETIN_RPCS`, its Bulletin RPC endpoints; `STACK_TLDS`, its dotNS TLD; and `STACK_DOTNS`, its dotNS contract addresses. These are plain values, so a bundle that imports them does not load a descriptor reader.
+- `@parity/product-sdk-descriptors/stacks/signed` exports `stacks`, the module `trinity-stack generate` writes: each stack's pointer and signed descriptor by stack name, for a host that runs a stack. Its types come from `@parity/trinity-stack`, an optional peer dependency that a consumer of this subpath installs.
+
+The build fails when a chain's pinned `genesis` differs from its stack's: `chains/<environment>-<chain>/.papi/polkadot-api.json` is compared with the stack's `AssetHub` (`asset-hub`), `Bulletin` (`bulletin`) or `People` (`individuality`) chain.
+
+`pnpm stacks:update` fetches each stack from its link and writes a newer signed copy when there is one; it exits 2 when a copy changed. `pnpm exec trinity-stack add <name>` adds a known stack.
 
 ## Usage
 
@@ -75,36 +87,36 @@ pnpm build
 
 ## Adding a New Chain
 
-1. Create a new directory under `chains/`:
+1. Create a directory under `chains/` called `<environment>-<chain>`, where `<chain>` is `asset-hub`, `bulletin` or `individuality`, so the build can check its genesis against the environment's stack:
    ```bash
-   mkdir -p chains/new-chain/.papi
+   mkdir -p chains/polkadot-bulletin/.papi
    ```
 
-2. Create the PAPI config file `chains/new-chain/.papi/polkadot-api.json`:
+2. Create the PAPI config file `chains/polkadot-bulletin/.papi/polkadot-api.json`:
    ```json
    {
      "version": 0,
      "descriptorPath": "generated",
      "entries": {
-       "new_chain": {
-         "wsUrl": "wss://new-chain-rpc.example.com",
-         "metadata": "../../.papi/metadata/new_chain.scale"
+       "polkadot_bulletin": {
+         "wsUrl": "wss://bulletin-rpc.polkadot.io",
+         "metadata": "../../.papi/metadata/polkadot_bulletin.scale"
        }
      }
    }
    ```
 
-3. Create `chains/new-chain/tsconfig.json` (copy from an existing chain)
+3. Copy `package.json`, `tsconfig.json`, `generated/.gitignore` and `generated/package.json` from an existing chain, and set the chain name in `package.json`.
 
-4. Add the export to the main `package.json`:
+4. Add the export to the main `package.json`, and the chain to `CHAINS` in `scripts/build.sh`:
    ```json
-   "./new-chain": {
-     "types": "./chains/new-chain/generated/new_chain.d.ts",
-     "default": "./chains/new-chain/generated/new_chain.js"
+   "./polkadot-bulletin": {
+     "types": "./chains/polkadot-bulletin/generated/dist/index.d.ts",
+     "import": "./chains/polkadot-bulletin/generated/dist/index.js"
    }
    ```
 
-5. Run `pnpm generate` to fetch metadata and generate descriptors
+5. Fetch the metadata and pin `genesis` and `codeHash` from the chain directory with `npx papi update polkadot_bulletin --config .papi/polkadot-api.json --skip-codegen`, restore the four-space indentation from `product-sdk/` with `npx biome format --write packages/descriptors/chains/*/.papi/polkadot-api.json`, then run `pnpm build`.
 
 ## Detecting Drift
 
@@ -112,15 +124,15 @@ PAPI's bundled type bindings are a frozen snapshot of the metadata `papi update`
 
 The [`product-sdk: Descriptors drift`](../../../.github/workflows/product-sdk-descriptors-drift.yml) workflow catches this before E2E does. It runs daily, connects to each chain's RPC via `papi update --skip-codegen`, and compares the live `codeHash` and `genesis` against what's pinned in `chains/*/.papi/polkadot-api.json`.
 
-On drift it opens (or updates in place) a single tracking issue labeled `descriptors-drift`. On a fully-clean run it closes the issue.
+When a chain drifts, the workflow opens a PR from the `auto/descriptors-refresh` branch that re-pins every drifting chain, rebuilds the bindings and adds a patch changeset. The PR body lists each drifting chain with its old and new `genesis` or `codeHash`, the chains whose RPC did not respond, and the files that still hardcode a reset chain's old genesis.
 
-### What to do when the auto-issue fires
+When the package has signed stack copies under `.trinity/`, each run also refreshes them with `pnpm stacks:update`, so a stack change alone, such as a new RPC endpoint or rotated dotNS addresses, opens the same refresh PR. A stack that fails to update is listed like a chain whose RPC did not respond.
 
-1. `cd packages/descriptors`
-2. In each drifted chain directory, run `npx papi update <entry> --config .papi/polkadot-api.json --skip-codegen`. It fetches fresh metadata from the chain RPC and rewrites that chain config and its `.scale` blob. `pnpm generate` does not do this, because it reads the pinned `.scale`.
-3. `rm -rf chains/<chain>/generated/dist` for each refreshed chain, then `pnpm build`, which regenerates the TypeScript bindings under `chains/*/generated/dist/`
-4. `git diff packages/descriptors/` — verify nothing else changed unexpectedly
-5. `pnpm changeset` — add a `@parity/product-sdk-descriptors: patch` entry (or `minor` if the runtime added new pallets or changed decode shape)
-6. Open a PR. Run `pnpm test:e2e` against the regenerated bindings before merging — drift sometimes hides a real consumer-side break (e.g. a pallet rename)
+### Before merging a refresh PR
 
-The workflow will close the tracking issue automatically on the next scheduled run once every chain is clean.
+1. If the PR body reports that the bindings fail to build, the runtime change needs code changes: push them to the PR branch.
+2. Update the files the PR body lists for a reset chain's old genesis.
+3. CI runs `E2E Tests` on the PR, but it isn't a required check, so confirm that `E2E Tests` and `product-sdk: Build`, including its Typecheck step, are green before merging. When one of them is red, push the consumer fix to the PR branch, since drift can hide a break such as a renamed pallet.
+4. If a runtime added pallets or changed a decode shape, bump the changeset to `minor` and list `@parity/product-sdk` as `minor` too.
+
+Scheduled runs leave the branch alone while its PR is open, so fixes pushed to it stay. Merging or closing the PR resumes them. Running the workflow by hand rebuilds the branch from `main` and drops anything pushed to it. A run without drift closes an open refresh PR, for example after `main` was re-pinned in another PR, unless the PR changes a chain or stack copy that the run could not probe.

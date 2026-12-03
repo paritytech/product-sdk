@@ -30,7 +30,7 @@
  * property honest: if `IndividualityChain` ever stopped constraining, the
  * `@ts-expect-error` would report as unused and this file would fail.
  */
-import type { getChainAPI } from "@parity/product-sdk-chain-client";
+import type { AnyPresetClient, getChainAPI } from "@parity/product-sdk-chain-client";
 import type {
     RingLocation as HostRingLocation,
     RingVRFProof as HostRingVRFProof,
@@ -59,6 +59,7 @@ import type {
     PapiIndividualityChain,
     ParticipantWatchChain,
     PlayerWatchChain,
+    PlayersEntry as SdkPlayersEntry,
     PrizeStatusChain,
     RegisterChain,
     RegistrationEligibilityChain,
@@ -140,7 +141,7 @@ type DevnetPredatesTheGameContract = Assert<DevnetClient extends GameChain ? fal
 
 // `GamePlayersChain` is the opt-in half of the game read (`players`), typed
 // separately so a caller who never asks about a player keeps the narrower
-// contract. Both game-capable chains carry `Game.Players`.
+// contract. It reads through the raw client, which both chain shapes carry.
 type PaseoSatisfiesPlayersContract = Assert<PaseoClient extends GamePlayersChain ? true : false>;
 type PreviewnetSatisfiesPlayersContract = Assert<
     PreviewnetClient extends GamePlayersChain ? true : false
@@ -150,7 +151,10 @@ type PreviewnetSatisfiesPlayersContract = Assert<
 // where the chain-client shape puts it, or every contract above would be
 // satisfied by `getChainAPI` and none by a self-connected product.
 type FromPapiSatisfiesContracts = Assert<
-    PapiIndividualityChain<PaseoClient["individuality"]> extends IndividualityChain &
+    PapiIndividualityChain<
+        PaseoClient["individuality"],
+        PaseoClient["raw"]["individuality"]
+    > extends IndividualityChain &
         AirdropChain &
         GameChain &
         GamePlayersChain &
@@ -161,6 +165,10 @@ type FromPapiSatisfiesContracts = Assert<
         WatchChains
         ? true
         : false
+>;
+// A bare block source lacks the unsafe API the player reads use.
+type BlockSourceFailsPlayersContract = Assert<
+    PapiIndividualityChain<PaseoClient["individuality"]> extends GamePlayersChain ? false : true
 >;
 
 // Storage is the only way either chain resolves a suffix since the re-pin, so the
@@ -624,8 +632,9 @@ type MembersTakesTwoKeys = Assert<
     MembersKey extends [unknown, unknown, ...unknown[]] ? true : false
 >;
 
-// `Game.Players`: the variant spelling the read keys by, and the one field it uses.
-// Sibling reads got exactly these pins.
+// `Game.Players`: the variant spelling the read keys by. The read goes through the
+// unsafe API, which PAPI leaves untyped, so the typed entry stands in for it: the
+// same methods, emissions and key, and a value `toPlayerRegistrationState` decodes.
 type PlayersEntry = PaseoClient["individuality"]["query"]["Game"]["Players"];
 type PlayersKey = Parameters<PlayersEntry["getValue"]>[0];
 type PlayersKeyIsAccountOrPerson = Assert<
@@ -634,8 +643,12 @@ type PlayersKeyIsAccountOrPerson = Assert<
 type RejectsAliasSpelling = Assert<
     { type: "Alias"; value: string } extends PlayersKey ? false : true
 >;
-type PlayersValue = NonNullable<Awaited<ReturnType<PlayersEntry["getValue"]>>>;
-type PlayersHasRegistered = Assert<"registered" extends keyof PlayersValue ? true : false>;
+type PaseoPlayersMatchUnsafeEntry = Assert<PlayersEntry extends SdkPlayersEntry ? true : false>;
+type PreviewnetPlayersMatchUnsafeEntry = Assert<
+    PreviewnetClient["individuality"]["query"]["Game"]["Players"] extends SdkPlayersEntry
+        ? true
+        : false
+>;
 
 type PaseoSatisfiesRegisterContract = Assert<PaseoClient extends RegisterChain ? true : false>;
 type PreviewnetSatisfiesRegisterContract = Assert<
@@ -674,6 +687,31 @@ type ThresholdValue = Awaited<ReturnType<ScoreStorage["PersonhoodThreshold"]["ge
 type ThresholdIsNotOptional = Assert<undefined extends ThresholdValue ? false : true>;
 type ParticipantsValue = Awaited<ReturnType<ScoreStorage["Participants"]["getValue"]>>;
 type ParticipantsIsOptional = Assert<undefined extends ParticipantsValue ? true : false>;
+
+// Polkadot People doesn't run the testnet-only pallets, so a read that uses one
+// must not type-check against `getChainAPI("polkadot")`.
+type PolkadotClient = Awaited<ReturnType<typeof getChainAPI<"polkadot">>>;
+type PolkadotSatisfiesConsumers = Assert<PolkadotClient extends ConsumersChain ? true : false>;
+type PolkadotHasSuffixStorage = Assert<PolkadotClient extends NetworkSuffixChain ? true : false>;
+// @ts-expect-error Polkadot People has no Score pallet, which the personhood batch reads
+type PolkadotLacksScore = Assert<PolkadotClient extends IndividualityChain ? true : false>;
+// @ts-expect-error Polkadot People has no Game pallet
+type PolkadotLacksGame = Assert<PolkadotClient extends GameChain ? true : false>;
+// @ts-expect-error Polkadot People has no Airdrop pallet
+type PolkadotLacksAirdrop = Assert<PolkadotClient extends AirdropChain ? true : false>;
+// @ts-expect-error Polkadot People has no PeopleAirdrops pallet
+type PolkadotNoPeopleAirdrops = Assert<PolkadotClient extends PeopleAirdropsChain ? true : false>;
+// @ts-expect-error Polkadot People has no Score pallet
+type PolkadotLacksScoreContext = Assert<PolkadotClient extends ScoreContextChain ? true : false>;
+// @ts-expect-error Polkadot People has no Game pallet to sign up for
+type PolkadotLacksSignUp = Assert<PolkadotClient extends SignUpChain ? true : false>;
+// @ts-expect-error Polkadot People has no roster, which the Game pallet stores
+type PolkadotLacksRoster = Assert<PolkadotClient extends RosterChain ? true : false>;
+// The zero-argument `getChainAPI()` may return any environment's client, Polkadot's included.
+// @ts-expect-error Polkadot People has no Game pallet
+type AnyPresetLacksGame = Assert<AnyPresetClient extends GameChain ? true : false>;
+// @ts-expect-error Polkadot People has no Game pallet, whose players the watch reads
+type PolkadotLacksPlayerWatch = Assert<PolkadotClient extends PlayerWatchChain ? true : false>;
 
 test("the individuality chain contract is asserted at compile time", () => {
     // The type assertions above are the test. This keeps vitest from reporting

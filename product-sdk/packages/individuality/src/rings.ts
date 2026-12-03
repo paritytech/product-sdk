@@ -26,10 +26,15 @@
  * proof leg — the chain would reject it as `InvalidTransaction::Call` with
  * nothing local to read.
  */
-import { err, normalizeError, ok, type Result } from "@parity/result";
+import { err, ok, type Result } from "@parity/result";
 import { bytesToHex, hexToBytes, utf8ToBytes } from "@parity/product-sdk-utils";
 import { PERSONHOOD_PRODUCT_NAME, personhoodContext } from "./contexts.js";
-import { IndividualityDecodeError, ProductIndividualityError } from "./errors.js";
+import {
+    IndividualityDecodeError,
+    normalizeChainError,
+    ProductIndividualityError,
+    readConstant,
+} from "./errors.js";
 import { readAt, readPinned, type PinnedChain, type ReadAt } from "./pinned.js";
 import type { FinalizedSnapshot } from "./types.js";
 
@@ -238,7 +243,7 @@ export async function readScoreContext(
     try {
         return ok(await runScoreContextRead(chain, options));
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 
@@ -254,7 +259,9 @@ export async function runScoreContextRead(
 ): Promise<ScoreContext> {
     options.signal?.throwIfAborted();
     const [constant, resolved] = await Promise.all([
-        chain.individuality.constants.Score.score_context(),
+        readConstant("Score.score_context", () =>
+            chain.individuality.constants.Score.score_context(),
+        ),
         resolveSuffix(chain, options, pinned),
     ]);
     if (!CONTEXT_HEX.test(constant)) {
@@ -296,7 +303,7 @@ async function resolveSuffix(
     }
     const constant = chain.individuality.constants.Score.Suffix;
     if (constant !== undefined) {
-        return { tld: SUFFIX_DECODER.decode(await constant()) };
+        return { tld: SUFFIX_DECODER.decode(await readConstant("Score.Suffix", constant)) };
     }
     // Unreachable through the overloads; runScoreContextRead is not as strict.
     throw new ProductIndividualityError("chain publishes no network suffix and none was supplied");
