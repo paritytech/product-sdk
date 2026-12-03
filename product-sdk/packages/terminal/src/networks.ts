@@ -67,14 +67,15 @@ export type TerminalNetworkOption =
     | `https://${string}`
     | `${string}.json`;
 
-const KNOWN_POINTERS = Object.values(TerminalNetworks).map(({ stack }) =>
-    decodeLink(stack.pointer),
-);
+/** Each known stack with its pointer, to find it by key. */
+const KNOWN = (Object.keys(TerminalNetworks) as TerminalNetworkName[]).map((name) => ({
+    pointer: stacks[name].pointer,
+    stack: TerminalNetworks[name].stack,
+}));
 
 /** The known stack signed with `pointer`'s key, as the core receives it. */
 function knownCopy(pointer: Pointer): TerminalStack | undefined {
-    const index = KNOWN_POINTERS.findIndex((known) => known.key === pointer.key);
-    return index === -1 ? undefined : Object.values(TerminalNetworks)[index]!.stack;
+    return KNOWN.find((known) => known.pointer.key === pointer.key)?.stack;
 }
 
 export async function resolveNetwork(
@@ -159,14 +160,14 @@ async function loadStack(source: string): Promise<TerminalStack> {
 
 /** The known stack whose key signs `document`. */
 function signerOf(document: Uint8Array): Pointer | undefined {
-    return KNOWN_POINTERS.find((pointer) => {
+    return KNOWN.find(({ pointer }) => {
         try {
             return open(document, pointer).signed;
         } catch (error) {
             if (isTrinityStackError(error)) return false;
             throw error;
         }
-    });
+    })?.pointer;
 }
 
 function messageOf(error: unknown): string {
