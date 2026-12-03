@@ -87,7 +87,7 @@ pnpm build
 
 ## Adding a New Chain
 
-1. Create a directory under `chains/` named `<environment>-<chain>`, where `<chain>` is `asset-hub`, `bulletin` or `individuality`, so the build can check its genesis against the environment's stack:
+1. Create a directory under `chains/` called `<environment>-<chain>`, where `<chain>` is `asset-hub`, `bulletin` or `individuality`, so the build can check its genesis against the environment's stack:
    ```bash
    mkdir -p chains/polkadot-bulletin/.papi
    ```

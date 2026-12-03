@@ -20,11 +20,8 @@ export interface ChainEntryFailure {
 
 /**
  * The failure an `Incompatible runtime entry Kind(Entry)` or `Runtime entry
- * Kind(Entry) not found` error reports, or `null` for any other value.
- *
- * Matched on message text, because PAPI raises a bare `Error` for both and
- * neither carries a code. A reworded message returns `null`, so a caller falls
- * back to its generic handling.
+ * Kind(Entry) not found` error reports, or `null` for any other value. Matched
+ * on message text, because PAPI raises a bare `Error` without a code for both.
  */
 export function parseChainEntryError(cause: unknown): ChainEntryFailure | null {
     if (!(cause instanceof Error)) return null;

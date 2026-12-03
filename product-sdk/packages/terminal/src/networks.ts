@@ -27,7 +27,7 @@ import { chain } from "@parity/trinity-stack/reader";
 
 const log = createLogger("terminal:networks");
 
-/** A Trinity stack: its link and the signed descriptor it names. */
+/** A Trinity stack: its link and the signed descriptor at its link. */
 export interface TerminalStack {
     /** The stack's link, `polkadotapp://stack?key=0x…&url=…`. */
     pointer: string;
@@ -102,12 +102,9 @@ export async function resolveNetwork(
 }
 
 /**
- * The stack at `value`, a trimmed link, URL or file path. A link is fetched and verified under its key; a
- * descriptor URL or file must verify under a known stack's key and runs under
- * that stack's link. A copy of a known stack newer than the shipped one replaces
- * it; an older copy, a failed fetch or a document the reader rejects leaves the
- * shipped copy in use. Fails on an
- * expired stack.
+ * The stack at `value`: a link verified under its key, or a descriptor URL or
+ * file verified under a known stack's key. A known stack runs its shipped copy
+ * unless the source serves a newer one. Fails on an expired or unsigned stack.
  */
 async function loadStack(value: string): Promise<TerminalStack> {
     let linkPointer: Pointer | undefined;
@@ -277,7 +274,7 @@ if (import.meta.vitest) {
             );
         });
 
-        test("a file that is not there fails naming it", async () => {
+        test("a file that is not there fails with its path", async () => {
             await expect(resolveNetwork("./no-such-stack.json")).rejects.toThrow(
                 /failed to read stack '\.\/no-such-stack\.json'/,
             );
@@ -325,7 +322,7 @@ if (import.meta.vitest) {
             );
         });
 
-        test("a link without a key to a stack no known key signs is refused", async () => {
+        test("a link without a key to a stack no known key signs is rejected", async () => {
             const { url, document } = fork();
             serve(document);
             await expect(

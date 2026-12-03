@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Guards on the pinned deployment table. These check the shape of each
-// network's set, not that it names the live deployment: the values come from
+// network's set, not that it matches the live deployment: the values come from
 // the signed stacks, and `verifyDotNsAddresses` checks them against the chain.
 import { isValidH160 } from "@parity/product-sdk-address";
 import { describe, expect, test } from "vitest";
@@ -20,7 +20,7 @@ describe("DOTNS_ADDRESSES", () => {
     });
 
     test("no two entries of a network share an address", () => {
-        // A stack listing one contract under two roles would still answer every
+        // A stack listing one contract under two roles would still respond to every
         // call, so only the decode would look odd.
         for (const [network, addresses] of networks) {
             const lowercaseAddresses = Object.values(addresses).map((address) =>

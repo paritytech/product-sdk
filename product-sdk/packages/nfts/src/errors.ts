@@ -94,8 +94,8 @@ export class NftsIdError extends ProductNftsError {
 }
 
 /**
- * An entry a read needs, a storage entry or a runtime API, cannot be used on
- * the client it was given.
+ * An entry a read uses, a storage entry or a runtime API, cannot be used on the
+ * client passed in.
  *
  * Either the descriptors do not carry the entry or the runtime does not, and the
  * message says which. Carries the entry as a field for programmatic handling,
@@ -118,7 +118,7 @@ export class NftsChainEntryError extends ProductNftsError {
 }
 
 function subject({ kind, entry }: ChainEntryFailure): string {
-    return entry === null ? "An entry this read needs" : `${kind} entry ${entry}`;
+    return entry === null ? "An entry this read uses" : `${kind} entry ${entry}`;
 }
 
 /**
@@ -208,7 +208,7 @@ if (import.meta.vitest) {
             const error = matchChainEntryError(new Error("Incompatible runtime entry Storage("));
             expect(error).toBeInstanceOf(NftsChainEntryError);
             expect(error?.entry).toBeNull();
-            expect(error?.message).toContain("An entry this read needs");
+            expect(error?.message).toContain("An entry this read uses");
         });
 
         test("an unrelated error is left alone", () => {

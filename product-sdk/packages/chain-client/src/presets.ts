@@ -153,20 +153,23 @@ function resolveEnvironment(
         }
         return env;
     }
-    const discovered = discovery.chains.AssetHub;
-    const matched = discovered ? environmentOfGenesis("AssetHub", discovered) : undefined;
+    const hostAssetHub = discovery.chains.AssetHub;
+    const hostEnvironment = hostAssetHub
+        ? environmentOfGenesis("AssetHub", hostAssetHub)
+        : undefined;
     if (env) {
-        if (matched && matched !== env) throw new EnvironmentMismatchError(env, discovery.network);
+        if (hostEnvironment && hostEnvironment !== env)
+            throw new EnvironmentMismatchError(env, discovery.network);
         // No match means the host's asset hub is unknown. Descriptor
         // validation below reports that as a genesis mismatch.
         return env;
     }
-    if (!matched) {
+    if (!hostEnvironment) {
         throw new Error(
             `getChainAPI: no bundled descriptors match the host's chains (network "${discovery.network}"); pass an explicit environment.`,
         );
     }
-    return matched;
+    return hostEnvironment;
 }
 
 /**

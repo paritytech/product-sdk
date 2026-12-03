@@ -126,7 +126,7 @@ export interface CreateFakeContractRuntimeOptions {
     /** Called with the extrinsic `.tx()` / `.prepare()` builds. */
     onCall?: (call: BuiltContractCall) => void;
     /**
-     * The genesis hash `api.query.System.BlockHash.getValue(0)` answers, as a
+     * The genesis hash `api.query.System.BlockHash.getValue(0)` returns, as a
      * real chain's API does, so code that tells networks apart by genesis can
      * run against the fake. Omitted, the fake has no `System` storage.
      */
@@ -290,7 +290,7 @@ if (import.meta.vitest) {
             expect(runtime.calls[0]?.functionName).toBe("balanceOf");
         });
 
-        test("answers System.BlockHash(0) with the genesis hash it was given, and has no System without one", async () => {
+        test("returns the genesis hash passed in from System.BlockHash(0), and has no System without one", async () => {
             const genesisHash = `0x${"ab".repeat(32)}`;
             type GenesisApi = {
                 query: { System?: { BlockHash: { getValue(block: number): Promise<string> } } };

@@ -173,7 +173,7 @@ export async function resolveDotNsAddresses(
     opts: DotNsClientOptions,
 ): Promise<Result<DotNsAddresses, DotNsError>> {
     // Cache the walk or the network, not the merged set: two callers differing
-    // only in their overrides must share one read and still each get their own answer.
+    // only in their overrides must share one read and still each get their own result.
     if (opts.addressSource !== "discovered") {
         // A caller that passes every address needs no network, so a chain that is
         // no known network's, such as a fork, still works.

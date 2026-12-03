@@ -1,16 +1,9 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Writes `stacks/generated/values.js` from the signed stack copies in `.trinity/`,
- * which `trinity-stack add` and `trinity-stack update` manage, as the module
- * `trinity-stack generate` bundles them in: per environment,
- * each chain's genesis hash, the Bulletin RPCs, the TLD and the dotNS addresses,
- * as plain values a browser bundle can carry.
- *
- * Fails when a copy does not verify under its link's key, is past `expiresAt`,
- * lacks a chain an environment uses, or when a chain's pinned `genesis` in
- * `chains/<environment>-<chain>/.papi/polkadot-api.json` differs from the
- * stack's.
+ * Writes `stacks/generated/values.*` from the signed copies in `.trinity/`. Fails
+ * on an unsigned or expired copy, a missing chain or dotNS address, or a pinned
+ * genesis that differs from its stack's.
  */
 import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";

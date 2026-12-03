@@ -4,12 +4,12 @@
  * Errors raised by `@parity/product-sdk-individuality`.
  *
  * `readPersonhoodState` returns a `Result`, so these arrive on the `err`
- * channel rather than as throws. Three kinds reach it:
+ * channel rather than as throws. There are three kinds:
  *
  * - {@link IndividualityDecodeError}, when the chain returns a shape the
  *   descriptor says is impossible.
  * - {@link IndividualityChainEntryError}, when the chain or its descriptors lack
- *   an entry the call needs, naming the entry and the network.
+ *   an entry the call reads, with the entry and the network.
  * - {@link ProductIndividualityError} itself, carrying any other failure as its
  *   `cause`: an unreachable node, an aborted signal, or the pinned block leaving
  *   the follower's window mid-read.
@@ -85,14 +85,12 @@ export class AsPersonError extends ProductIndividualityError {
 }
 
 /**
- * An entry a call needs is not usable on the chain it was given: the runtime
- * does not have it, as on a network that does not run the pallet (Polkadot
- * People runs no `Game`, `Score`, `Airdrop`, `PeopleAirdrops` or `ProofOfInk`),
- * or the descriptors do not carry it. The message says which, and names the
- * entry and, when the client reports it, the network or the chain's name.
+ * An entry a call reads is missing on the chain passed in: its runtime does not
+ * run the pallet, as Polkadot People runs no `Game` or `Score`, or its
+ * descriptors lack it. The message states which, with the entry and the network.
  */
 export class IndividualityChainEntryError extends ProductIndividualityError {
-    /** The entry PAPI named, such as `Game.GameIndex`, or `null` when its message did not. */
+    /** The entry in PAPI's message, such as `Game.GameIndex`, or `null` when it has none. */
     readonly entry: string | null;
     /** The SDK environment whose People chain this is, such as `polkadot`, or `null` when none is. */
     readonly network: Environment | null;
@@ -102,7 +100,7 @@ export class IndividualityChainEntryError extends ProductIndividualityError {
     constructor(failure: ChainEntryFailure, chain: PeopleChainIdentity, options?: ErrorOptions) {
         const subject =
             failure.entry === null
-                ? "An entry this call needs"
+                ? "An entry this call reads"
                 : `${failure.kind} entry ${failure.entry}`;
         const where =
             chain.network !== null
@@ -177,7 +175,7 @@ if (import.meta.vitest) {
             raw: { individuality: { getChainSpecData: async () => ({ name, genesisHash }) } },
         });
 
-        test("an entry the runtime lacks names the entry and the SDK environment", async () => {
+        test("an entry the runtime lacks reports the entry and the SDK environment", async () => {
             const error = await normalizeChainError(
                 absent,
                 peopleOf(STACK_GENESIS.polkadot.People),
@@ -194,7 +192,7 @@ if (import.meta.vitest) {
         });
 
         test("a chain no environment matches is called by its chain spec name, as is", async () => {
-            // A fork of Polkadot People keeps the name, so the message must not add "People" again.
+            // A fork of Polkadot People has the same name, so the message must not add "People" again.
             const error = (await normalizeChainError(
                 absent,
                 peopleOf(`0x${"00".repeat(32)}`, "Polkadot People"),
@@ -217,7 +215,7 @@ if (import.meta.vitest) {
             ]);
         });
 
-        test("a descriptor that lacks the entry says so, not that the runtime does", async () => {
+        test("a descriptor that lacks the entry reports the descriptors as the cause", async () => {
             const error = await normalizeChainError(
                 new Error("Incompatible runtime entry Tx(Game.report)"),
                 {},
@@ -226,7 +224,7 @@ if (import.meta.vitest) {
             expect((error as IndividualityChainEntryError).network).toBeNull();
         });
 
-        test("a read on a network without the pallet fails naming the entry and the network", async () => {
+        test("a read on a network without the pallet fails with the entry and the network", async () => {
             const { readCurrentGame } = await import("./game-read.js");
             const missing = (entry: string) => async () => {
                 throw new Error(`Runtime entry Storage(Game.${entry}) not found`);
@@ -265,23 +263,23 @@ if (import.meta.vitest) {
             expect(result.error.message).toMatch(/^Storage entry Game\.\w+ does not exist/);
         });
 
-        test("any other error is normalized as before, without asking the chain", async () => {
-            let asked = false;
+        test("any other error is normalized as before, without querying the chain", async () => {
+            let chainQueries = 0;
             const chain = {
                 raw: {
                     individuality: {
                         getChainSpecData: async () => {
-                            asked = true;
+                            chainQueries += 1;
                             return { name: "x", genesisHash: "0x" };
                         },
                     },
                 },
             };
             const error = await normalizeChainError(new Error("node unreachable"), chain);
-            expect([error.constructor, error.message, asked]).toEqual([
+            expect([error.constructor, error.message, chainQueries]).toEqual([
                 ProductIndividualityError,
                 "node unreachable",
-                false,
+                0,
             ]);
         });
     });
