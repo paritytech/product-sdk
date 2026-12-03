@@ -45,11 +45,11 @@ drifted=$(jq -rs 'map(select(.status == "drift") | "`\(.chain)`") | join(", ")' 
                 ':(top,exclude)product-sdk/packages/descriptors' \
                 ':(top,exclude)product-sdk/pending-changesets' \
                 ':(top,exclude,glob)**/CHANGELOG.md') || [[ $? == 1 ]]
+            line="- \`$chain\` was reset to genesis \`$live_gen\` (was \`$pinned_gen\`)"
             if [[ -n "$hardcoded" ]]; then
-                echo "- \`$chain\` was reset to genesis \`$live_gen\` (was \`$pinned_gen\`), and these files still hardcode the old one: $(jq -Rrn '[inputs | "`\(.)`"] | join(", ")' <<< "$hardcoded")."
-            else
-                echo "- \`$chain\` was reset to genesis \`$live_gen\` (was \`$pinned_gen\`)."
+                line+=", and these files still hardcode the old one: $(jq -Rrn '[inputs | "`\(.)`"] | join(", ")' <<< "$hardcoded")"
             fi
+            echo "$line."
         done
     jq -r '
         select(.status == "unreachable")
