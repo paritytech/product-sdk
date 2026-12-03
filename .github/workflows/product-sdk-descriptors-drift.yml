@@ -73,15 +73,35 @@ jobs:
                     echo "::warning::Probing failed for all $TOTAL chains and stacks, so this run doesn't change anything."
                     exit 0
                   fi
-                  if [[ "$DRIFT" == 0 && "$UNREACHABLE" != 0 ]]; then
-                    echo "::error::$UNREACHABLE of $TOTAL chains and stacks could not be probed, see the run summary."
-                    exit 1
-                  fi
                   pr_url=$(gh pr list --head "$BRANCH" --state open --json url,isCrossRepository \
                     --jq 'map(select(.isCrossRepository | not)) | .[0].url // empty')
                   if [[ "$DRIFT" == 0 ]]; then
+                    # An open PR is stale unless it changes a chain or stack copy that
+                    # could not be probed: a one-day RPC failure must not close a PR
+                    # someone pushed fixes to.
+                    stale_pr=$pr_url
+                    if [[ -n "$pr_url" && "$UNREACHABLE" != 0 ]]; then
+                      pr_files=$(gh pr diff "$pr_url" --name-only)
+                      unprobed=$(jq -rs --arg files "$pr_files" '
+                        ($files | split("\n")) as $files
+                        | map(select(.status == "unreachable")
+                            | {name: (.chain // .stack), path: (if .stack
+                                then "product-sdk/packages/descriptors/.trinity/\(.stack).json"
+                                else "product-sdk/packages/descriptors/chains/\(.chain)/" end)}
+                            | select(.path as $path | any($files[]; startswith($path))) | .name)
+                        | join(", ")
+                      ' "$RUNNER_TEMP/drift-report.jsonl")
+                      if [[ -n "$unprobed" ]]; then
+                        echo "::notice::$pr_url changes $unprobed, which could not be probed, so it stays open."
+                        stale_pr=""
+                      fi
+                    fi
+                    echo "stale_pr=$stale_pr" >> "$GITHUB_OUTPUT"
+                    if [[ "$UNREACHABLE" != 0 ]]; then
+                      echo "::error::$UNREACHABLE of $TOTAL chains and stacks could not be probed, see the run summary."
+                      exit 1
+                    fi
                     echo "Every chain matches its pinned runtime and every stack copy is current."
-                    echo "stale_pr=$pr_url" >> "$GITHUB_OUTPUT"
                     exit 0
                   fi
                   if [[ "$GITHUB_EVENT_NAME" == schedule && -n "$pr_url" ]]; then
@@ -91,11 +111,12 @@ jobs:
                   echo "refresh=true" >> "$GITHUB_OUTPUT"
 
     # A refresh PR left open after main was re-pinned some other way would
-    # block every later scheduled refresh.
+    # block every later scheduled refresh. Runs after a failed detect too, which
+    # still reports a stale PR on a partial outage.
     close-stale:
         name: "Close stale descriptors refresh PR"
         needs: detect
-        if: github.ref == 'refs/heads/main' && needs.detect.outputs.stale_pr != ''
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.detect.outputs.stale_pr != '' }}
         runs-on: parity-default
         timeout-minutes: 5
         permissions:
@@ -108,7 +129,7 @@ jobs:
                   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
                   GH_REPO: ${{ github.repository }}
                   STALE_PR: ${{ needs.detect.outputs.stale_pr }}
-              run: gh pr close "$STALE_PR" --comment "Every chain matches its pinned runtime on \`main\` and every stack copy is current, so this refresh is no longer needed."
+              run: gh pr close "$STALE_PR" --comment "Every chain and stack copy this PR changes matches \`main\` now, so this refresh is no longer needed."
 
     refresh:
         name: "Open descriptors refresh PR"
