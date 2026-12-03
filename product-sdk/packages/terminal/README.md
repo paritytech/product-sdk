@@ -10,7 +10,7 @@ The terminal runs the truapi core, the same Rust pairing host every Polkadot hos
 pnpm add @parity/product-sdk-terminal
 ```
 
-Requires Node ≥22, for the global `WebSocket` and `node:worker_threads`. Do not bundle the package into one file: the core's worker and WASM load from files beside it.
+Requires Node ≥22.3, for the global `WebSocket` and `node:worker_threads`. Do not bundle the package into one file: the core's worker and WASM load from files beside it.
 
 ## Quick start
 
@@ -41,7 +41,7 @@ try {
 | Option | Default | |
 |---|---|---|
 | `appId` | required | The product this CLI acts as: a dotNS id ending in `.dot`, `.paseo` or `.testnet`, e.g. `"my-cli.dot"`, or `localhost`. Scopes accounts and storage. |
-| `network` | `"paseo-next-v2"` | A name from `TerminalNetworks`, or your own `{ stack, people, bulletin, assetHub }`: a signed Trinity stack (`pointer` and `descriptor`) and the genesis hash and endpoint of each of its chains. |
+| `network` | `"paseo-next-v2"` | A name from `TerminalNetworks` (`paseo-next-v2`, `previewnet`, `pcf-devnet`, `polkadot`), a `TerminalNetwork` (`{ stack: { pointer, descriptor } }`, a signed Trinity stack), or a stack's `polkadotapp://stack` link, its descriptor URL or a descriptor file path. The core runs only signed stacks, so a descriptor URL or file must be signed by one of the known stacks; any other stack is passed by its link. The chains, their endpoints, the network and the TLD all come from the stack's descriptor. |
 | `storageDir` | `~/.polkadot-apps/<appId>` | This app's own directory. The session lives in `core/` and the product's storage in `product/`, written atomically with mode `0600`. |
 | `hostMetadata` | `{ name: appId }` | Name, version and icon shown on the phone while pairing. |
 | `approvals` | `approveAll` | Answers the core's approval prompts (see below). |
