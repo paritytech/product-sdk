@@ -926,6 +926,9 @@ importers:
       '@parity/product-sdk-crypto':
         specifier: workspace:*
         version: link:../crypto
+      '@parity/product-sdk-descriptors':
+        specifier: workspace:*
+        version: link:../descriptors
       '@parity/product-sdk-errors':
         specifier: workspace:*
         version: link:../errors

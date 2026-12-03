@@ -12,8 +12,8 @@
  *
  * **Names are rooted at the network's TLD, which is per deployment.** It is
  * fixed when `DotnsProtocolRegistry.initialize` runs, has no setter, and is
- * published as `tld()`. `.paseo` on Paseo Asset Hub Next V2, `.test` on
- * Previewnet, and operators can choose others. Every entry point that hashes a
+ * published as `tld()`. `.dot` on Polkadot and devnet, `.paseo` on Paseo Asset
+ * Hub Next V2, `.testnet` on previewnet, and operators can choose others. Every entry point that hashes a
  * name therefore asks the chain first, through {@link resolveTld}, and callers
  * can supply `opts.tld` to skip the read. Hashing under the wrong root returns a
  * node the chain never wrote to, so the failure looks exactly like an
@@ -98,29 +98,30 @@ export interface DotNsClientOptions {
      * from it; convert with `h160ToSs58` from `@parity/product-sdk-address`.
      */
     origin?: SS58String;
-    /** `DotnsRegistry` address. Defaults to the deployed set, which is the same on every network. */
+    /** `DotnsRegistry` address. Defaults to the one of the address source. */
     registryAddress?: HexString;
-    /** `DotnsReverseResolver` address. Defaults to the deployed set. */
+    /** `DotnsReverseResolver` address. Defaults to the one of the address source. */
     reverseResolverAddress?: HexString;
-    /** `DotnsResolver` address (writes: setDotNsRecord). Defaults to Paseo AH. */
+    /** `DotnsResolver` address (writes: setDotNsRecord). Defaults to the one of the address source. */
     resolverAddress?: HexString;
-    /** `DotnsRegistrarController` address (registration). Defaults to Paseo AH. */
+    /** `DotnsRegistrarController` address (registration). Defaults to the one of the address source. */
     registrarControllerAddress?: HexString;
-    /** `PopRules` address (registration price). Defaults to Paseo AH. */
+    /** `PopRules` address (registration price). Defaults to the one of the address source. */
     popRulesAddress?: HexString;
     /**
      * `DotnsProtocolRegistry` address, the contract holding this network's TLD.
-     * Defaults to Paseo AH — and the address is the same on every network, since
-     * the whole set is CREATE3-deterministic.
+     * Defaults to the one of the address source.
      */
     protocolRegistryAddress?: HexString;
     /**
      * Where the addresses come from. `"pinned"` (the default) uses the
-     * {@link DOTNS_ADDRESSES} table; `"discovered"` walks the gateway on the
-     * chain `runtime` points at, so nothing is trusted from this bundle.
+     * {@link DOTNS_ADDRESSES} set of the network whose Asset Hub `runtime` is
+     * connected to, found by its genesis hash, and fails with `UnknownNetwork`
+     * on any other chain; `"discovered"` walks the gateway on the chain
+     * `runtime` points at, so nothing is trusted from this bundle.
      *
-     * Pinned is the default because the table is currently correct and a walk
-     * costs four round trips on the first call. Discovery is the honest choice
+     * Pinned is the default because it costs one genesis read per runtime,
+     * where a walk costs four round trips on the first call. Discovery is the honest choice
      * once a deployment has moved, and its trust root is
      * `DotnsGateway.DispatcherAddress` — a governance-set value on the chain the
      * caller already trusts for every name read. Per-field address overrides win
@@ -236,7 +237,7 @@ function isEmptyRevert(value: unknown): boolean {
  *     compile-time constant and `.dot` was the only value it could hold, so
  *     this is the one case where the fallback is provably right rather than
  *     merely plausible. No live deployment is known to still take this
- *     branch: Previewnet was cited for it, but reports `.test`;
+ *     branch;
  *   - anything else → `err`. A dispatch failure, a revert carrying a reason, an
  *     undecodable answer, or a TLD we cannot use.
  *
