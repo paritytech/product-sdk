@@ -30,7 +30,7 @@
  * property honest: if `IndividualityChain` ever stopped constraining, the
  * `@ts-expect-error` would report as unused and this file would fail.
  */
-import type { getChainAPI } from "@parity/product-sdk-chain-client";
+import type { AnyPresetClient, getChainAPI } from "@parity/product-sdk-chain-client";
 import type {
     RingLocation as HostRingLocation,
     RingVRFProof as HostRingVRFProof,
@@ -707,6 +707,9 @@ type PolkadotLacksScoreContext = Assert<PolkadotClient extends ScoreContextChain
 type PolkadotLacksSignUp = Assert<PolkadotClient extends SignUpChain ? true : false>;
 // @ts-expect-error Polkadot People has no roster, which the Game pallet stores
 type PolkadotLacksRoster = Assert<PolkadotClient extends RosterChain ? true : false>;
+// The zero-argument `getChainAPI()` may return any environment's client, Polkadot's included.
+// @ts-expect-error Polkadot People has no Game pallet
+type AnyPresetLacksGame = Assert<AnyPresetClient extends GameChain ? true : false>;
 // @ts-expect-error Polkadot People has no Game pallet, whose players the watch reads
 type PolkadotLacksPlayerWatch = Assert<PolkadotClient extends PlayerWatchChain ? true : false>;
 

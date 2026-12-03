@@ -8,7 +8,7 @@ Create a chain client for a preset environment with zero configuration.
 
 ```typescript
 // Derive the environment from the host via chain discovery
-async function getChainAPI(): Promise<ChainClient<PresetChains<"paseo">>>
+async function getChainAPI(): Promise<AnyPresetClient>
 // Or pin it explicitly
 async function getChainAPI<E extends Environment>(env: E): Promise<ChainClient<PresetChains<E>>>
 ```
@@ -17,8 +17,9 @@ async function getChainAPI<E extends Environment>(env: E): Promise<ChainClient<P
 - `env` - Environment name: `"polkadot"`, `"paseo"`, `"previewnet"` or `"devnet"`. Omit it to
   derive the environment from the host, by matching the host's asset hub genesis hash
   against the bundled descriptors. The zero-arg form is the recommended path inside a
-  container; it is typed with the `"paseo"` shape, while the descriptors loaded at
-  runtime always follow the host.
+  container. It is typed as `AnyPresetClient`, the client of any environment, so only
+  what every environment has type-checks: a read only some networks run, such as `Game`,
+  needs an explicit environment such as `getChainAPI("paseo")`.
 
 **Returns:** A `ChainClient` with typed APIs for all chains in the environment.
 

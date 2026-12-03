@@ -11,7 +11,7 @@ The SDK supports four environments, each with its own set of chains, read from t
 | **previewnet** (a step ahead of paseo) | Yes | Yes | Yes |
 | **devnet** (public Paseo testnet) | Yes | Yes | Yes |
 
-> **Polkadot People runs no `Game`, `Score`, `Airdrop`, `PeopleAirdrops` or `ProofOfInk` pallet.** `getChainAPI("polkadot")` is typed from Polkadot's own descriptors, so an individuality read that uses one of them does not compile against it, and at runtime such a read fails with `IndividualityChainEntryError`, with the entry and the network.
+> **Polkadot People runs no `Game`, `Score`, `Airdrop`, `PeopleAirdrops` or `ProofOfInk` pallet.** `getChainAPI("polkadot")` is typed from Polkadot's own descriptors and `getChainAPI()` as any environment's client, so an individuality read that uses one of them does not compile against either. A read from `@parity/product-sdk-individuality` that still reaches such a chain at runtime fails with `IndividualityChainEntryError`, with the entry and the network; a direct read through the typed API throws polkadot-api's own error.
 
 Each environment's genesis hashes, Bulletin RPC endpoints, dotNS TLD and dotNS addresses come from its signed stack, exported by `@parity/product-sdk-descriptors/stacks` (`STACK_GENESIS`, `STACK_BULLETIN_RPCS`, `STACK_TLDS`, `STACK_DOTNS`). `BULLETIN_RPCS` from `@parity/product-sdk-host` lists the Bulletin endpoints per environment.
 

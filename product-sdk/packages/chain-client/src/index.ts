@@ -22,7 +22,7 @@ export { createChainClient, destroyAll, getClient, isConnected } from "./clients
 
 // Preset environments — zero-config path with built-in descriptors
 export { getChainAPI } from "./presets.js";
-export type { Environment, PresetChains } from "./presets.js";
+export type { AnyPresetClient, Environment, PresetChains } from "./presets.js";
 
 // Types
 export type { ChainClient, ChainClientConfig, ChainEntry } from "./types.js";

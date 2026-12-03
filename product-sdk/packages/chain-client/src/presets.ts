@@ -74,6 +74,12 @@ type PresetDescriptors = {
     };
 };
 
+/**
+ * What the zero-argument {@link getChainAPI} returns: the host picks the
+ * environment, so only what every environment has type-checks.
+ */
+export type AnyPresetClient = { [E in Environment]: ChainClient<PresetChains<E>> }[Environment];
+
 /** The chain shape returned by {@link getChainAPI} for a given environment. */
 export type PresetChains<E extends Environment> = PresetDescriptors[E];
 
@@ -212,11 +218,10 @@ function validateDescriptorGenesis(
  * `assetHub`, `bulletin`, and `individuality` chain keys.
  *
  * When called with no argument, the environment is derived from the host via
- * chain discovery. This is the recommended mode inside a
- * container. The zero-arg form is typed with the "paseo" shape, and runtime
- * descriptors always match the host's actual network. It needs a host that
- * serves discovery: outside a container, or on a host that predates it, the
- * zero-arg form throws and the environment has to be passed explicitly.
+ * chain discovery. This is the recommended mode inside a container. The client
+ * is typed as {@link AnyPresetClient}, so a read only some networks run, such as
+ * `Game`, needs an explicit environment. It needs a host that serves discovery:
+ * outside a container, or on a host that predates it, the zero-arg form throws.
  *
  * An explicit environment that disagrees with the host's network throws
  * {@link EnvironmentMismatchError}. A bundled asset hub descriptor whose
@@ -254,7 +259,7 @@ function validateDescriptorGenesis(
  * client.destroy();
  * ```
  */
-export async function getChainAPI(): Promise<ChainClient<PresetChains<"paseo">>>;
+export async function getChainAPI(): Promise<AnyPresetClient>;
 export async function getChainAPI<E extends Environment>(
     env: E,
 ): Promise<ChainClient<PresetChains<E>>>;
