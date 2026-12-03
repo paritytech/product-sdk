@@ -147,6 +147,7 @@ export async function readConstant<T>(entry: string, read: () => Promise<T>): Pr
  * through `normalizeError`.
  */
 export function normalizeIndividualityError(cause: unknown): ProductIndividualityError {
+    if (cause instanceof ProductIndividualityError) return cause;
     const failure = parseChainEntryError(cause);
     return failure
         ? new IndividualityChainEntryError(failure, { network: null, chainName: null }, { cause })
@@ -162,6 +163,7 @@ export async function normalizeChainError(
     cause: unknown,
     chain: object,
 ): Promise<ProductIndividualityError> {
+    if (cause instanceof ProductIndividualityError) return cause;
     const failure = parseChainEntryError(cause);
     if (!failure) return normalizeError(cause, ProductIndividualityError);
     const client = (chain as { raw?: { individuality?: unknown } }).raw?.individuality as
@@ -331,6 +333,12 @@ if (import.meta.vitest) {
                 null,
                 "Storage entry Game.GameIndex does not exist in the runtime of this People chain, so this call is not available on that network.",
             ]);
+        });
+
+        test("an error of this package passes through as it is", async () => {
+            const own = new IndividualityDecodeError("Runtime entry Storage(Game.Game) not found");
+            expect(await normalizeChainError(own, {})).toBe(own);
+            expect(normalizeIndividualityError(own)).toBe(own);
         });
 
         test("any other error is normalized as before, without querying the chain", async () => {
