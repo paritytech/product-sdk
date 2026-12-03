@@ -76,11 +76,11 @@ export function withScoreParticipant(signer: CommonSignerTxCreator): CommonSigne
 
 if (import.meta.vitest) {
     const { describe, expect, test, vi } = import.meta.vitest;
-    const { pipelineHelpers, signTx, spyCreator } = await import("./creator-harness.js");
+    const { createPipelineHelpers, signTx, spyCreator } = await import("./creator-harness.js");
     const { readExtensionPipeline } = await import("./as-person-codec.js");
     const { CHECK_NONCE, VERIFY_SIGNATURE } = await import("./origin-extension.js");
     const { AsPersonError } = await import("./errors.js");
-    const { OLDER_PEOPLE_RUNTIME, peopleRuntimesDeclaring, removeExtension } = await import(
+    const { OLDER_PEOPLE_RUNTIME, findPeopleRuntimesDeclaring, removeExtension } = await import(
         "./metadata-harness.js"
     );
     type PapiSignedExtensions = import("./as-person-implication.js").PapiSignedExtensions;
@@ -100,11 +100,12 @@ if (import.meta.vitest) {
         );
     }
 
-    describe.each(peopleRuntimesDeclaring(SCORE_AS_PARTICIPANT))(
+    describe.each(findPeopleRuntimesDeclaring(SCORE_AS_PARTICIPANT))(
         "withScoreParticipant on $network",
         ({ metadata }) => {
             const pipeline = readExtensionPipeline(metadata);
-            const { papiExtensions, decodeSlot, restrictOriginsTrue } = pipelineHelpers(pipeline);
+            const { papiExtensions, decodeSlot, restrictOriginsTrue } =
+                createPipelineHelpers(pipeline);
 
             const sign = async (extensions = papiExtensions()) => {
                 const { signer, calls } = spySigner();
@@ -193,7 +194,7 @@ if (import.meta.vitest) {
                 signTx(
                     withScoreParticipant(signer),
                     CALL_DATA,
-                    pipelineHelpers(readExtensionPipeline(metadata)).papiExtensions(),
+                    createPipelineHelpers(readExtensionPipeline(metadata)).papiExtensions(),
                     metadata,
                 ),
             ).rejects.toThrow(AsPersonError);

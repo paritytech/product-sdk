@@ -196,8 +196,8 @@ export function withAsPerson(
 
 if (import.meta.vitest) {
     const { describe, expect, test, vi } = import.meta.vitest;
-    const { pipelineHelpers, signTx, spyCreator } = await import("./creator-harness.js");
-    const { OLDER_PEOPLE_RUNTIME, peopleRuntimesDeclaring, copyPipeline } = await import(
+    const { createPipelineHelpers, signTx, spyCreator } = await import("./creator-harness.js");
+    const { OLDER_PEOPLE_RUNTIME, findPeopleRuntimesDeclaring, copyPipeline } = await import(
         "./metadata-harness.js"
     );
 
@@ -229,12 +229,12 @@ if (import.meta.vitest) {
         );
     }
 
-    describe.each(peopleRuntimesDeclaring(AS_PERSON))(
+    describe.each(findPeopleRuntimesDeclaring(AS_PERSON))(
         "withAsPerson on $network",
         ({ metadata: METADATA }) => {
             const PIPELINE = readExtensionPipeline(METADATA);
             const { papiExtensions, decodeSlot, restrictOriginsTrue, withRestrictOrigins } =
-                pipelineHelpers(PIPELINE);
+                createPipelineHelpers(PIPELINE);
 
             const sign = async (info: AsPersonInfo, extensions = papiExtensions()) => {
                 const { signer, calls } = spySigner();
@@ -596,7 +596,7 @@ if (import.meta.vitest) {
 
     describe("withAsPerson", () => {
         const METADATA = OLDER_PEOPLE_RUNTIME;
-        const { papiExtensions } = pipelineHelpers(readExtensionPipeline(METADATA));
+        const { papiExtensions } = createPipelineHelpers(readExtensionPipeline(METADATA));
 
         test("passes publicKey and signBytes straight through", async () => {
             const { signer } = spySigner();

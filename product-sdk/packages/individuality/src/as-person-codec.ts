@@ -359,7 +359,7 @@ if (import.meta.vitest) {
     const {
         OLDER_PEOPLE_RUNTIME,
         PINNED_PEOPLE_RUNTIMES,
-        peopleRuntimesDeclaring,
+        findPeopleRuntimesDeclaring,
         removeExtension,
     } = await import("./metadata-harness.js");
 
@@ -419,7 +419,7 @@ if (import.meta.vitest) {
         });
     });
 
-    describe.each(peopleRuntimesDeclaring(AS_PERSON))(
+    describe.each(findPeopleRuntimesDeclaring(AS_PERSON))(
         "encodeAsPersonInfo on $network",
         ({ metadata }) => {
             const pipeline = readExtensionPipeline(metadata);
@@ -509,7 +509,7 @@ if (import.meta.vitest) {
         });
     });
 
-    describe.each(peopleRuntimesDeclaring(AS_PERSON))(
+    describe.each(findPeopleRuntimesDeclaring(AS_PERSON))(
         "encodeChecked on $network",
         ({ metadata }) => {
             const pipeline = readExtensionPipeline(metadata);

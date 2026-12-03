@@ -348,7 +348,7 @@ if (import.meta.vitest) {
     const {
         OLDER_PEOPLE_RUNTIME,
         PINNED_PEOPLE_RUNTIMES,
-        peopleRuntimesDeclaring,
+        findPeopleRuntimesDeclaring,
         removeExtension,
     } = await import("./metadata-harness.js");
     const { AS_PERSON } = await import("./as-person-codec.js");
@@ -438,7 +438,7 @@ if (import.meta.vitest) {
         });
     });
 
-    describe.each(peopleRuntimesDeclaring(AS_PERSON))(
+    describe.each(findPeopleRuntimesDeclaring(AS_PERSON))(
         "withOriginExtension on $network",
         ({ metadata }) => {
             const pipeline = readExtensionPipeline(metadata);

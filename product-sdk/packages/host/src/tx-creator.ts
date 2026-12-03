@@ -222,7 +222,7 @@ function pipelineExtensions(
 if (import.meta.vitest) {
     const { describe, expect, test, vi } = import.meta.vitest;
     const { fromHex, toHex } = await import("./truapi.js");
-    const { FROZEN_EXTENSIONS, PLAIN_EXTENSIONS, runtimeWithPipelines } = await import(
+    const { FROZEN_EXTENSIONS, PLAIN_EXTENSIONS, buildRuntimeWithPipelines } = await import(
         "./metadata-harness.js"
     );
     const { Blake2256, compactNumber, extrinsicFormat } = await import(
@@ -231,7 +231,7 @@ if (import.meta.vitest) {
 
     // A runtime whose version 0 declares the plain account extensions and whose
     // version 1 adds VerifyMultiSignature and the origin ones.
-    const PEOPLE = toHex(runtimeWithPipelines({ 0: PLAIN_EXTENSIONS, 1: FROZEN_EXTENSIONS }));
+    const PEOPLE = toHex(buildRuntimeWithPipelines({ 0: PLAIN_EXTENSIONS, 1: FROZEN_EXTENSIONS }));
     const pipelines = unifyMetadata(decAnyMetadata(PEOPLE)).extrinsic.extensionsByVersion;
     const filledOn = (version: number) =>
         pipelines[version]
@@ -267,7 +267,10 @@ if (import.meta.vitest) {
     // pipeline, the way Asset Hub's adds AsPgas.
     const versionOneOnly = { id: "GameAsInvited", extra: "0x01ab", additionalSigned: "0x" };
     const VERSION_ONE_EXTENSION_RUNTIME = toHex(
-        runtimeWithPipelines({ 0: PLAIN_EXTENSIONS, 1: [...PLAIN_EXTENSIONS, versionOneOnly.id] }),
+        buildRuntimeWithPipelines({
+            0: PLAIN_EXTENSIONS,
+            1: [...PLAIN_EXTENSIONS, versionOneOnly.id],
+        }),
     );
 
     function hostSpy(preferredTxExtVersion?: number) {
@@ -443,7 +446,7 @@ if (import.meta.vitest) {
         });
 
         test("a fee estimate on a pipeline without VerifyMultiSignature is priced as a plain account transaction", async () => {
-            const withoutVerify = runtimeWithPipelines({
+            const withoutVerify = buildRuntimeWithPipelines({
                 0: PLAIN_EXTENSIONS,
                 1: FROZEN_EXTENSIONS.filter((identifier) => identifier !== "VerifyMultiSignature"),
             });

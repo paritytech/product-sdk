@@ -1132,8 +1132,8 @@ if (import.meta.vitest) {
     // A PAPI 3 payload against a runtime whose only pipeline, version 0, declares
     // the plain account extensions, every one already filled so no enhancer
     // has to read the chain.
-    const { PLAIN_EXTENSIONS, runtimeWithPipelines } = await import("./metadata-harness.js");
-    const PLAIN_RUNTIME = toHex(runtimeWithPipelines({ 0: PLAIN_EXTENSIONS }));
+    const { PLAIN_EXTENSIONS, buildRuntimeWithPipelines } = await import("./metadata-harness.js");
+    const PLAIN_RUNTIME = toHex(buildRuntimeWithPipelines({ 0: PLAIN_EXTENSIONS }));
     const filledExtensions = PLAIN_EXTENSIONS.map((identifier, index) => ({
         id: identifier,
         extra: toHex(new Uint8Array([index])),

@@ -86,7 +86,7 @@ export function signTx(
 }
 
 /** Helpers for the extension map of one chain's `pipeline`. */
-export function pipelineHelpers(pipeline: ExtensionPipeline) {
+export function createPipelineHelpers(pipeline: ExtensionPipeline) {
     const restrictOrigins = pipeline.extensions.some(
         (slot) => slot.identifier === RESTRICT_ORIGINS,
     );

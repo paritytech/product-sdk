@@ -207,10 +207,10 @@ export function withLiteAlias(
 
 if (import.meta.vitest) {
     const { describe, expect, test, vi } = import.meta.vitest;
-    const { pipelineHelpers, signTx, spyCreator } = await import("./creator-harness.js");
+    const { createPipelineHelpers, signTx, spyCreator } = await import("./creator-harness.js");
     const { readExtensionPipeline } = await import("./as-person-codec.js");
     const { CHECK_NONCE } = await import("./origin-extension.js");
-    const { peopleRuntimesDeclaring } = await import("./metadata-harness.js");
+    const { findPeopleRuntimesDeclaring } = await import("./metadata-harness.js");
 
     /**
      * Local hex formatter, deliberately not the one the code under test uses.
@@ -240,12 +240,12 @@ if (import.meta.vitest) {
         );
     }
 
-    describe.each(peopleRuntimesDeclaring(PEOPLE_LITE_AUTH))(
+    describe.each(findPeopleRuntimesDeclaring(PEOPLE_LITE_AUTH))(
         "withLiteAlias on $network",
         ({ metadata: METADATA }) => {
             const PIPELINE = readExtensionPipeline(METADATA);
             const { papiExtensions, decodeSlot, restrictOriginsTrue, withRestrictOrigins } =
-                pipelineHelpers(PIPELINE);
+                createPipelineHelpers(PIPELINE);
 
             const sign = async (info: LiteAliasInfo, extensions = papiExtensions()) => {
                 const { signer, calls } = spySigner();

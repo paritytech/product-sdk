@@ -117,7 +117,7 @@ if (import.meta.vitest) {
     const { describe, expect, test } = import.meta.vitest;
     const { readExtensionPipeline } = await import("./as-person-codec.js");
     const { AsPersonError } = await import("./errors.js");
-    const { OLDER_PEOPLE_RUNTIME, peopleRuntimesDeclaring, removeExtension } = await import(
+    const { OLDER_PEOPLE_RUNTIME, findPeopleRuntimesDeclaring, removeExtension } = await import(
         "./metadata-harness.js"
     );
 
@@ -134,7 +134,7 @@ if (import.meta.vitest) {
     const CONTEXT_HEX = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20";
     const PROOF = Uint8Array.from([0xaa, 0xbb, 0xcc]);
 
-    describe.each(peopleRuntimesDeclaring(PEOPLE_LITE_AUTH))(
+    describe.each(findPeopleRuntimesDeclaring(PEOPLE_LITE_AUTH))(
         "encodePeopleLiteAuthInfo on $network",
         ({ metadata }) => {
             const pipeline = readExtensionPipeline(metadata);

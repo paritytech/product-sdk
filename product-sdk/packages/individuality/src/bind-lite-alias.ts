@@ -386,7 +386,9 @@ if (import.meta.vitest) {
     const { describe, expect, test, vi } = import.meta.vitest;
     const { blake2b256 } = await import("@parity/product-sdk-utils");
     const { extrinsicFormat } = await import("@polkadot-api/substrate-bindings");
-    const { OLDER_PEOPLE_RUNTIME, peopleRuntimesDeclaring } = await import("./metadata-harness.js");
+    const { OLDER_PEOPLE_RUNTIME, findPeopleRuntimesDeclaring } = await import(
+        "./metadata-harness.js"
+    );
 
     /** Local hex helpers, deliberately not the ones the code under test uses. */
     const hex = (bytes: Uint8Array) =>
@@ -403,7 +405,7 @@ if (import.meta.vitest) {
 
     // The runtime the tests of the build flow run on; the layout tests below
     // run on every pinned runtime that declares PeopleLiteAuth.
-    const [{ metadata: LITE_RUNTIME }] = peopleRuntimesDeclaring(PEOPLE_LITE_AUTH);
+    const [{ metadata: LITE_RUNTIME }] = findPeopleRuntimesDeclaring(PEOPLE_LITE_AUTH);
 
     const ACCOUNT = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY";
     const VALID_AT = 123456;
@@ -547,7 +549,7 @@ if (import.meta.vitest) {
         return { version, slots, callData: transaction.slice(offset) };
     }
 
-    describe.each(peopleRuntimesDeclaring(PEOPLE_LITE_AUTH))(
+    describe.each(findPeopleRuntimesDeclaring(PEOPLE_LITE_AUTH))(
         "buildLiteAliasBindTx on $network",
         ({ metadata }) => {
             const pipeline = readExtensionPipeline(metadata);

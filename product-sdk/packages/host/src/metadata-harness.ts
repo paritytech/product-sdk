@@ -42,7 +42,9 @@ export const FROZEN_EXTENSIONS = unifyMetadata(
  * The frozen runtime with its pipelines replaced: version `v` declares
  * `pipelines[v]`, in that order. Throws for an extension it does not have.
  */
-export function runtimeWithPipelines(pipelines: Record<number, readonly string[]>): Uint8Array {
+export function buildRuntimeWithPipelines(
+    pipelines: Record<number, readonly string[]>,
+): Uint8Array {
     const decoded = metadata.dec(FROZEN_PEOPLE);
     if (decoded.metadata.tag !== "v16") throw new Error("expected v16 metadata");
     const extrinsic = decoded.metadata.value.extrinsic;

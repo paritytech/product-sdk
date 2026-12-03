@@ -31,7 +31,7 @@ export const PINNED_PEOPLE_RUNTIMES: PinnedRuntime[] = ENVIRONMENTS.map((network
  * stays in, so the tests on it fail. Throws when the pinned runtimes do not
  * declare it, because the SDK then does not have a runtime to sign it on.
  */
-export function peopleRuntimesDeclaring(identifier: string): PinnedRuntime[] {
+export function findPeopleRuntimesDeclaring(identifier: string): PinnedRuntime[] {
     const runtimes = PINNED_PEOPLE_RUNTIMES.filter(({ metadata }) =>
         Object.values(unifyMetadata(decAnyMetadata(metadata)).extrinsic.extensionsByVersion).some(
             (pipeline) => pipeline.some((entry) => entry.identifier === identifier),
