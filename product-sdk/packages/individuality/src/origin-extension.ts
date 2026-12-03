@@ -345,9 +345,13 @@ export function withOriginExtension<Value>(
 
 if (import.meta.vitest) {
     const { describe, expect, test, vi } = import.meta.vitest;
-    const { OLDER_PEOPLE_RUNTIME, peopleRuntimesDeclaring, removeExtension } = await import(
-        "./metadata-harness.js"
-    );
+    const {
+        OLDER_PEOPLE_RUNTIME,
+        PINNED_PEOPLE_RUNTIMES,
+        declaredPipelines,
+        peopleRuntimesDeclaring,
+        removeExtension,
+    } = await import("./metadata-harness.js");
     const { AS_PERSON } = await import("./as-person-codec.js");
 
     // A fixed runtime for the helpers that only need some pipeline.
@@ -368,6 +372,35 @@ if (import.meta.vitest) {
                 ]),
         ) as PapiSignedExtensions;
     }
+
+    describe("the networks the SDK supports", () => {
+        /**
+         * The origin extensions each network has today, which the SDK's signers
+         * promise to use there. A network may gain more; losing one fails here,
+         * by name.
+         */
+        const PROMISED = {
+            AsPerson: ["paseo", "previewnet", "devnet", "polkadot"],
+            PeopleLiteAuth: ["paseo", "previewnet", "devnet", "polkadot"],
+            ScoreAsParticipant: ["paseo", "previewnet", "devnet"],
+        };
+
+        test.each(Object.entries(PROMISED))(
+            "keep %s in the pipeline the SDK encodes with",
+            (identifier, networks) => {
+                const lacking = networks.filter((network) => {
+                    const runtime = PINNED_PEOPLE_RUNTIMES.find(
+                        (pinned) => pinned.network === network,
+                    );
+                    if (!runtime) return true;
+                    const pipelines = declaredPipelines(runtime.metadata);
+                    const highest = Math.max(...Object.keys(pipelines).map(Number));
+                    return !pipelines[highest]!.includes(identifier);
+                });
+                expect(lacking).toEqual([]);
+            },
+        );
+    });
 
     describe("withSlot", () => {
         test("keeps the map in the order the chain declares", () => {

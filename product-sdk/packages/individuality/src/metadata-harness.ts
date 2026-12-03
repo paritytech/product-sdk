@@ -7,9 +7,7 @@
  * Imported only from in-source test blocks, so no published entry contains it.
  */
 import { readdirSync, readFileSync } from "node:fs";
-import { metadata } from "@polkadot-api/substrate-bindings";
-
-import { readExtensionPipeline } from "./as-person-codec.js";
+import { decAnyMetadata, metadata, unifyMetadata } from "@polkadot-api/substrate-bindings";
 
 const PINNED_METADATA = new URL("../../descriptors/.papi/metadata/", import.meta.url);
 
@@ -31,14 +29,30 @@ export const PINNED_PEOPLE_RUNTIMES: PinnedRuntime[] = readdirSync(PINNED_METADA
         network: file.slice(0, -"_individuality.scale".length),
         metadata: readPinnedMetadata(file.slice(0, -".scale".length)),
     }));
+if (PINNED_PEOPLE_RUNTIMES.length === 0) throw new Error("no pinned People runtime found");
+
+/** The extension identifiers `source` declares, by pipeline version. */
+export function declaredPipelines(source: Uint8Array): Record<number, string[]> {
+    const byVersion = unifyMetadata(decAnyMetadata(source)).extrinsic.extensionsByVersion;
+    return Object.fromEntries(
+        Object.entries(byVersion).map(([version, entries]) => [
+            version,
+            entries.map((entry) => entry.identifier),
+        ]),
+    );
+}
 
 /**
- * The pinned People runtimes whose encoding pipeline declares `identifier`.
- * Throws when none does, because the SDK then has no runtime to sign it on.
+ * The pinned People runtimes whose metadata declares `identifier` in any
+ * pipeline version. A runtime that declares it only below its highest version
+ * stays in, so the tests on it fail. Throws when none declares it, because the
+ * SDK then has no runtime to sign it on.
  */
 export function peopleRuntimesDeclaring(identifier: string): PinnedRuntime[] {
     const runtimes = PINNED_PEOPLE_RUNTIMES.filter(({ metadata }) =>
-        readExtensionPipeline(metadata).extensions.some((slot) => slot.identifier === identifier),
+        Object.values(declaredPipelines(metadata)).some((identifiers) =>
+            identifiers.includes(identifier),
+        ),
     );
     if (runtimes.length === 0) throw new Error(`no pinned People runtime declares ${identifier}`);
     return runtimes;
