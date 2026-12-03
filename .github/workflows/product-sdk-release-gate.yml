@@ -4,11 +4,9 @@ name: "product-sdk: Release gate"
 # live previewnet and paseo-next-v2 runtimes. With `advisory`, the default, a
 # failed gate does not fail the caller.
 #
-# Pinned to one polkadot-pop-e2e commit, for the workflow and for the code it
-# checks out. GitHub validates a called workflow when the calling run starts, so
-# a change on their main could otherwise stop a release before any job runs.
-# product-sdk-prerelease.yml reads `gate_ref` below to select the packages that
-# commit's lockfile installs.
+# Follows polkadot-pop-e2e's main, so the gate runs their current tests and
+# network manifests. A broken main there fails the gate, which blocks release
+# PRs until it is fixed.
 
 on:
     workflow_call:
@@ -29,9 +27,8 @@ jobs:
     gate:
         permissions:
             contents: read
-        uses: paritytech/polkadot-pop-e2e/.github/workflows/release-gate.yml@ba681e7af8ef8e5a38bb3b178f246e91ee548425 # main
+        uses: paritytech/polkadot-pop-e2e/.github/workflows/release-gate.yml@main
         with:
             environment: previewnet,paseo-next-v2
             product_sdk: ${{ inputs.packages }}
             advisory: ${{ inputs.advisory }}
-            gate_ref: ba681e7af8ef8e5a38bb3b178f246e91ee548425
