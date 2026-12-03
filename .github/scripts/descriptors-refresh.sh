@@ -32,12 +32,12 @@ drifted=$(jq -rs 'map(select(.status == "drift") | "`\(.chain)`") | join(", ")' 
     # Genesis changes first: the chain was reset, so code with its old genesis breaks.
     jq -rs '
         map(select(.status == "drift"))
-        | sort_by(.pinnedGenesis == .liveGenesis, .chain)[]
-        | [.chain, .pinnedGenesis, .liveGenesis, .pinnedCodeHash, .liveCodeHash]
+        | sort_by(.kind != "genesis", .chain)[]
+        | [.chain, .kind, .pinnedGenesis, .liveGenesis, .pinnedCodeHash, .liveCodeHash]
         | @tsv
     ' "$report" |
-        while IFS=$'\t' read -r chain pinned_gen live_gen pinned_code live_code; do
-            if [[ "$pinned_gen" == "$live_gen" ]]; then
+        while IFS=$'\t' read -r chain kind pinned_gen live_gen pinned_code live_code; do
+            if [[ "$kind" == codeHash ]]; then
                 echo "- \`$chain\` runs a new runtime, codeHash \`$live_code\` (was \`$pinned_code\`)."
                 continue
             fi
@@ -54,7 +54,7 @@ drifted=$(jq -rs 'map(select(.status == "drift") | "`\(.chain)`") | join(", ")' 
     jq -r '
         select(.status == "unreachable")
         | "- `\(.chain)` is not re-pinned because "
-            + (if .probeExit == 124 then "its RPC timed out after 60s." else "`papi update` exited with \(.probeExit)." end)
+            + (if .reason == "timeout" then "its RPC timed out after 60s." else "`papi update` failed with exit \(.probeExit)." end)
     ' "$report"
     if [[ "$build_exit" != 0 ]]; then
         echo "- The regenerated bindings fail to build ([log]($run_url)), so this runtime change needs code changes pushed to this branch."

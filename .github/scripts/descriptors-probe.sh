@@ -26,25 +26,35 @@ for chain_dir in chains/*/; do
     echo "::endgroup::"
 
     status=unreachable
+    kind=""
+    reason=failed
+    [[ "$probe_exit" == 124 ]] && reason=timeout
     live_code=""
     live_gen=""
     if [[ "$probe_exit" == 0 ]]; then
         live_code=$(entry codeHash)
         live_gen=$(entry genesis)
         status=clean
-        if [[ "$pinned_code" != "$live_code" || "$pinned_gen" != "$live_gen" ]]; then
+        reason=""
+        if [[ "$pinned_gen" != "$live_gen" ]]; then
             status=drift
+            kind=genesis
+        elif [[ "$pinned_code" != "$live_code" ]]; then
+            status=drift
+            kind=codeHash
         fi
     fi
     if [[ "$status" != drift ]]; then
         (cd "$chain_dir" && git checkout -- .papi/polkadot-api.json "$metadata")
     fi
 
+    # kind: genesis | codeHash for a drift; reason: timeout | failed when unreachable.
     jq -nc \
         --arg chain "$chain" --arg key "$key" \
         --arg pinnedCodeHash "$pinned_code" --arg liveCodeHash "$live_code" \
         --arg pinnedGenesis "$pinned_gen" --arg liveGenesis "$live_gen" \
-        --arg status "$status" --argjson probeExit "$probe_exit" \
+        --arg status "$status" --arg kind "$kind" --arg reason "$reason" \
+        --argjson probeExit "$probe_exit" \
         '$ARGS.named' >> "$report"
 done
 
@@ -61,11 +71,10 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
         jq -r '
             def short: if . == "" then "n/a" else .[0:14] + "..." end;
             def detail:
-                if .status == "unreachable" then
-                    if .probeExit == 124 then "unreachable (timeout)" else "unreachable (exit \(.probeExit))" end
-                elif .status == "clean" then "clean"
-                elif .pinnedGenesis != .liveGenesis then "drift (genesis)"
-                else "drift (codeHash)"
+                if .kind != "" then "drift (\(.kind))"
+                elif .reason == "timeout" then "unreachable (timeout)"
+                elif .reason == "failed" then "unreachable (exit \(.probeExit))"
+                else .status
                 end;
             "| \(.chain) | \(detail) | \(.pinnedCodeHash | short) | \(.liveCodeHash | short) |"
         ' "$report"
