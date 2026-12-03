@@ -153,22 +153,42 @@ function literalType(value, indent = "") {
     return JSON.stringify(value);
 }
 
-/** Writes `<file>.js` and `<file>.d.ts`, one `const` export for each entry of `exports`. */
-async function writeModule(file, exports) {
+/**
+ * Writes `<file>.js` and `<file>.d.ts`: one `const` export for each entry of
+ * `exports`, then the code and declarations in `extra`.
+ */
+async function writeModule(file, exports, extra = { js: "", dts: "" }) {
     const entries = Object.entries(exports);
     await writeFile(
         join(OUT_DIR, `${file}.js`),
         HEADER +
             entries
                 .map(([name, { value }]) => `export const ${name} = ${JSON.stringify(value, null, 4)};\n`)
-                .join(""),
+                .join("") +
+            extra.js,
     );
     await writeFile(
         join(OUT_DIR, `${file}.d.ts`),
         HEADER +
-            entries.map(([name, { type }]) => `export declare const ${name}: ${type};\n`).join(""),
+            entries.map(([name, { type }]) => `export declare const ${name}: ${type};\n`).join("") +
+            extra.dts,
     );
 }
+
+const ENVIRONMENT_OF_GENESIS = {
+    js: `
+/** The environment whose stack lists \`genesisHash\` for \`role\`, in any letter case. */
+export function environmentOfGenesis(role, genesisHash) {
+    const hash = genesisHash.toLowerCase();
+    return ENVIRONMENTS.find((environment) => STACK_GENESIS[environment][role] === hash);
+}
+`,
+    dts: `export type Environment = (typeof ENVIRONMENTS)[number];
+export type StackRole = keyof (typeof STACK_GENESIS)[Environment];
+/** The environment whose stack lists \`genesisHash\` for \`role\`, in any letter case. */
+export declare function environmentOfGenesis(role: StackRole, genesisHash: string): Environment | undefined;
+`,
+};
 
 /** `{ value, type }` for the `field` of every environment, keyed by environment. */
 function byEnvironment(values, field) {
@@ -183,12 +203,16 @@ try {
 
     await mkdir(OUT_DIR, { recursive: true });
     // One export per kind of value, so a bundle carries only the kinds it imports.
-    await writeModule("index", {
+    const environments = Object.keys(values);
+    const exports = {
+        ENVIRONMENTS: { value: environments, type: literalType(environments) },
+        STACK_NAMES: byEnvironment(values, "stack"),
         STACK_GENESIS: byEnvironment(values, "genesis"),
         STACK_BULLETIN_RPCS: byEnvironment(values, "bulletinRpcs"),
         STACK_TLDS: byEnvironment(values, "tld"),
         STACK_DOTNS: byEnvironment(values, "dotns"),
-    });
+    };
+    await writeModule("index", exports, ENVIRONMENT_OF_GENESIS);
     const signed = Object.fromEntries(
         Object.entries(stacks).map(([name, { link, document }]) => [name, { link, document }]),
     );
