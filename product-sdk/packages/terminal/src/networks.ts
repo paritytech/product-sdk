@@ -45,7 +45,11 @@ function knownNetwork(name: keyof typeof stacks): TerminalNetwork {
     return { stack: { pointer: encodeLink(pointer), descriptor: document } };
 }
 
-/** The known stacks, as signed copies this package ships. */
+/**
+ * The known stacks, as signed copies this package ships. A name passed as a
+ * network fetches its stack's link and runs this copy when the source is
+ * unreachable or serves nothing newer.
+ */
 export const TerminalNetworks = {
     "paseo-next-v2": knownNetwork("paseo-next-v2"),
     previewnet: knownNetwork("previewnet"),
@@ -86,7 +90,9 @@ export async function resolveNetwork(
 ): Promise<TerminalNetwork> {
     if (typeof network !== "string") return network;
     if (Object.hasOwn(TerminalNetworks, network)) {
-        return TerminalNetworks[network as TerminalNetworkName];
+        return {
+            stack: await loadStack(TerminalNetworks[network as TerminalNetworkName].stack.pointer),
+        };
     }
     const value = network.trim();
     if (!LINK_PATTERN.test(value) && !value.endsWith(".json")) {
@@ -212,6 +218,12 @@ if (import.meta.vitest) {
     const { join } = await import("node:path");
     const { generateSecret, parse, publicKey, sign } = await import("@parity/trinity-stack");
 
+    /** `fetch` answering every URL with `body`, or with a 404 when there is none. */
+    const serve = (body?: string) =>
+        vi.stubGlobal("fetch", async () =>
+            body === undefined ? new Response(null, { status: 404 }) : new Response(body),
+        );
+
     describe("TerminalNetworks", () => {
         // The core routes every chain call by genesis hash, so two chains
         // sharing one would silently talk to the wrong chain.
@@ -228,7 +240,10 @@ if (import.meta.vitest) {
     });
 
     describe("resolveNetwork", () => {
+        afterEach(() => vi.unstubAllGlobals());
+
         test("defaults to paseo-next-v2 and passes a network through", async () => {
+            serve();
             const custom = { stack: { ...TerminalNetworks.polkadot.stack } };
             expect([await resolveNetwork(), await resolveNetwork(custom)]).toEqual([
                 TerminalNetworks["paseo-next-v2"],
@@ -284,12 +299,6 @@ if (import.meta.vitest) {
     describe("resolveNetwork from a URL", () => {
         afterEach(() => vi.unstubAllGlobals());
 
-        /** `fetch` answering every URL with `body`, or with a 404 when there is none. */
-        const serve = (body?: string) =>
-            vi.stubGlobal("fetch", async () =>
-                body === undefined ? new Response(null, { status: 404 }) : new Response(body),
-            );
-
         const fork = () => {
             const { descriptor } = parse(
                 new TextEncoder().encode(TerminalNetworks.polkadot.stack.descriptor),
@@ -340,6 +349,22 @@ if (import.meta.vitest) {
                     TerminalNetworks.polkadot.stack.pointer as TerminalNetworkOption,
                 ),
             ).toEqual(TerminalNetworks.polkadot);
+            expect(warnings).toContainEqual(
+                expect.objectContaining({ status: "refused", refused: "not-json" }),
+            );
+        });
+
+        test("a name whose source is unreachable runs the shipped copy", async () => {
+            serve();
+            expect(await resolveNetwork("polkadot")).toEqual(TerminalNetworks.polkadot);
+        });
+
+        test("a name fetches its stack's source and warns when that source serves no stack", async () => {
+            serve("<html>maintenance</html>");
+            const { configure } = await import("@parity/product-sdk-logger");
+            const warnings: unknown[] = [];
+            configure({ handler: (entry) => entry.level === "warn" && warnings.push(entry.data) });
+            expect(await resolveNetwork("previewnet")).toEqual(TerminalNetworks.previewnet);
             expect(warnings).toContainEqual(
                 expect.objectContaining({ status: "refused", refused: "not-json" }),
             );
