@@ -50,7 +50,6 @@ import type {
     GameSeatBindChain,
     GameSeatChain,
     IndividualityChain,
-    LegacySuffixChain,
     LiteAliasBindChain,
     LiteSignUpChain,
     PeopleAirdropsChain,
@@ -183,13 +182,8 @@ type PreviewnetSatisfiesScoreContext = Assert<
     PreviewnetClient extends ScoreContextChain ? true : false
 >;
 
-// The suffix moved from a constant to storage upstream, and every network now
-// reads it from storage, so none has the old constant.
-type PreviewnetPredatesTheLegacySuffix = Assert<
-    PreviewnetClient extends LegacySuffixChain ? false : true
->;
-type PaseoPredatesTheLegacySuffix = Assert<PaseoClient extends LegacySuffixChain ? false : true>;
-type DevnetPredatesTheLegacySuffix = Assert<DevnetClient extends LegacySuffixChain ? false : true>;
+// The suffix moved from a constant to storage upstream, and every network reads
+// it from storage now.
 type PreviewnetHasSuffixStorage = Assert<
     PreviewnetClient extends NetworkSuffixChain ? true : false
 >;
@@ -513,16 +507,13 @@ type LiteSignUpReadBase = GameChain & SignUpChain & ScoreContextChain & LiteSign
 type PaseoSatisfiesTheLiteReadWithATld = Assert<
     PaseoClient extends LiteSignUpReadBase ? true : false
 >;
-// Both chains resolve the suffix from storage since the 2026-09-03 re-pin, so the
-// storage overload is the live path and neither can use the constant one.
+// Both chains resolve the suffix from storage, so the storage overload is the
+// live path.
 type PaseoSatisfiesTheLiteReadFromStorage = Assert<
     PaseoClient extends LiteSignUpReadBase & NetworkSuffixChain ? true : false
 >;
 type PreviewnetSatisfiesTheLiteReadFromStorage = Assert<
     PreviewnetClient extends LiteSignUpReadBase & NetworkSuffixChain ? true : false
->;
-type NeitherChainHasTheLegacyConstant = Assert<
-    PaseoClient | PreviewnetClient extends LiteSignUpReadBase & LegacySuffixChain ? false : true
 >;
 type DevnetHasTheLiteRead = Assert<DevnetClient extends LiteSignUpReadBase ? true : false>;
 
@@ -690,6 +681,7 @@ type PolkadotHasSuffixStorage = Assert<PolkadotClient extends NetworkSuffixChain
 // If a contract ever stopped requiring that pallet, its line here would fail.
 type ClientWithoutScore = WithoutPallets<PaseoClient, "individuality", "Score">;
 type ClientWithoutGame = WithoutPallets<PaseoClient, "individuality", "Game">;
+type ClientWithoutNetworkSuffix = WithoutPallets<PaseoClient, "individuality", "NetworkSuffix">;
 type ClientWithoutAirdrop = WithoutPallets<PaseoClient, "individuality", "Airdrop">;
 type ClientWithoutPeopleAirdrops = WithoutPallets<PaseoClient, "individuality", "PeopleAirdrops">;
 type RejectsClientWithoutScore = Assert<
@@ -699,6 +691,9 @@ type RejectsClientWithoutScoreContext = Assert<
     ClientWithoutScore extends ScoreContextChain ? false : true
 >;
 type RejectsClientWithoutGame = Assert<ClientWithoutGame extends GameChain ? false : true>;
+type RejectsClientWithoutSuffixStorage = Assert<
+    ClientWithoutNetworkSuffix extends NetworkSuffixChain ? false : true
+>;
 type RejectsClientWithoutAirdrop = Assert<ClientWithoutAirdrop extends AirdropChain ? false : true>;
 type RejectsClientWithoutPeopleAirdrops = Assert<
     ClientWithoutPeopleAirdrops extends PeopleAirdropsChain ? false : true
