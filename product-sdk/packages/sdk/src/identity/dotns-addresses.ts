@@ -175,6 +175,12 @@ export async function resolveDotNsAddresses(
     // Cache the walk or the network, not the merged set: two callers differing
     // only in their overrides must share one read and still each get their own answer.
     if (opts.addressSource !== "discovered") {
+        // A caller that passes every address needs no network, so a chain that is
+        // no known network's, such as a fork, still works.
+        const overridden = withOverrides({} as DotNsAddresses, opts);
+        if (Object.values(overridden).every((address) => address !== undefined)) {
+            return ok(overridden);
+        }
         const network = await cachedPerRuntime(networkCache, opts.runtime, NETWORK_KEY, () =>
             readNetwork(opts.runtime),
         );

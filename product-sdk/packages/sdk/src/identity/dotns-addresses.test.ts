@@ -296,6 +296,29 @@ describe("resolveDotNsAddresses", () => {
         expect(r.error.message).toContain(`0x${"ab".repeat(32)}`);
     });
 
+    test("every address passed works on a chain that is no known network's", async () => {
+        const runtime = createFakeContractRuntime({ genesisHash: `0x${"ab".repeat(32)}` });
+        const overrides = {
+            registryAddress: addr("c1"),
+            reverseResolverAddress: addr("c2"),
+            resolverAddress: addr("c3"),
+            registrarControllerAddress: addr("c4"),
+            popRulesAddress: addr("c5"),
+            protocolRegistryAddress: addr("c6"),
+        };
+        expect(await resolveDotNsAddresses({ runtime, ...overrides })).toEqual({
+            ok: true,
+            value: {
+                registry: addr("c1"),
+                reverseResolver: addr("c2"),
+                resolver: addr("c3"),
+                registrarController: addr("c4"),
+                popRules: addr("c5"),
+                protocolRegistry: addr("c6"),
+            },
+        });
+    });
+
     test("a runtime that cannot read its genesis has no pinned set", async () => {
         const r = await resolveDotNsAddresses({ runtime: createFakeContractRuntime() });
         expect(r.ok).toBe(false);
