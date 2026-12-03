@@ -4,7 +4,7 @@
  * Shared chain network configuration — single source of truth for
  * chain-specific endpoints used by multiple packages.
  */
-import { STACK_BULLETIN_RPCS } from "@parity/product-sdk-descriptors/stacks";
+import { type Environment, STACK_BULLETIN_RPCS } from "@parity/product-sdk-descriptors/stacks";
 
 /**
  * Bulletin Chain RPC endpoints per network environment, most preferred first,
@@ -12,9 +12,7 @@ import { STACK_BULLETIN_RPCS } from "@parity/product-sdk-descriptors/stacks";
  * Next v2), `previewnet` (a step ahead of paseo) and `devnet` (the products
  * devnet on the Paseo testnet).
  */
-export const BULLETIN_RPCS: Readonly<
-    Record<"polkadot" | "paseo" | "previewnet" | "devnet", readonly string[]>
-> = STACK_BULLETIN_RPCS;
+export const BULLETIN_RPCS: Readonly<Record<Environment, readonly string[]>> = STACK_BULLETIN_RPCS;
 
 /** Default Bulletin Chain endpoint — the first entry under {@link BULLETIN_RPCS}.paseo. */
 export const DEFAULT_BULLETIN_ENDPOINT: string = STACK_BULLETIN_RPCS.paseo[0];

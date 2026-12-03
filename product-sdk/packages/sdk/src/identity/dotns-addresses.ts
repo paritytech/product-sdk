@@ -13,8 +13,7 @@ import {
     QUERY_FALLBACK_ORIGIN,
     createContract,
 } from "@parity/product-sdk-contracts";
-import type { Environment } from "@parity/product-sdk-chain-client";
-import { STACK_GENESIS } from "@parity/product-sdk-descriptors/stacks";
+import { type Environment, environmentOfGenesis } from "@parity/product-sdk-descriptors/stacks";
 import { type Result, err, ok } from "@parity/result";
 import {
     DOTNS_ADDRESSES,
@@ -155,10 +154,8 @@ async function readNetwork(runtime: ContractRuntime): Promise<Result<Environment
             ?.BlockHash?.getValue;
         if (typeof blockHash !== "function")
             return unknown("the runtime cannot read System.BlockHash");
-        const genesis = asHex(await blockHash(0))?.toLowerCase();
-        const network = (Object.keys(STACK_GENESIS) as Environment[]).find(
-            (candidate) => STACK_GENESIS[candidate].AssetHub === genesis,
-        );
+        const genesis = asHex(await blockHash(0));
+        const network = genesis && environmentOfGenesis("AssetHub", genesis);
         return network ? ok(network) : unknown(`no known network has genesis ${genesis}`);
     } catch (cause) {
         return err(

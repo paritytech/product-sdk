@@ -4,7 +4,7 @@ import type { ChainDefinition } from "polkadot-api";
 import { createLogger } from "@parity/product-sdk-logger";
 import { getHostChainInfo } from "@parity/product-sdk-host";
 import type { HostChainDiscovery } from "@parity/product-sdk-host";
-import { STACK_GENESIS } from "@parity/product-sdk-descriptors/stacks";
+import { environmentOfGenesis, STACK_GENESIS } from "@parity/product-sdk-descriptors/stacks";
 import { createChainClient } from "./clients.js";
 import { CHAIN_IDENTIFIERS, ENVIRONMENTS } from "./chain-names.js";
 import { EnvironmentMismatchError, GenesisMismatchError } from "./errors.js";
@@ -149,10 +149,8 @@ function resolveEnvironment(
         }
         return env;
     }
-    const discovered = discovery.chains.AssetHub?.toLowerCase();
-    const matched = ENVIRONMENTS.find(
-        (candidate) => STACK_GENESIS[candidate].AssetHub.toLowerCase() === discovered,
-    );
+    const discovered = discovery.chains.AssetHub;
+    const matched = discovered ? environmentOfGenesis("AssetHub", discovered) : undefined;
     if (env) {
         if (matched && matched !== env) throw new EnvironmentMismatchError(env, discovery.network);
         // No match means the host's asset hub is unknown. Descriptor

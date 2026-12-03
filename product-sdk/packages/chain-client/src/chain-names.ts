@@ -16,14 +16,13 @@ export const CHAIN_IDENTIFIERS = {
     individuality: "People",
 } as const satisfies Record<string, HostChainIdentifier>;
 
-/** Every known environment. The public {@link Environment} union derives from it. */
-export const ENVIRONMENTS = ["polkadot", "paseo", "previewnet", "devnet"] as const;
+/** Every known environment, one per signed stack. The public {@link Environment} union derives from it. */
+export { ENVIRONMENTS } from "@parity/product-sdk-descriptors/stacks";
 
 if (import.meta.vitest) {
     const { test, expect } = import.meta.vitest;
 
-    test("environments are unique and individuality maps to People", () => {
-        expect(new Set(ENVIRONMENTS).size).toBe(ENVIRONMENTS.length);
+    test("individuality maps to People", () => {
         // The types cannot prove the right role was picked for the one
         // non-obvious pairing.
         expect(CHAIN_IDENTIFIERS.individuality).toBe("People");
