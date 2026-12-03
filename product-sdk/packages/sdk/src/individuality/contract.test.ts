@@ -707,6 +707,8 @@ type PolkadotLacksScoreContext = Assert<PolkadotClient extends ScoreContextChain
 type PolkadotLacksSignUp = Assert<PolkadotClient extends SignUpChain ? true : false>;
 // @ts-expect-error Polkadot People has no roster, which the Game pallet stores
 type PolkadotLacksRoster = Assert<PolkadotClient extends RosterChain ? true : false>;
+// @ts-expect-error Polkadot People has no Game pallet, whose players the watch reads
+type PolkadotLacksPlayerWatch = Assert<PolkadotClient extends PlayerWatchChain ? true : false>;
 
 test("the individuality chain contract is asserted at compile time", () => {
     // The type assertions above are the test. This keeps vitest from reporting

@@ -68,7 +68,12 @@ export interface CurrentGameWatchChain {
     };
 }
 
+/**
+ * The watch reads `Game.Players` through the unsafe API, so the typed
+ * `Game.Players` entry is what rejects a chain without the `Game` pallet.
+ */
 export interface PlayerWatchChain {
+    individuality: { query: { Game: { Players: unknown } } };
     raw: { individuality: UnsafeApiClient };
 }
 
@@ -230,6 +235,7 @@ if (import.meta.vitest) {
                                 return game.value;
                             },
                         },
+                        Players: {},
                     },
                     Score: {
                         Participants: {
