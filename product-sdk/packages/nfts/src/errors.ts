@@ -107,7 +107,7 @@ export class NftsIdError extends ProductNftsError {
  * reported, not chain content an author supplied.
  */
 export class NftsChainEntryError extends ProductNftsError {
-    /** The `Pallet.Entry` PAPI named, or `null` when its message did not. */
+    /** The `Pallet.Entry` or runtime API `Api_method` in PAPI's message, or `null` when it has none. */
     readonly entry: string | null;
 
     constructor(message: string, entry: string | null, options?: ErrorOptions) {
@@ -131,7 +131,7 @@ export function matchChainEntryError(cause: unknown): NftsChainEntryError | null
     const message =
         failure.reason === "incompatible"
             ? `${subject(failure)} is absent from the chain descriptors, or its shape drifted from the runtime. An app that prunes its own descriptors must whitelist every entry this package reads.`
-            : `${subject(failure)} does not exist in the runtime. This chain carries neither the Scarcity nor the NftClaims pallet.`;
+            : `${subject(failure)} does not exist in the runtime. The chain does not run the pallet or runtime API this read uses.`;
     return new NftsChainEntryError(message, failure.entry, { cause });
 }
 
@@ -194,6 +194,18 @@ if (import.meta.vitest) {
             expect(error).toBeInstanceOf(NftsChainEntryError);
             expect(error?.cause).toBe(cause);
             expect(error?.entry).toBe("Scarcity.ItemDefs");
+        });
+
+        test("a runtime without the runtime API is recognised, without blaming a pallet", () => {
+            const error = matchChainEntryError(
+                new Error(
+                    "Runtime entry RuntimeCall(NftCreditsApi_nft_claim_credit_roots) not found",
+                ),
+            );
+            expect([error?.entry, error?.message]).toEqual([
+                "NftCreditsApi_nft_claim_credit_roots",
+                "RuntimeCall entry NftCreditsApi_nft_claim_credit_roots does not exist in the runtime. The chain does not run the pallet or runtime API this read uses.",
+            ]);
         });
 
         test("the two causes do not report the same message", () => {
