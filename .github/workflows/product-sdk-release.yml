@@ -157,7 +157,7 @@ jobs:
         name: Publish
         needs: [plan, pack, gate]
         if: >-
-            !cancelled() && needs.pack.outputs.packages != '' &&
+            !cancelled() && needs.pack.result == 'success' && needs.pack.outputs.packages != '' &&
             (needs.gate.result == 'success' || (needs.gate.result == 'skipped' && needs.plan.outputs.gate != 'true'))
         runs-on: parity-default
         environment: main
