@@ -128,9 +128,14 @@ if (import.meta.vitest) {
 
     const PASEO = readExtensionPipeline(blob("paseo_individuality"));
     const PREVIEWNET = readExtensionPipeline(blob("previewnet_individuality"));
-    // The devnet blob predates the RevisionIndex field on the proof variants,
-    // so it is a real negative case for the deployed field list.
     const DEVNET = readExtensionPipeline(blob("devnet_individuality"));
+    // A frozen older People runtime (people-paseo 2004003) whose proof variants
+    // have no RevisionIndex field, so it is a real negative case for the field list.
+    const OLDER_PEOPLE = readExtensionPipeline(
+        new Uint8Array(
+            readFileSync(new URL("../fixtures/people-paseo-2004003.scale", import.meta.url)),
+        ),
+    );
 
     /** Local hex formatter, deliberately not the one the code under test uses. */
     const hex = (bytes: Uint8Array) =>
@@ -219,10 +224,10 @@ if (import.meta.vitest) {
         });
 
         test("rejects a proof variant on a chain without the revision field", () => {
-            // Devnet's PeopleLiteAuthData predates RevisionIndex. An encoder
-            // that guessed the field list would emit a structurally plausible
-            // value there; the round trip through the chain's own codec is what
-            // turns that into a loud error instead.
+            // The older runtime's PeopleLiteAuthData has no RevisionIndex. An
+            // encoder that guessed the field list would emit a value that looks
+            // valid there; the round trip through the chain's own codec turns
+            // that into a clear error instead.
             for (const value of [
                 {
                     tag: "AsLiteAliasWithProof",
@@ -240,14 +245,14 @@ if (import.meta.vitest) {
                     context: CONTEXT,
                 },
             ] as const) {
-                expect(() => encodePeopleLiteAuthInfo(DEVNET, value)).toThrow(AsPersonError);
+                expect(() => encodePeopleLiteAuthInfo(OLDER_PEOPLE, value)).toThrow(AsPersonError);
             }
         });
 
         test("the account variant still encodes on that chain", () => {
             // Proves the rejection above is about the field list, not a blob
             // this encoder simply cannot work with.
-            const bytes = encodePeopleLiteAuthInfo(DEVNET, {
+            const bytes = encodePeopleLiteAuthInfo(OLDER_PEOPLE, {
                 tag: "AsLiteAliasWithAccount",
                 nonce: 7,
             });

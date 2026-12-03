@@ -173,7 +173,13 @@ if (import.meta.vitest) {
         );
 
     const PASEO = readExtensionPipeline(blob("paseo_individuality"));
-    const DEVNET = readExtensionPipeline(blob("devnet_individuality"));
+    // A frozen older People runtime (people-paseo 2004003) that declares only
+    // extension pipeline version 0.
+    const OLDER_PEOPLE = readExtensionPipeline(
+        new Uint8Array(
+            readFileSync(new URL("../fixtures/people-paseo-2004003.scale", import.meta.url)),
+        ),
+    );
 
     const hex = (bytes: Uint8Array) => `0x${bytesToHex(bytes)}`;
 
@@ -268,31 +274,31 @@ if (import.meta.vitest) {
         });
 
         test("follows the chain's own pipeline length rather than a constant", () => {
-            // The devnet declares one extension more than paseo, so the same call
-            // and the same rule must produce a longer implication there.
+            // Each chain's implication is built from its own pipeline, so its
+            // length and version byte come from that chain, not from a constant.
             const onPaseo = buildImplication(
                 PASEO,
                 CALL_DATA,
                 positionalExtensions(PASEO),
                 AS_PERSON,
             );
-            const onDevnet = buildImplication(
-                DEVNET,
+            const onOlderPeople = buildImplication(
+                OLDER_PEOPLE,
                 CALL_DATA,
-                positionalExtensions(DEVNET),
+                positionalExtensions(OLDER_PEOPLE),
                 AS_PERSON,
             );
 
             // Paseo's encoding pipeline is version 1 of runtime 3004000, which
-            // gained CheckMetadataHash; the devnet declares 23 in version 0.
+            // gained CheckMetadataHash; the older runtime declares 23 in version 0.
             expect(PASEO.extensions).toHaveLength(23);
-            expect(DEVNET.extensions).toHaveLength(23);
+            expect(OLDER_PEOPLE.extensions).toHaveLength(23);
             // 20 slots after AsPerson on each chain, each contributing two bytes.
             expect(onPaseo).toHaveLength(1 + CALL_DATA.length + 20 * 2);
-            expect(onDevnet).toHaveLength(1 + CALL_DATA.length + 20 * 2);
+            expect(onOlderPeople).toHaveLength(1 + CALL_DATA.length + 20 * 2);
             // The version byte is the pipeline's, so the two chains differ there.
             expect(onPaseo[0]).toBe(1);
-            expect(onDevnet[0]).toBe(0);
+            expect(onOlderPeople[0]).toBe(0);
         });
 
         test("builds the implication for any origin-modifying extension", () => {

@@ -6,7 +6,7 @@
             "wsUrl": "wss://previewnet.substrate.dev/bulletin",
             "metadata": "../../.papi/metadata/previewnet_bulletin.scale",
             "genesis": "0x1c0a1c27946ca0e7def02955315633db590bc38b0c537936e423efeb6c554876",
-            "codeHash": "0x4646df17f67daae80f9676799ab1e3abc244c18ff30359ed1980331eaecea26b"
+            "codeHash": "0xd49afc52f682dec91fffe75e04bf3c49d54fb2fbfe095cbc52269615e74493ba"
         }
     }
 }

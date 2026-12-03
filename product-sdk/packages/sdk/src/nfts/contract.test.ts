@@ -34,6 +34,7 @@ type Assert<T extends true> = T;
 
 type PaseoClient = Awaited<ReturnType<typeof getChainAPI<"paseo">>>;
 type DevnetClient = Awaited<ReturnType<typeof getChainAPI<"devnet">>>;
+type PolkadotClient = Awaited<ReturnType<typeof getChainAPI<"polkadot">>>;
 
 // The test: this alias fails to typecheck if the contract drifts from the
 // descriptor, so it needs no export and no runtime reference.
@@ -49,17 +50,21 @@ type PaseoSatisfiesCredits = Assert<PaseoClient extends NftsCreditsChain ? true 
 // generated from the pinned runtime.
 type PaseoSatisfiesInstances = Assert<PaseoClient extends NftsInstancesChain ? true : false>;
 
+// Devnet Asset Hub runs `Scarcity`, `NftClaims` and `ScarcityApi` too.
+type DevnetHasTheNftsContract = Assert<DevnetClient extends NftsChain ? true : false>;
+type DevnetHasTheInstancesContract = Assert<DevnetClient extends NftsInstancesChain ? true : false>;
+
 // The negative control, and a real fact about the network rather than a
-// hypothetical: devnet Asset Hub has no `Scarcity` and no `NftClaims`. If
+// hypothetical: Polkadot Asset Hub has no `Scarcity` and no `NftClaims`. If
 // `NftsChain` ever stopped constraining, this `@ts-expect-error` would report
 // as unused and the file would fail.
-// @ts-expect-error devnet Asset Hub carries neither pallet
-type DevnetLacksPallets = Assert<DevnetClient extends NftsChain ? true : false>;
+// @ts-expect-error Polkadot Asset Hub has neither pallet
+type PolkadotLacksPallets = Assert<PolkadotClient extends NftsChain ? true : false>;
 
 // No `Scarcity` pallet also means no `ScarcityApi`, so the instances contract
-// must refuse the devnet client the same way.
-// @ts-expect-error devnet Asset Hub has no ScarcityApi runtime API
-type DevnetLacksScarcityApi = Assert<DevnetClient extends NftsInstancesChain ? true : false>;
+// must reject the Polkadot client the same way.
+// @ts-expect-error Polkadot Asset Hub has no ScarcityApi runtime API
+type PolkadotLacksScarcityApi = Assert<PolkadotClient extends NftsInstancesChain ? true : false>;
 
 test("nfts chain contract holds against the paseo descriptor", () => {
     // The assertions above are compile-time. This keeps vitest from reporting
