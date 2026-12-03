@@ -156,6 +156,23 @@ jobs:
             - name: Format
               run: pnpm format
 
+            # Before "Commit version changes" rebases onto `main`, so the tarballs
+            # contain exactly the gated commit and its version bump.
+            - name: Pack packages
+              run: |
+                  mkdir -p "$RUNNER_TEMP/packages"
+                  for dir in packages/*/; do
+                    if [ -f "$dir/package.json" ]; then
+                      (cd "$dir" && pnpm pack --pack-destination "$RUNNER_TEMP/packages")
+                    fi
+                  done
+
+            - name: Upload package artifacts
+              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+              with:
+                  name: packages
+                  path: ${{ runner.temp }}/packages/*.tgz
+
             # Commit version bumps. `secrets.APP_ID` is a numeric App ID we own
             # (not user input) — interpolated through an env var to keep
             # zizmor's `template-injection` audit clean and to avoid any future
@@ -183,22 +200,6 @@ jobs:
                     fi
                   done
                   git push --tags
-
-            # Pack all workspace packages for publishing
-            - name: Pack packages
-              run: |
-                  mkdir -p artifacts
-                  for dir in packages/*/; do
-                    if [ -f "$dir/package.json" ]; then
-                      (cd "$dir" && pnpm pack --pack-destination ../../artifacts/)
-                    fi
-                  done
-
-            - name: Upload package artifacts
-              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-              with:
-                  name: packages
-                  path: product-sdk/artifacts/*.tgz
 
             # `artifact_name` is set because without it npm_publish_automation
             # takes the run's first artifact, which can be the candidate's.
