@@ -138,17 +138,16 @@ export function createAuthClient(config: AuthConfig): AuthClient {
 
     /** The network and storage directory every adapter of this client uses, resolved once. */
     function resolveTarget(): Promise<{ network: TerminalNetwork; storageDir: string }> {
-        target ??= resolveNetwork(config.network).then(
-            async (network) => ({
+        target ??= resolveNetwork(config.network)
+            .then(async (network) => ({
                 network,
                 storageDir:
                     config.storageDir ?? (await prepareDefaultStorageDir(config.dappId, network)),
-            }),
-            (error: unknown) => {
+            }))
+            .catch((error: unknown) => {
                 target = undefined;
                 throw error;
-            },
-        );
+            });
         return target;
     }
 

@@ -13,7 +13,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TerminalNetworks } from "@parity/product-sdk-terminal";
@@ -76,6 +76,33 @@ describe("createAuthClient", () => {
             });
         } finally {
             await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    test("a storage folder that fails to prepare is prepared again on the next call", async () => {
+        const home = await mkdtemp(join(tmpdir(), "auth-home-"));
+        const appDir = join(home, ".polkadot-apps", config.dappId);
+        const previousHome = process.env.HOME;
+        process.env.HOME = home;
+        try {
+            await mkdir(join(appDir, "core"), { recursive: true });
+            // Without write access to the app's directory, moving the session into the stack's folder fails.
+            await chmod(appDir, 0o555);
+            const client = createAuthClient({
+                ...config,
+                network: TerminalNetworks["paseo-next-v2"],
+            });
+            const first = await client.clearLocalAppStorage(home).then(
+                () => "cleared",
+                (error: NodeJS.ErrnoException) => error.code,
+            );
+            await chmod(appDir, 0o755);
+            await client.clearLocalAppStorage(home);
+            expect([first, await readdir(appDir)]).toEqual(["EACCES", ["paseo-next-v2"]]);
+        } finally {
+            process.env.HOME = previousHome;
+            await chmod(appDir, 0o755).catch(() => {});
+            await rm(home, { recursive: true, force: true });
         }
     });
 });
