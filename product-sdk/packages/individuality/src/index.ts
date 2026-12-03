@@ -545,3 +545,4 @@ export {
     IndividualityDecodeError,
     ProductIndividualityError,
 } from "./errors.js";
+export type { PeopleChainIdentity } from "./errors.js";

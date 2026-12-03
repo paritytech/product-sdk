@@ -21,7 +21,7 @@
  * recognise any SDK error with `isSdkError(e)` from
  * `@parity/product-sdk-errors`.
  */
-import { STACK_GENESIS } from "@parity/product-sdk-descriptors/stacks";
+import { type Environment, environmentOfGenesis } from "@parity/product-sdk-descriptors/stacks";
 import {
     type ChainEntryFailure,
     type SdkError,
@@ -89,30 +89,42 @@ export class AsPersonError extends ProductIndividualityError {
  * does not have it, as on a network that does not run the pallet (Polkadot
  * People runs no `Game`, `Score`, `Airdrop`, `PeopleAirdrops` or `ProofOfInk`),
  * or the descriptors do not carry it. The message says which, and names the
- * entry and, when the client reports it, the network.
+ * entry and, when the client reports it, the network or the chain's name.
  */
 export class IndividualityChainEntryError extends ProductIndividualityError {
     /** The entry PAPI named, such as `Game.GameIndex`, or `null` when its message did not. */
     readonly entry: string | null;
-    /** The chain's network, such as `polkadot`, or `null` when the client does not report it. */
-    readonly network: string | null;
+    /** The SDK environment whose People chain this is, such as `polkadot`, or `null` when none is. */
+    readonly network: Environment | null;
+    /** The name the chain's spec reports, such as `Polkadot People`, or `null` when the client reports none. */
+    readonly chainName: string | null;
 
-    constructor(failure: ChainEntryFailure, network: string | null, options?: ErrorOptions) {
+    constructor(failure: ChainEntryFailure, chain: PeopleChainIdentity, options?: ErrorOptions) {
         const subject =
             failure.entry === null
                 ? "An entry this call needs"
                 : `${failure.kind} entry ${failure.entry}`;
-        const chain = network === null ? "this People chain" : `the ${network} People chain`;
+        const where =
+            chain.network !== null
+                ? `the ${chain.network} People chain`
+                : (chain.chainName ?? "this People chain");
         super(
             failure.reason === "absent"
-                ? `${subject} does not exist in the runtime of ${chain}, so this call is not available on that network.`
-                : `${subject} is absent from the descriptors used for ${chain}, or its shape differs from that chain's runtime. Use that network's own descriptors.`,
+                ? `${subject} does not exist in the runtime of ${where}, so this call is not available on that network.`
+                : `${subject} is absent from the descriptors used for ${where}, or its shape differs from that chain's runtime. Use that network's own descriptors.`,
             options,
         );
         this.name = "IndividualityChainEntryError";
         this.entry = failure.entry;
-        this.network = network;
+        this.network = chain.network;
+        this.chainName = chain.chainName;
     }
+}
+
+/** Which People chain an error is about, as far as the client reports it. */
+export interface PeopleChainIdentity {
+    network: Environment | null;
+    chainName: string | null;
 }
 
 /**
@@ -122,18 +134,18 @@ export class IndividualityChainEntryError extends ProductIndividualityError {
  */
 export function normalizeIndividualityError(
     cause: unknown,
-    network: string | null = null,
+    chain: PeopleChainIdentity = { network: null, chainName: null },
 ): ProductIndividualityError {
     const failure = parseChainEntryError(cause);
     return failure
-        ? new IndividualityChainEntryError(failure, network, { cause })
+        ? new IndividualityChainEntryError(failure, chain, { cause })
         : normalizeError(cause, ProductIndividualityError);
 }
 
 /**
- * {@link normalizeIndividualityError}, with an entry error naming the network of
- * `chain`'s People client: the SDK environment whose People genesis it has, or
- * else the name its chain spec reports.
+ * {@link normalizeIndividualityError}, with an entry error carrying the SDK
+ * environment whose People genesis `chain`'s client has, and the name its chain
+ * spec reports.
  */
 export async function normalizeChainError(
     cause: unknown,
@@ -143,24 +155,23 @@ export async function normalizeChainError(
     const client = (chain as { raw?: { individuality?: unknown } }).raw?.individuality as
         | { getChainSpecData?: () => Promise<{ name: string; genesisHash: string }> }
         | undefined;
-    let network: string | null = null;
+    const identity: PeopleChainIdentity = { network: null, chainName: null };
     try {
         const spec = await client?.getChainSpecData?.();
         if (spec) {
-            const genesis = spec.genesisHash.toLowerCase();
-            network =
-                (Object.keys(STACK_GENESIS) as (keyof typeof STACK_GENESIS)[]).find(
-                    (environment) => STACK_GENESIS[environment].People === genesis,
-                ) ?? spec.name;
+            identity.network = environmentOfGenesis("People", spec.genesisHash) ?? null;
+            identity.chainName = spec.name || null;
         }
     } catch {
         // The network only adds to the message; the entry error is reported either way.
     }
-    return normalizeIndividualityError(cause, network);
+    return normalizeIndividualityError(cause, identity);
 }
 
 if (import.meta.vitest) {
     const { describe, test, expect } = import.meta.vitest;
+
+    const { STACK_GENESIS } = await import("@parity/product-sdk-descriptors/stacks");
 
     describe("normalizeChainError", () => {
         const absent = new Error("Runtime entry Storage(Game.GameIndex) not found");
@@ -184,12 +195,28 @@ if (import.meta.vitest) {
             );
         });
 
-        test("a chain no environment matches is named by its chain spec", async () => {
-            const error = await normalizeChainError(
+        test("a chain no environment matches is called by its chain spec name, as is", async () => {
+            // A fork of Polkadot People keeps the name, so the message must not add "People" again.
+            const error = (await normalizeChainError(
                 absent,
-                peopleOf(`0x${"00".repeat(32)}`, "Kitchensink"),
-            );
-            expect((error as IndividualityChainEntryError).network).toBe("Kitchensink");
+                peopleOf(`0x${"00".repeat(32)}`, "Polkadot People"),
+            )) as IndividualityChainEntryError;
+            expect([error.network, error.chainName, error.message]).toEqual([
+                null,
+                "Polkadot People",
+                "Storage entry Game.GameIndex does not exist in the runtime of Polkadot People, so this call is not available on that network.",
+            ]);
+        });
+
+        test("an empty chain spec name counts as none", async () => {
+            const error = (await normalizeChainError(
+                absent,
+                peopleOf(`0x${"00".repeat(32)}`, ""),
+            )) as IndividualityChainEntryError;
+            expect([error.chainName, error.message]).toEqual([
+                null,
+                "Storage entry Game.GameIndex does not exist in the runtime of this People chain, so this call is not available on that network.",
+            ]);
         });
 
         test("a descriptor that lacks the entry says so, not that the runtime does", async () => {
@@ -261,11 +288,6 @@ if (import.meta.vitest) {
         });
     });
 
-    // Asserted structurally rather than through `isSdkError` from
-    // `@parity/product-sdk-errors`: importing it would make this package's fast
-    // test loop depend on that package being built first. `isSdkError` is
-    // `e instanceof Error && e.isSdkError === true`, and its own suite covers
-    // the predicate — so the two assertions below are the whole contract.
     describe("error hierarchy", () => {
         test("ProductIndividualityError carries the SdkError marker", () => {
             const err = new ProductIndividualityError("boom");
