@@ -8,7 +8,7 @@
  * Imported only from in-source test blocks, so no bundled entry contains it.
  */
 import { readFileSync } from "node:fs";
-import { metadata } from "@polkadot-api/substrate-bindings";
+import { decAnyMetadata, metadata, unifyMetadata } from "@polkadot-api/substrate-bindings";
 
 /** The frozen People runtime people-paseo 2004003, kept by the individuality package. */
 const FROZEN_PEOPLE = new Uint8Array(
@@ -32,26 +32,19 @@ export const PLAIN_EXTENSIONS = [
     "StorageWeightReclaim",
 ] as const;
 
-function decodeFrozen() {
-    const decoded = metadata.dec(FROZEN_PEOPLE);
-    if (decoded.metadata.tag !== "v16") throw new Error("expected v16 metadata");
-    return { decoded, extrinsic: decoded.metadata.value.extrinsic };
-}
-
 /** Every extension the frozen runtime declares, in its encoding order. */
-export const FROZEN_EXTENSIONS: string[] = (() => {
-    const { extrinsic } = decodeFrozen();
-    return extrinsic.signedExtensionsByVersion[0]![1].map(
-        (index) => extrinsic.signedExtensions[index]!.identifier,
-    );
-})();
+export const FROZEN_EXTENSIONS = unifyMetadata(
+    decAnyMetadata(FROZEN_PEOPLE),
+).extrinsic.extensionsByVersion[0]!.map(({ identifier }) => identifier);
 
 /**
  * The frozen runtime with its pipelines replaced: version `v` declares
  * `pipelines[v]`, in that order. Throws for an extension it does not have.
  */
 export function runtimeWithPipelines(pipelines: Record<number, readonly string[]>): Uint8Array {
-    const { decoded, extrinsic } = decodeFrozen();
+    const decoded = metadata.dec(FROZEN_PEOPLE);
+    if (decoded.metadata.tag !== "v16") throw new Error("expected v16 metadata");
+    const extrinsic = decoded.metadata.value.extrinsic;
     const indexOf = (identifier: string) => {
         const index = extrinsic.signedExtensions.findIndex(
             (entry) => entry.identifier === identifier,

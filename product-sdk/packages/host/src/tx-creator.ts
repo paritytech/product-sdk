@@ -265,11 +265,10 @@ if (import.meta.vitest) {
 
     // A runtime whose version 1 adds one Option-typed extension to the plain
     // pipeline, the way Asset Hub's adds AsPgas.
-    const VERSION_ONE_ONLY = "GameAsInvited";
+    const versionOneOnly = { id: "GameAsInvited", extra: "0x01ab", additionalSigned: "0x" };
     const VERSION_ONE_EXTENSION_RUNTIME = toHex(
-        runtimeWithPipelines({ 0: PLAIN_EXTENSIONS, 1: [...PLAIN_EXTENSIONS, VERSION_ONE_ONLY] }),
+        runtimeWithPipelines({ 0: PLAIN_EXTENSIONS, 1: [...PLAIN_EXTENSIONS, versionOneOnly.id] }),
     );
-    const versionOneOnly = { id: VERSION_ONE_ONLY, extra: "0x01ab", additionalSigned: "0x" };
 
     function hostSpy(preferredTxExtVersion?: number) {
         const requests: HostTxRequest[] = [];
@@ -315,12 +314,12 @@ if (import.meta.vitest) {
             const { creator, requests } = hostSpy();
             await creator(
                 payloadAt(null, plainExtensions, VERSION_ONE_EXTENSION_RUNTIME),
-                { customSignedExtensions: { [VERSION_ONE_ONLY]: { value: undefined } } } as never,
+                { customSignedExtensions: { [versionOneOnly.id]: { value: undefined } } } as never,
                 noBindings,
                 false,
             );
             expect(requests[0].txExtVersion).toBe(1);
-            expect(requests[0].extensions.find(({ id }) => id === VERSION_ONE_ONLY)?.extra).toBe(
+            expect(requests[0].extensions.find(({ id }) => id === versionOneOnly.id)?.extra).toBe(
                 "0x00",
             );
         });
@@ -336,7 +335,7 @@ if (import.meta.vitest) {
                 false,
             );
             expect(requests[0].txExtVersion).toBe(0);
-            expect(requests[0].extensions.map(({ id }) => id)).not.toContain(VERSION_ONE_ONLY);
+            expect(requests[0].extensions.map(({ id }) => id)).not.toContain(versionOneOnly.id);
         });
 
         test("the preferred version is kept when its pipeline carries every supplied extension", async () => {
