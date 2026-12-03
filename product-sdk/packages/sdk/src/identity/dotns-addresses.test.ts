@@ -257,7 +257,7 @@ describe("discoverDotNsAddresses", () => {
     });
 
     test("a runtime without the pallet fails legibly instead of throwing", async () => {
-        // Polkadot and Kusama Asset Hub have no DotnsGateway pallet at all.
+        // Models an Asset Hub whose runtime has no DotnsGateway pallet.
         const { runtime } = walkChain();
         const r = await discoverDotNsAddresses({ runtime });
         expect(r.ok).toBe(false);

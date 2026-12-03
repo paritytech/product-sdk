@@ -18,10 +18,6 @@
             "types": "./chains/devnet-individuality/generated/dist/index.d.ts",
             "import": "./chains/devnet-individuality/generated/dist/index.js"
         },
-        "./kusama-asset-hub": {
-            "types": "./chains/kusama-asset-hub/generated/dist/index.d.ts",
-            "import": "./chains/kusama-asset-hub/generated/dist/index.js"
-        },
         "./paseo-asset-hub": {
             "types": "./chains/paseo-asset-hub/generated/dist/index.d.ts",
             "import": "./chains/paseo-asset-hub/generated/dist/index.js"

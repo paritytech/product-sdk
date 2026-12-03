@@ -17,7 +17,6 @@ const log = createLogger("chain-client");
 // individuality) so that genesis hashes and metadata reflect the live chain
 // instance the consumer connects to.
 import type { polkadot_asset_hub as PolkadotAssetHubDef } from "@parity/product-sdk-descriptors/polkadot-asset-hub";
-import type { kusama_asset_hub as KusamaAssetHubDef } from "@parity/product-sdk-descriptors/kusama-asset-hub";
 import type { paseo_asset_hub as PaseoAssetHubDef } from "@parity/product-sdk-descriptors/paseo-asset-hub";
 import type { paseo_bulletin as PaseoBulletinDef } from "@parity/product-sdk-descriptors/paseo-bulletin";
 import type { paseo_individuality as PaseoIndividualityDef } from "@parity/product-sdk-descriptors/paseo-individuality";
@@ -31,8 +30,8 @@ import type { devnet_individuality as DevnetIndividualityDef } from "@parity/pro
 /**
  * Known network environment with built-in descriptors.
  *
- * - `"polkadot"` / `"kusama"` — production networks. Reserved: their Bulletin and
- *   Individuality chains are not live yet, so `getChainAPI` throws for both.
+ * - `"polkadot"` — the production network. Reserved: its Bulletin and
+ *   Individuality chains are not live yet, so `getChainAPI` throws for it.
  * - `"paseo"` — the Paseo **Next v2** deployment
  * - `"previewnet"` — a zombienet deployment running a Paseo runtime, kept a step
  *   ahead of paseo-next-v2 so products can build against upcoming runtime changes
@@ -64,12 +63,6 @@ async function loadDescriptors(env: Environment) {
                 Promise.reject(new Error("polkadot bulletin descriptor not yet available")),
                 Promise.reject(new Error("polkadot individuality descriptor not yet available")),
             ]),
-        kusama: () =>
-            Promise.all([
-                import("@parity/product-sdk-descriptors/kusama-asset-hub"),
-                Promise.reject(new Error("kusama bulletin descriptor not yet available")),
-                Promise.reject(new Error("kusama individuality descriptor not yet available")),
-            ]),
         paseo: () =>
             Promise.all([
                 import("@parity/product-sdk-descriptors/paseo-asset-hub"),
@@ -95,14 +88,12 @@ async function loadDescriptors(env: Environment) {
     const assetHub =
         "polkadot_asset_hub" in ahMod
             ? ahMod.polkadot_asset_hub
-            : "kusama_asset_hub" in ahMod
-              ? ahMod.kusama_asset_hub
-              : "devnet_asset_hub" in ahMod
-                ? (ahMod as { devnet_asset_hub: typeof DevnetAssetHubDef }).devnet_asset_hub
-                : "previewnet_asset_hub" in ahMod
-                  ? (ahMod as { previewnet_asset_hub: typeof PreviewnetAssetHubDef })
-                        .previewnet_asset_hub
-                  : (ahMod as { paseo_asset_hub: typeof PaseoAssetHubDef }).paseo_asset_hub;
+            : "devnet_asset_hub" in ahMod
+              ? (ahMod as { devnet_asset_hub: typeof DevnetAssetHubDef }).devnet_asset_hub
+              : "previewnet_asset_hub" in ahMod
+                ? (ahMod as { previewnet_asset_hub: typeof PreviewnetAssetHubDef })
+                      .previewnet_asset_hub
+                : (ahMod as { paseo_asset_hub: typeof PaseoAssetHubDef }).paseo_asset_hub;
 
     const bulletin =
         "devnet_bulletin" in bulletinMod
@@ -137,11 +128,6 @@ type PresetDescriptors = {
         bulletin: typeof PaseoBulletinDef;
         individuality: typeof PaseoIndividualityDef;
     };
-    kusama: {
-        assetHub: typeof KusamaAssetHubDef;
-        bulletin: typeof PaseoBulletinDef;
-        individuality: typeof PaseoIndividualityDef;
-    };
     paseo: {
         assetHub: typeof PaseoAssetHubDef;
         bulletin: typeof PaseoBulletinDef;
@@ -167,8 +153,6 @@ const assetHubGenesis: Record<Environment, () => Promise<string | undefined>> = 
     polkadot: async () =>
         (await import("@parity/product-sdk-descriptors/polkadot-asset-hub")).polkadot_asset_hub
             .genesis,
-    kusama: async () =>
-        (await import("@parity/product-sdk-descriptors/kusama-asset-hub")).kusama_asset_hub.genesis,
     paseo: async () =>
         (await import("@parity/product-sdk-descriptors/paseo-asset-hub")).paseo_asset_hub.genesis,
     previewnet: async () =>
@@ -179,7 +163,7 @@ const assetHubGenesis: Record<Environment, () => Promise<string | undefined>> = 
 };
 
 /** Live environments first so the probe usually stops at the first bundle. */
-const PROBE_ORDER: readonly Environment[] = ["paseo", "previewnet", "devnet", "polkadot", "kusama"];
+const PROBE_ORDER: readonly Environment[] = ["paseo", "previewnet", "devnet", "polkadot"];
 
 /**
  * Pick the effective environment: the one whose bundled asset hub carries
@@ -352,7 +336,6 @@ if (import.meta.vitest) {
     // Test-only genesis hashes for assertion — not used in production code.
     const GENESIS = {
         polkadot_asset_hub: "0x68d56f15f85d3136970ec16946040bc1752654e906147f7e43e9d539d7c3de2f",
-        kusama_asset_hub: "0x48239ef607d7928874027a43a67689209727dfb3d3dc5e5b03a39bdc2eda771a",
         paseo_asset_hub: "0x4349b00e54897e21196fd331015fc5be0f14e118beb0375ed2bb1793737bb57a",
         paseo_bulletin: "0x8cfe6717dc4becfda2e13c488a1e2061ff2dfee96e7d031157f72d36716c0a22",
         paseo_individuality: "0x4a2b5b737de1da59e209b0000a876ec2fa20035dc34fd292a848da32d255ad48",
@@ -380,9 +363,8 @@ if (import.meta.vitest) {
 
     // --- getChainAPI ---
 
-    test("polkadot and kusama throw as not yet available", async () => {
+    test("polkadot throws as not yet available", async () => {
         await expect(getChainAPI("polkadot")).rejects.toThrow("not yet available");
-        await expect(getChainAPI("kusama")).rejects.toThrow("not yet available");
     });
 
     // --- loadDescriptors ---
@@ -427,7 +409,6 @@ if (import.meta.vitest) {
         expect(AVAILABLE_ENVIRONMENTS.has("previewnet")).toBe(true);
         expect(AVAILABLE_ENVIRONMENTS.has("devnet")).toBe(true);
         expect(AVAILABLE_ENVIRONMENTS.has("polkadot")).toBe(false);
-        expect(AVAILABLE_ENVIRONMENTS.has("kusama")).toBe(false);
     });
 
     // --- chain discovery ---

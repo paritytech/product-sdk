@@ -8,15 +8,14 @@
 /**
  * Bulletin Chain RPC endpoints per network environment. `paseo` (Paseo Next v2),
  * `previewnet` (zombienet, a step ahead of paseo), and `devnet` (public Paseo
- * testnet) are populated today; `polkadot` and `kusama` are reserved for when
- * those Bulletin deployments go live.
+ * testnet) are populated today; `polkadot` is reserved for when that Bulletin
+ * deployment goes live.
  */
 export const BULLETIN_RPCS = {
     paseo: ["wss://paseo-bulletin-next-rpc.polkadot.io"],
     previewnet: ["wss://previewnet.substrate.dev/bulletin"],
     devnet: ["wss://bulletin-paseo.tservices.es:8443"],
     polkadot: [] as string[],
-    kusama: [] as string[],
 } as const;
 
 /** Default Bulletin Chain endpoint — the first entry under {@link BULLETIN_RPCS}.paseo. */
@@ -41,9 +40,8 @@ if (import.meta.vitest) {
             expect(BULLETIN_RPCS.devnet[0]).toMatch(/^wss:\/\//);
         });
 
-        test("BULLETIN_RPCS polkadot and kusama are empty until live", () => {
+        test("BULLETIN_RPCS polkadot is empty until live", () => {
             expect(BULLETIN_RPCS.polkadot).toEqual([]);
-            expect(BULLETIN_RPCS.kusama).toEqual([]);
         });
 
         test("DEFAULT_BULLETIN_ENDPOINT matches first paseo endpoint", () => {

@@ -5,7 +5,7 @@
  *
  * Pick the entry point that fits how much you want to wire up yourself:
  * `getChainAPI` is the zero-config path with built-in descriptors
- * (Paseo, previewnet, and the Paseo-testnet devnet are live today; Polkadot and Kusama are
+ * (Paseo, previewnet, and the Paseo-testnet devnet are live today; Polkadot is
  * reserved but not yet enabled), and
  * `createChainClient` is the bring-your-own-descriptors path for custom or
  * pre-release chains.
