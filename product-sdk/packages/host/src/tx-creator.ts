@@ -221,24 +221,17 @@ function pipelineExtensions(
 
 if (import.meta.vitest) {
     const { describe, expect, test, vi } = import.meta.vitest;
-    const { readFileSync } = await import("node:fs");
     const { fromHex, toHex } = await import("./truapi.js");
-    const { Blake2256, compactNumber, extrinsicFormat, metadata } = await import(
+    const { FROZEN_EXTENSIONS, PLAIN_EXTENSIONS, runtimeWithPipelines } = await import(
+        "./metadata-harness.js"
+    );
+    const { Blake2256, compactNumber, extrinsicFormat } = await import(
         "@polkadot-api/substrate-bindings"
     );
 
-    // People runtime 3004000: version 0 holds the plain account extensions,
-    // version 1 adds the person and origin ones.
-    const PEOPLE = toHex(
-        new Uint8Array(
-            readFileSync(
-                new URL(
-                    "../../descriptors/.papi/metadata/previewnet_individuality.scale",
-                    import.meta.url,
-                ),
-            ),
-        ),
-    );
+    // A runtime whose version 0 declares the plain account extensions and whose
+    // version 1 adds VerifyMultiSignature and the origin ones.
+    const PEOPLE = toHex(runtimeWithPipelines({ 0: PLAIN_EXTENSIONS, 1: FROZEN_EXTENSIONS }));
     const pipelines = unifyMetadata(decAnyMetadata(PEOPLE)).extrinsic.extensionsByVersion;
     const filledOn = (version: number) =>
         pipelines[version]
@@ -270,23 +263,18 @@ if (import.meta.vitest) {
     });
     const noBindings = {} as Parameters<TxCreator>[2];
 
-    // Asset Hub runtime 3004000: version 0 is the plain pipeline, version 1
-    // adds AsPgas and the other origin extensions.
+    // A runtime whose version 1 adds one Option-typed extension to the plain
+    // pipeline, the way Asset Hub's adds AsPgas.
+    const VERSION_ONE_ONLY = "GameAsInvited";
     const ASSET_HUB = toHex(
-        new Uint8Array(
-            readFileSync(
-                new URL("../../descriptors/.papi/metadata/paseo_asset_hub.scale", import.meta.url),
-            ),
-        ),
+        runtimeWithPipelines({ 0: PLAIN_EXTENSIONS, 1: [...PLAIN_EXTENSIONS, VERSION_ONE_ONLY] }),
     );
-    const assetHubPlain = unifyMetadata(
-        decAnyMetadata(ASSET_HUB),
-    ).extrinsic.extensionsByVersion[0].map(({ identifier }, index) => ({
+    const assetHubPlain = PLAIN_EXTENSIONS.map((identifier, index) => ({
         id: identifier,
         extra: toHex(new Uint8Array([index])),
         additionalSigned: "0x",
     }));
-    const asPgas = { id: "AsPgas", extra: "0x01ab", additionalSigned: "0x" };
+    const versionOneOnly = { id: VERSION_ONE_ONLY, extra: "0x01ab", additionalSigned: "0x" };
 
     function hostSpy(preferredTxExtVersion?: number) {
         const requests: HostTxRequest[] = [];
@@ -315,34 +303,36 @@ if (import.meta.vitest) {
         test("an extension only version 1 declares lifts the transaction to version 1", async () => {
             const { creator, requests } = hostSpy();
             await creator(
-                payloadAt(null, [...assetHubPlain, asPgas], ASSET_HUB),
+                payloadAt(null, [...assetHubPlain, versionOneOnly], ASSET_HUB),
                 {},
                 noBindings,
                 false,
             );
             expect(requests[0].txExtVersion).toBe(1);
-            expect(requests[0].extensions).toContainEqual(asPgas);
+            expect(requests[0].extensions).toContainEqual(versionOneOnly);
         });
 
         test("an extension passed as PAPI customSignedExtensions counts as supplied", async () => {
             const { creator, requests } = hostSpy();
             await creator(
                 payloadAt(null, assetHubPlain, ASSET_HUB),
-                { customSignedExtensions: { AsPgas: { value: undefined } } } as never,
+                { customSignedExtensions: { [VERSION_ONE_ONLY]: { value: undefined } } } as never,
                 noBindings,
                 false,
             );
             expect(requests[0].txExtVersion).toBe(1);
-            expect(requests[0].extensions.find(({ id }) => id === "AsPgas")?.extra).toBe("0x00");
+            expect(requests[0].extensions.find(({ id }) => id === VERSION_ONE_ONLY)?.extra).toBe(
+                "0x00",
+            );
         });
 
         test("slots the enhancers fill with a default do not lift the version", async () => {
-            // The enhancers fill AsPgas with None, since its type is an Option,
+            // The enhancers fill that extension with None, since its type is an Option,
             // so a choice made after them would always land on version 1.
             const { creator, requests } = hostSpy();
             await creator(payloadAt(null, assetHubPlain, ASSET_HUB), {}, noBindings, false);
             expect(requests[0].txExtVersion).toBe(0);
-            expect(requests[0].extensions.map(({ id }) => id)).not.toContain("AsPgas");
+            expect(requests[0].extensions.map(({ id }) => id)).not.toContain(VERSION_ONE_ONLY);
         });
 
         test("the preferred version is kept when its pipeline carries every supplied extension", async () => {
@@ -450,24 +440,17 @@ if (import.meta.vitest) {
         });
 
         test("a fee estimate on a pipeline without VerifyMultiSignature is priced as a plain account transaction", async () => {
-            const decoded = metadata.dec(PEOPLE);
-            if (decoded.metadata.tag !== "v16") throw new Error("expected v16 metadata");
-            const extrinsic = decoded.metadata.value.extrinsic;
-            const verify = extrinsic.signedExtensions.findIndex(
-                ({ identifier }) => identifier === "VerifyMultiSignature",
-            );
-            extrinsic.signedExtensionsByVersion = extrinsic.signedExtensionsByVersion.map(
-                ([version, indices]) => [
-                    version,
-                    version === 1 ? indices.filter((index) => index !== verify) : indices,
-                ],
-            );
+            // A runtime whose version 1 adds the origin extensions but not VerifyMultiSignature.
+            const withoutVerify = runtimeWithPipelines({
+                0: PLAIN_EXTENSIONS,
+                1: FROZEN_EXTENSIONS.filter((identifier) => identifier !== "VerifyMultiSignature"),
+            });
             const payload = payloadAt(1);
             const { creator, requests } = hostSpy();
             const estimate = await creator(
                 {
                     ...payload,
-                    context: { ...payload.context, metadata: toHex(metadata.enc(decoded)) },
+                    context: { ...payload.context, metadata: toHex(withoutVerify) },
                 },
                 {},
                 noBindings,

@@ -1129,20 +1129,12 @@ if (import.meta.vitest) {
         expect(signature).toEqual(fromHex("0xf00d"));
     });
 
-    // A PAPI 3 payload against the real Asset Hub blob, with every extension of
-    // pipeline version 0 already filled so no enhancer needs chain bindings.
-    const { readFileSync } = await import("node:fs");
-    const ASSET_HUB = toHex(
-        new Uint8Array(
-            readFileSync(
-                new URL("../../descriptors/.papi/metadata/paseo_asset_hub.scale", import.meta.url),
-            ),
-        ),
-    );
-    const { decAnyMetadata, unifyMetadata } = await import("@polkadot-api/substrate-bindings");
-    const assetHubPipeline = unifyMetadata(decAnyMetadata(ASSET_HUB)).extrinsic
-        .extensionsByVersion[0];
-    const filledExtensions = assetHubPipeline.map(({ identifier }, index) => ({
+    // A PAPI 3 payload against a runtime whose only pipeline, version 0, declares
+    // the plain account extensions, every one already filled so no enhancer
+    // has to read the chain.
+    const { PLAIN_EXTENSIONS, runtimeWithPipelines } = await import("./metadata-harness.js");
+    const PLAIN_RUNTIME = toHex(runtimeWithPipelines({ 0: PLAIN_EXTENSIONS }));
+    const filledExtensions = PLAIN_EXTENSIONS.map((identifier, index) => ({
         id: identifier,
         extra: toHex(new Uint8Array([index])),
         additionalSigned: toHex(new Uint8Array([100 + index])),
@@ -1154,7 +1146,7 @@ if (import.meta.vitest) {
         extensions: filledExtensions,
         txExtVersion: null,
         context: {
-            metadata: ASSET_HUB,
+            metadata: PLAIN_RUNTIME,
             token: null,
             bestBlockHeight: 1,
             bestBlockHash: `0x${"11".repeat(32)}`,
