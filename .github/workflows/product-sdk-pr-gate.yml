@@ -1,7 +1,8 @@
 name: "product-sdk: Release gate on a PR"
 
 # Runs polkadot-pop-e2e's release gate on a PR's packages without publishing
-# them. Triggers: product-sdk/RELEASES.md#release-gate-on-a-pr
+# them. On a release PR it runs on every push and blocks the release.
+# Triggers: product-sdk/RELEASES.md#release-gate-on-a-pr
 
 on:
     workflow_dispatch:
@@ -11,50 +12,74 @@ on:
                 type: string
                 required: true
     pull_request:
-        types: [labeled]
+        types: [opened, synchronize, reopened, labeled]
 
 permissions:
     contents: read
 
 jobs:
-    pack:
-        name: Pack the PR
+    decide:
+        name: Decide the gate
         # The gate runs the PR's code on Parity's self-hosted runners, so a fork
         # PR is never gated. Dispatch is checked against the PR below.
         if: >-
             github.event_name == 'workflow_dispatch' ||
-            (github.event.label.name == 'release-gate' &&
-             github.event.pull_request.head.repo.full_name == github.repository)
+            github.event.pull_request.head.repo.full_name == github.repository
         runs-on: parity-default
-        timeout-minutes: 30
+        timeout-minutes: 5
+        outputs:
+            ref: ${{ steps.decide.outputs.ref }}
+            release: ${{ steps.decide.outputs.release }}
         steps:
             - name: Resolve the PR
-              id: pr
+              id: decide
               env:
+                  EVENT: ${{ github.event_name }}
+                  ACTION: ${{ github.event.action }}
+                  LABEL: ${{ github.event.label.name }}
                   INPUT_PR: ${{ inputs.pr }}
-                  # The PR merged into main at the time of the label event.
+                  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+                  # The PR merged into main at the time of the event.
                   MERGE_SHA: ${{ github.sha }}
-                  API: ${{ github.api_url }}/repos/${{ github.repository }}
                   REPOSITORY: ${{ github.repository }}
                   GH_TOKEN: ${{ github.token }}
               run: |
                   set -euo pipefail
-                  if [ -z "$INPUT_PR" ]; then
-                    echo "ref=$MERGE_SHA" >> "$GITHUB_OUTPUT"
+                  if [ "$EVENT" = "workflow_dispatch" ]; then
+                    [[ "$INPUT_PR" =~ ^[0-9]+$ ]] || { echo "::error::pr must be digits, got '$INPUT_PR'"; exit 1; }
+                    head=$(gh api "repos/$REPOSITORY/pulls/$INPUT_PR" --jq .head.repo.full_name) \
+                      || { echo "::error::PR $INPUT_PR not found"; exit 1; }
+                    if [ "$head" != "$REPOSITORY" ]; then
+                      echo "::error::PR $INPUT_PR comes from a fork, so it is not gated"
+                      exit 1
+                    fi
+                    echo "ref=refs/pull/$INPUT_PR/merge" >> "$GITHUB_OUTPUT"
                     exit 0
                   fi
-                  [[ "$INPUT_PR" =~ ^[0-9]+$ ]] || { echo "::error::pr must be digits, got '$INPUT_PR'"; exit 1; }
-                  head=$(curl -fsS --retry 3 -H "Authorization: Bearer $GH_TOKEN" "$API/pulls/$INPUT_PR" | jq -r '.head.repo.full_name') \
-                    || { echo "::error::PR $INPUT_PR not found"; exit 1; }
-                  if [ "$head" != "$REPOSITORY" ]; then
-                    echo "::error::PR $INPUT_PR comes from a fork, so it is not gated"
-                    exit 1
+                  if [ "$ACTION" = labeled ] && [ "$LABEL" != release-gate ]; then
+                    exit 0
                   fi
-                  echo "ref=refs/pull/$INPUT_PR/merge" >> "$GITHUB_OUTPUT"
+                  # A release PR, one whose `.changeset/` holds changesets, is gated
+                  # on its own commit: product-sdk-release.yml publishes only that.
+                  changesets=$(gh api "repos/$REPOSITORY/contents/product-sdk/.changeset?ref=$HEAD_SHA" \
+                    --jq '[.[].name | select(endswith(".md") and . != "README.md")] | length')
+                  if [ "$changesets" -gt 0 ]; then
+                    echo "release=true" >> "$GITHUB_OUTPUT"
+                    echo "ref=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+                  elif [ "$ACTION" = labeled ]; then
+                    echo "ref=$MERGE_SHA" >> "$GITHUB_OUTPUT"
+                  fi
 
+    pack:
+        name: Pack the PR
+        needs: decide
+        if: needs.decide.outputs.ref != ''
+        runs-on: parity-default
+        timeout-minutes: 30
+        steps:
             - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
               with:
-                  ref: ${{ steps.pr.outputs.ref }}
+                  ref: ${{ needs.decide.outputs.ref }}
                   persist-credentials: false
 
             - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093 # v6
@@ -68,6 +93,12 @@ jobs:
                   cache-dependency-path: product-sdk/pnpm-lock.yaml
 
             - run: pnpm install --frozen-lockfile
+              working-directory: product-sdk
+
+            # The versions the release publishes, so the gate installs what ships.
+            - name: Version as the release
+              if: needs.decide.outputs.release == 'true'
+              run: pnpm changeset version
               working-directory: product-sdk
 
             - run: pnpm build
@@ -90,9 +121,29 @@ jobs:
                   path: product-sdk/artifacts/*.tgz
 
     gate:
-        needs: pack
+        needs: [decide, pack]
         permissions:
             contents: read
         uses: ./.github/workflows/product-sdk-release-gate.yml
         with:
             packages: artifact:pr-packages
+            advisory: ${{ needs.decide.outputs.release != 'true' }}
+
+    # product-sdk-release.yml publishes a release PR only when this check passed
+    # on the PR's last commit.
+    verdict:
+        name: "product-sdk: Release PR gate"
+        needs: [decide, pack, gate]
+        if: always() && needs.decide.outputs.release == 'true'
+        runs-on: parity-default
+        timeout-minutes: 5
+        steps:
+            - name: Require the gate to pass
+              env:
+                  PACK: ${{ needs.pack.result }}
+                  GATE: ${{ needs.gate.result }}
+              run: |
+                  if [ "$PACK" != success ] || [ "$GATE" != success ]; then
+                    echo "::error::The release gate didn't pass (pack: $PACK, gate: $GATE), so merging this PR publishes nothing"
+                    exit 1
+                  fi
