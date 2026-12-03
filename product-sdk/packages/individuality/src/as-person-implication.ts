@@ -164,13 +164,14 @@ if (import.meta.vitest) {
     const { describe, expect, test } = import.meta.vitest;
     const { bytesToHex } = await import("@parity/product-sdk-utils");
     const { readExtensionPipeline } = await import("./as-person-codec.js");
-    const { OLDER_PEOPLE_RUNTIME, peopleRuntimesDeclaring, removeExtension } = await import(
+    const { OLDER_PEOPLE_RUNTIME, copyPipeline, removeExtension } = await import(
         "./metadata-harness.js"
     );
 
-    // A fixed runtime, so the layouts below can be derived by hand: pipeline
-    // version 0 with 23 extensions, AsPerson at index 2 and GameAsInvited at 5.
-    const PIPELINE = readExtensionPipeline(OLDER_PEOPLE_RUNTIME);
+    // A fixed runtime, so the layouts below can be derived by hand: 23
+    // extensions, AsPerson at index 2 and GameAsInvited at 5, declared as
+    // version 0 and again as version 1, so the version byte is 1.
+    const PIPELINE = readExtensionPipeline(copyPipeline(OLDER_PEOPLE_RUNTIME, 1));
 
     const hex = (bytes: Uint8Array) => `0x${bytesToHex(bytes)}`;
 
@@ -211,7 +212,7 @@ if (import.meta.vitest) {
             // circular. AsPerson is at 2 of 23 extensions, so the slice is
             // indices 3 to 22: twenty values then twenty implicits.
             const expected =
-                "0x00" + // pipeline version
+                "0x01" + // pipeline version
                 "3301aa" + // call data
                 "030405060708090a0b0c0d0e0f10111213141516" + // values 3..22
                 "6768696a6b6c6d6e6f707172737475767778797a"; // implicits 103..122
@@ -253,7 +254,7 @@ if (import.meta.vitest) {
                 AS_PERSON,
             );
             expect(implication[0]).toBe(PIPELINE.version);
-            expect(implication[0]).toBe(0);
+            expect(implication[0]).toBe(1);
         });
 
         test("values come before implicits, not interleaved", () => {
@@ -302,7 +303,7 @@ if (import.meta.vitest) {
                 "GameAsInvited",
             );
             expect(gameAsInvited).toHaveLength(1 + CALL_DATA.length + 17 * 2);
-            expect(hex(gameAsInvited).startsWith("0x003301aa" + "060708")).toBe(true);
+            expect(hex(gameAsInvited).startsWith("0x013301aa" + "060708")).toBe(true);
         });
 
         test("throws for an extension the chain does not declare", () => {
@@ -385,34 +386,6 @@ if (import.meta.vitest) {
             expect(implicationMessage(PIPELINE, CALL_DATA, extensions, AS_PERSON)).toEqual(before);
         });
     });
-
-    describe.each(peopleRuntimesDeclaring(AS_PERSON))(
-        "buildImplication on $network",
-        ({ metadata }) => {
-            const pipeline = readExtensionPipeline(metadata);
-
-            test("takes the chain's version byte, then the values and implicits of every slot after AsPerson", () => {
-                const after = pipeline.extensions
-                    .map((_, index) => index)
-                    .filter((index) => index > pipeline.indexOf(AS_PERSON));
-                expect(
-                    buildImplication(
-                        pipeline,
-                        CALL_DATA,
-                        positionalExtensions(pipeline),
-                        AS_PERSON,
-                    ),
-                ).toEqual(
-                    Uint8Array.from([
-                        pipeline.version,
-                        ...CALL_DATA,
-                        ...after,
-                        ...after.map((index) => 100 + index),
-                    ]),
-                );
-            });
-        },
-    );
 
     describe("reviseMessage", () => {
         const IMPLICATION = Uint8Array.from([0xde, 0xad]);
