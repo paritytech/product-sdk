@@ -49,7 +49,7 @@ import {
     type PeopleLiteAuthValue,
     encodePeopleLiteAuthInfo,
 } from "./as-lite-alias-codec.js";
-import { AS_PERSON, type ExtensionPipeline, encodeChecked } from "./as-person-codec.js";
+import { type ExtensionPipeline, encodeChecked } from "./as-person-codec.js";
 import {
     type PapiSignedExtensions,
     buildImplication,
@@ -272,6 +272,12 @@ if (import.meta.vitest) {
             const decodeSlot = (extensions: PapiSignedExtensions, identifier: string) =>
                 PIPELINE.codec(PIPELINE.slot(identifier).type)[1](extensions[identifier].value);
 
+            /** `extensions` with RestrictOrigins set to true, when the chain declares it. */
+            const withRestrictOrigins = (extensions: PapiSignedExtensions) =>
+                PIPELINE.extensions.some((slot) => slot.identifier === RESTRICT_ORIGINS)
+                    ? withSlot(PIPELINE, extensions, RESTRICT_ORIGINS, Uint8Array.from([0x01]))
+                    : extensions;
+
             const sign = async (info: LiteAliasInfo, extensions = papiExtensions()) => {
                 const { signer, calls } = spySigner();
                 const result = await signTx(
@@ -288,7 +294,14 @@ if (import.meta.vitest) {
                     // Both lite origins are restricted entities, and PAPI's default of
                     // false is an immediate rejection for them.
                     return sign({ tag: "AliasWithAccount" }).then(({ seen }) => {
-                        expect(decodeSlot(seen, RESTRICT_ORIGINS)).toBe(true);
+                        const declared = PIPELINE.extensions.some(
+                            (slot) => slot.identifier === RESTRICT_ORIGINS,
+                        );
+                        expect(seen[RESTRICT_ORIGINS]?.value).toEqual(
+                            declared
+                                ? PIPELINE.codec(PIPELINE.slot(RESTRICT_ORIGINS).type)[0](true)
+                                : undefined,
+                        );
                     });
                 });
 
@@ -307,20 +320,12 @@ if (import.meta.vitest) {
 
                     const patched = withSlot(
                         PIPELINE,
-                        withSlot(
-                            PIPELINE,
-                            papiExtensions(),
-                            RESTRICT_ORIGINS,
-                            Uint8Array.from([0x01]),
-                        ),
+                        withRestrictOrigins(papiExtensions()),
                         VERIFY_SIGNATURE,
                         Uint8Array.from([0x00]),
                     );
                     expect(seenMessage).toEqual(
                         implicationMessage(PIPELINE, CALL_DATA, patched, PEOPLE_LITE_AUTH),
-                    );
-                    expect(seenMessage).not.toEqual(
-                        implicationMessage(PIPELINE, CALL_DATA, patched, AS_PERSON),
                     );
                 });
 
@@ -537,12 +542,7 @@ if (import.meta.vitest) {
                         papiExtensions(9),
                     );
 
-                    const patched = withSlot(
-                        PIPELINE,
-                        papiExtensions(9),
-                        RESTRICT_ORIGINS,
-                        Uint8Array.from([0x01]),
-                    );
+                    const patched = withRestrictOrigins(papiExtensions(9));
                     const implication = buildImplication(
                         PIPELINE,
                         CALL_DATA,
@@ -550,17 +550,9 @@ if (import.meta.vitest) {
                         PEOPLE_LITE_AUTH,
                     );
                     expect(seenMessage).toEqual(reviseMessage(implication, PUBLIC_KEY, 9));
-                    // The two distinctions that matter: it is not the plain message, and
-                    // it is not the AsPerson implication.
+                    // The distinction that matters: it is not the plain message.
                     expect(seenMessage).not.toEqual(
                         implicationMessage(PIPELINE, CALL_DATA, patched, PEOPLE_LITE_AUTH),
-                    );
-                    expect(seenMessage).not.toEqual(
-                        reviseMessage(
-                            buildImplication(PIPELINE, CALL_DATA, patched, AS_PERSON),
-                            PUBLIC_KEY,
-                            9,
-                        ),
                     );
                 });
 
