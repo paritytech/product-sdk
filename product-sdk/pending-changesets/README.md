@@ -8,9 +8,9 @@ any PR that adds a file to `.changeset/` without moving it out of here.
 
 ## Why this directory exists separately from `.changeset/`
 
-`.github/workflows/product-sdk-release.yml` triggers a release on any
-push to `main` that contains at least one changeset file under
-`.changeset/`. The release pipeline:
+`.github/workflows/product-sdk-release.yml` triggers a release when a PR
+whose `.changeset/` holds at least one changeset file merges to `main`,
+once the release gate passed on it. The release pipeline:
 
 1. Runs `pnpm changeset version` (consumes every changeset, bumps every
    listed package).
@@ -75,8 +75,8 @@ Do this on a dedicated `chore(release): <version>` PR branched off
 `main`, not on the PR that closes the underlying work. Keep the filename
 identical — the CI check pairs the file leaving here with the file
 arriving in `.changeset/` by name, so a rename during the move fails.
-When the release PR merges to `main`, the release workflow picks up the
-changesets and publishes the wave.
+When the release PR merges to `main` after its release gate passed, the
+release workflow picks up the changesets and publishes the wave.
 
 **Check what the next release will look like:**
 

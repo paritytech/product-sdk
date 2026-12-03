@@ -3,8 +3,8 @@
 This project uses [changesets](https://github.com/changesets/changesets) for
 versioning and publishing. The release workflow at
 [`.github/workflows/product-sdk-release.yml`](../.github/workflows/product-sdk-release.yml)
-runs on every push to `main` and publishes whenever it finds at least one
-changeset file under `.changeset/`.
+runs on every push to `main` and publishes when a release PR merges, once
+the release gate passed on it.
 
 ## TL;DR
 
@@ -13,7 +13,8 @@ changeset file under `.changeset/`.
    Your PR never moves it into `.changeset/`; CI rejects that.
 2. A separate `chore(release):` PR promotes the changesets that are
    ready into `.changeset/` and cuts the release wave.
-3. Merging that release PR to `main` is what triggers publishing.
+3. The release gate runs on that PR and blocks it until it passes.
+   Merging it to `main` is what triggers publishing.
 
 ## When does a PR need a changeset?
 
@@ -161,7 +162,7 @@ Keep the filename identical. The CI check matches the file leaving
 `pending-changesets/` against the file arriving in `.changeset/` by name,
 so renaming it during the move fails the check.
 
-Commit the moves. Merging the release PR to `main` triggers publishing.
+Commit the moves and wait for the `product-sdk: Release PR gate` check. Update the branch from `main` right before merging it: the release publishes only the commit the gate tested, so a release PR that is behind `main` when it merges publishes nothing.
 
 ## Previewing what the next release will do
 
@@ -198,11 +199,23 @@ When a cut publishes a package that polkadot-pop-e2e's chain-tests install, it t
 
 ## Release gate on a PR
 
-`product-sdk-pr-gate.yml` runs the same release gate on a PR's packages without publishing anything. It builds the PR merged into `main`, packs every package at its current version, and the gate installs those tarballs in place of the npm versions. It starts when the PR gets the `release-gate` label, or when someone runs "product-sdk: Release gate on a PR" from the Actions tab with the PR number. PRs from forks are not gated.
+`product-sdk-pr-gate.yml` runs [polkadot-pop-e2e's release gate](https://github.com/paritytech/polkadot-pop-e2e#the-release-gate) on a PR's packages without publishing anything, against the live previewnet and paseo-next-v2 runtimes. The gate installs the PR's package tarballs in place of the npm versions.
+
+On a release PR, any PR whose `.changeset/` holds changesets, it runs on every push. It builds the PR's last commit with `pnpm changeset version` applied, so the packages carry the versions the release publishes, and the `product-sdk: Release PR gate` check fails when the gate does.
+
+Any other PR gets the gate when it gets the `release-gate` label, or when someone runs "product-sdk: Release gate on a PR" from the Actions tab with the PR number. These runs build the PR merged into `main` at the current versions, and only report. PRs from forks are not gated.
 
 ## What happens on push to main
 
-The release workflow:
+The release workflow publishes only the merge of a release PR. Before anything is published it checks that:
+
+- the merge commit has the same content as the release PR's last commit, so the PR was up to date with `main` when it merged;
+- no release went out since the merge;
+- the `product-sdk: Release PR gate` check passed on the release PR's last commit.
+
+When a check fails, nothing is published and the run fails, and the changesets stay in `.changeset/`. Rerun the gate on the PR and then the release run if the gate was the problem; otherwise release them from a new release PR off `main`.
+
+Then it:
 
 1. Runs `pnpm changeset version` — consumes every `.md` under
    `.changeset/`, bumps versions in each affected `package.json`,
@@ -213,9 +226,7 @@ The release workflow:
 4. Creates per-package git tags (`@parity/product-sdk@0.5.0`, etc.).
 5. Hands off to `paritytech/npm_publish_automation` to publish the packed packages to npm.
 
-Alongside those steps it publishes a release candidate, every package the changesets bump as `<version>-rc.<run number>` under the `rc` npm tag, and runs polkadot-pop-e2e's release gate on it against the live previewnet and paseo-next-v2 runtimes. The gate only reports for now, so the release doesn't wait for it.
-
-If `.changeset/` is empty (after `README.md` is excluded), nothing happens — no candidate, no version bumps, no tags, no publish.
+Any other push to `main` publishes nothing, including a PR merged while a release runs, which contains that release's changesets.
 
 ## Authoring a GitHub release description
 
@@ -243,4 +254,4 @@ template — match their structure for consistency.
 - **Highest bump type wins per package.** If two changesets both list
   `@parity/product-sdk-foo` (one `patch`, one `minor`), the resulting
   bump is `minor`.
-- **Prereleases only go out under the `dev` and `rc` tags.** `latest` only ever points at a stable version.
+- **Prereleases only go out under the `dev` tag.** `latest` only ever points at a stable version.

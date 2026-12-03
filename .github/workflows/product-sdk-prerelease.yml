@@ -2,9 +2,8 @@ name: "product-sdk: Prerelease"
 
 # Publishes every package the changesets bump as `<next version>-<snapshot>`
 # under an npm dist-tag other than `latest`, and finishes once npm serves all of
-# them. product-sdk-dev-publish.yml calls it for a PR's dev cuts and
-# product-sdk-release.yml for the release candidate. Nothing is committed: the
-# version bump exists only on the runner.
+# them. product-sdk-dev-publish.yml calls it for a PR's dev cuts. Nothing is
+# committed: the version bump exists only on the runner.
 
 on:
     workflow_call:
@@ -14,11 +13,11 @@ on:
                 type: string
                 required: true
             snapshot:
-                description: The prerelease identifier, a word and dot-separated numbers, e.g. `dev.547.0` or `rc.312`.
+                description: The prerelease identifier, a word and dot-separated numbers, e.g. `dev.547.0` or `push.547.12`.
                 type: string
                 required: true
             npm_tag:
-                description: The npm dist-tag to publish under, e.g. `dev` or `rc`.
+                description: The npm dist-tag to publish under, e.g. `dev`.
                 type: string
                 required: true
             stage_pending:
@@ -158,8 +157,6 @@ jobs:
                     fi
                   done
 
-            # Not `packages`: the release run uploads that name for the final
-            # publish, in the same run as its candidate.
             - name: Upload package artifacts
               uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
               with:

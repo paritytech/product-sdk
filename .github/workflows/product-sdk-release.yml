@@ -6,7 +6,7 @@ name: "product-sdk: Release"
 # PRs from forks cannot push, and (b) the `plan` job below short-circuits on
 # the version-bump commit so the release loop can't recurse.
 #
-# Steps, including the release candidate and its gate:
+# Publishes only a release PR's merge, after its release gate passed:
 # product-sdk/RELEASES.md#what-happens-on-push-to-main
 on:
     workflow_run:
@@ -33,68 +33,65 @@ jobs:
         runs-on: parity-default
         permissions:
             contents: read
+            pull-requests: read
+            checks: read
         outputs:
             release: ${{ steps.plan.outputs.release }}
             sha: ${{ steps.plan.outputs.sha }}
         steps:
-            # Main at the start of this run: a run queued behind a release must
-            # not see the changesets that release consumed.
-            - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
-              with:
-                  ref: main
-                  persist-credentials: false
-
-            # Nothing to release on the bot's version bump, nor without
-            # changesets. The subject matters too: product-sdk-truapi-bump.yml
-            # PRs are opened by the same bot, so their squash merge carries its
-            # author.
+            # A release PR is one whose `.changeset/` holds changesets. Its merge is
+            # released only when it is the commit product-sdk-pr-gate.yml gated.
+            # A PR merged while a release runs carries that release's changesets
+            # too, and is skipped.
             - name: Decide whether to release
               id: plan
+              working-directory: ${{ github.workspace }}
               env:
-                  AUTHOR: ${{ github.event.workflow_run.head_commit.author.name }}
-                  MESSAGE: ${{ github.event.workflow_run.head_commit.message }}
+                  SHA: ${{ github.event.workflow_run.head_sha }}
+                  REPOSITORY: ${{ github.repository }}
+                  GATE_CHECK: "product-sdk: Release PR gate"
+                  GH_TOKEN: ${{ github.token }}
               run: |
-                  subject="${MESSAGE%%$'\n'*}"
-                  if [ "$AUTHOR" = "product-sdk-release-bot[bot]" ] && [ "$subject" = "chore: version packages" ]; then
-                    release=false
-                  elif ls .changeset/*.md 2>/dev/null | grep -qv README.md; then
-                    release=true
-                  else
-                    release=false
+                  set -euo pipefail
+                  list_changesets() {
+                    gh api "repos/$REPOSITORY/contents/product-sdk/.changeset?ref=$1" \
+                      --jq '.[].name | select(endswith(".md") and . != "README.md")' | sort
+                  }
+                  read_tree() { gh api "repos/$REPOSITORY/git/commits/$1" --jq .tree.sha; }
+                  skip() {
+                    echo "::notice::$1, so nothing is released"
+                    echo "release=false" >> "$GITHUB_OUTPUT"
+                    exit 0
+                  }
+
+                  pending=$(list_changesets "$SHA")
+                  [ -n "$pending" ] || skip "$SHA has no changesets"
+                  pull=$(gh api "repos/$REPOSITORY/commits/$SHA/pulls" --jq ".[] | select(.merge_commit_sha == \"$SHA\") | \"\(.number) \(.head.sha)\"")
+                  [ -n "$pull" ] || skip "$SHA isn't a PR merge"
+                  read -r pr head <<<"$pull"
+                  [ -n "$(list_changesets "$head")" ] || skip "#$pr isn't a release PR"
+                  [ -n "$(comm -12 <(echo "$pending") <(list_changesets main))" ] || skip "#$pr's changesets were released already"
+
+                  if [ "$(read_tree "$SHA")" != "$(read_tree "$head")" ]; then
+                    echo "::error::#$pr wasn't up to date with main when it merged, so its release gate didn't test $SHA. Nothing is published: release its changesets from a new release PR."
+                    exit 1
                   fi
-                  echo "release=$release" >> "$GITHUB_OUTPUT"
-                  echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-    candidate:
-        needs: plan
-        if: needs.plan.outputs.release == 'true'
-        permissions:
-            contents: read
-        uses: ./.github/workflows/product-sdk-prerelease.yml
-        with:
-            ref: ${{ needs.plan.outputs.sha }}
-            snapshot: rc.${{ github.run_number }}
-            npm_tag: rc
-        secrets:
-            NPM_PUBLISH_AUTOMATION_TOKEN: ${{ secrets.NPM_PUBLISH_AUTOMATION_TOKEN }}
-
-    gate:
-        needs: candidate
-        if: needs.candidate.outputs.gate_packages != ''
-        permissions:
-            contents: read
-        uses: ./.github/workflows/product-sdk-release-gate.yml
-        with:
-            packages: artifact:prerelease-packages
+                  messages=$(gh api "repos/$REPOSITORY/compare/$SHA...main" --jq '.commits[].commit.message')
+                  if grep -q '^chore: version packages' <<<"$messages"; then
+                    echo "::error::A release went out after #$pr merged, so $SHA is behind it. Nothing is published: release what's left from a new release PR."
+                    exit 1
+                  fi
+                  gate=$(gh api -X GET "repos/$REPOSITORY/commits/$head/check-runs" -f check_name="$GATE_CHECK" -f filter=latest \
+                    --jq '.check_runs[0].conclusion // "missing"')
+                  if [ "$gate" != success ]; then
+                    echo "::error::\"$GATE_CHECK\" is $gate on #$pr ($head). Nothing is published: rerun the gate on the PR, then this workflow."
+                    exit 1
+                  fi
+                  echo "release=true" >> "$GITHUB_OUTPUT"
+                  echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
     release:
         needs: plan
-        # The gate only reports, so the release runs alongside it. To make the gate
-        # block the release, add an `advisory` input to product-sdk-release-gate.yml,
-        # pass `false` from the `gate` job above, add `candidate` and `gate` to `needs`,
-        # and require `!cancelled() && needs.candidate.result == 'success' &&
-        # needs.gate.result != 'failure'`: the gate is skipped when the candidate has
-        # nothing it tests.
         if: needs.plan.outputs.release == 'true'
         runs-on: parity-default
         environment: main
@@ -123,10 +120,10 @@ jobs:
                   # operations (version-bump commit + tags) need it.
                   persist-credentials: true
 
-            # The commit the candidate was built and gated from. Commits merged
-            # since then are released by their own run; the version commit is
+            # The release PR's merge, the commit its gate tested. Commits merged
+            # since then ship with the next release PR; the version commit is
             # rebased onto them before the push.
-            - name: Check out the gated commit
+            - name: Check out the release PR's merge
               env:
                   SHA: ${{ needs.plan.outputs.sha }}
               run: git reset --hard "$SHA"
@@ -201,13 +198,11 @@ jobs:
                   done
                   git push --tags
 
-            # `artifact_name` is set because without it npm_publish_automation
-            # takes the run's first artifact, which can be the candidate's.
             - name: Publish via npm_publish_automation
               uses: octokit/request-action@02f5e7c637a73a3b12ed81015fa7fb5f11cc5d7d # v2.x
               with:
                   route: POST /repos/paritytech/npm_publish_automation/actions/workflows/publish.yml/dispatches
                   ref: main
-                  inputs: '${{ format(''{{ "repo": "{0}", "run_id": "{1}", "artifact_name": "packages" }}'', github.repository, github.run_id) }}'
+                  inputs: '${{ format(''{{ "repo": "{0}", "run_id": "{1}" }}'', github.repository, github.run_id) }}'
               env:
                   GITHUB_TOKEN: ${{ secrets.NPM_PUBLISH_AUTOMATION_TOKEN }}
