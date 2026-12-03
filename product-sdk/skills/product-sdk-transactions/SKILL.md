@@ -254,7 +254,7 @@ import { submitAndWatch } from "@parity/product-sdk-tx";
 
 // 1. Bind an auth client to your product's config (inject per-product values).
 const authClient = createAuthClient({
-  dappId: "playground",              // the CLI's id; the session lives in ~/.polkadot-apps/playground/{core,product}
+  dappId: "playground",              // the CLI's id; the session lives in ~/.polkadot-apps/playground/<stack>/{core,product}, e.g. playground/paseo-next-v2/
   productId: "playground.dot",       // dotNS id the CLI acts as; derives the product account
   derivationIndex: 0,                // 0 = default product account
   network: "paseo-next-v2",          // optional; the default. Or another TerminalNetworks name, a stack link, https descriptor URL or .json file
