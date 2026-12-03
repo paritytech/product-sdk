@@ -134,7 +134,7 @@ jobs:
     refresh:
         name: "Open descriptors refresh PR"
         needs: detect
-        if: needs.detect.outputs.refresh == 'true'
+        if: github.ref == 'refs/heads/main' && needs.detect.outputs.refresh == 'true'
         runs-on: parity-default
         timeout-minutes: 30
         environment: main
