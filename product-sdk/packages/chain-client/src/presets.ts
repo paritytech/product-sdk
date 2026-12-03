@@ -4,8 +4,9 @@ import type { ChainDefinition } from "polkadot-api";
 import { createLogger } from "@parity/product-sdk-logger";
 import { getHostChainInfo } from "@parity/product-sdk-host";
 import type { HostChainDiscovery } from "@parity/product-sdk-host";
+import { STACK_GENESIS } from "@parity/product-sdk-descriptors/stacks";
 import { createChainClient } from "./clients.js";
-import { CHAIN_IDENTIFIERS, type ENVIRONMENTS } from "./chain-names.js";
+import { CHAIN_IDENTIFIERS, ENVIRONMENTS } from "./chain-names.js";
 import { EnvironmentMismatchError, GenesisMismatchError } from "./errors.js";
 import type { ChainClient } from "./types.js";
 
@@ -17,6 +18,8 @@ const log = createLogger("chain-client");
 // individuality) so that genesis hashes and metadata reflect the live chain
 // instance the consumer connects to.
 import type { polkadot_asset_hub as PolkadotAssetHubDef } from "@parity/product-sdk-descriptors/polkadot-asset-hub";
+import type { polkadot_bulletin as PolkadotBulletinDef } from "@parity/product-sdk-descriptors/polkadot-bulletin";
+import type { polkadot_individuality as PolkadotIndividualityDef } from "@parity/product-sdk-descriptors/polkadot-individuality";
 import type { paseo_asset_hub as PaseoAssetHubDef } from "@parity/product-sdk-descriptors/paseo-asset-hub";
 import type { paseo_bulletin as PaseoBulletinDef } from "@parity/product-sdk-descriptors/paseo-bulletin";
 import type { paseo_individuality as PaseoIndividualityDef } from "@parity/product-sdk-descriptors/paseo-individuality";
@@ -30,8 +33,9 @@ import type { devnet_individuality as DevnetIndividualityDef } from "@parity/pro
 /**
  * Known network environment with built-in descriptors.
  *
- * - `"polkadot"` — the production network. Reserved: its Bulletin and
- *   Individuality chains are not live yet, so `getChainAPI` throws for it.
+ * - `"polkadot"` — the production network. Its Individuality chain does not run
+ *   the testnet-only pallets (`Game`, `Score`, `Airdrop`, `PeopleAirdrops`,
+ *   `ProofOfInk`), and its typed API leaves them out.
  * - `"paseo"` — the Paseo **Next v2** deployment
  * - `"previewnet"` — a zombienet deployment running a Paseo runtime, kept a step
  *   ahead of paseo-next-v2 so products can build against upcoming runtime changes
@@ -42,91 +46,12 @@ import type { devnet_individuality as DevnetIndividualityDef } from "@parity/pro
  */
 export type Environment = (typeof ENVIRONMENTS)[number];
 
-/** Environments where all chains (asset hub, bulletin, individuality) are live. */
-const AVAILABLE_ENVIRONMENTS: Set<Environment> = new Set(["paseo", "previewnet", "devnet"]);
-
-/**
- * Lazy-load descriptors for a specific environment.
- *
- * Every chain (asset hub, bulletin, individuality) ships a per-environment
- * descriptor so that genesis hashes and metadata reflect the live chain
- * instance the consumer connects to. Dynamic imports are code-split per
- * environment, so a consumer using one environment doesn't bundle the others.
- */
-async function loadDescriptors(env: Environment) {
-    const loaders = {
-        polkadot: () =>
-            Promise.all([
-                import("@parity/product-sdk-descriptors/polkadot-asset-hub"),
-                // Polkadot bulletin/individuality are not yet live; gated by
-                // AVAILABLE_ENVIRONMENTS so this branch is unreachable today.
-                Promise.reject(new Error("polkadot bulletin descriptor not yet available")),
-                Promise.reject(new Error("polkadot individuality descriptor not yet available")),
-            ]),
-        paseo: () =>
-            Promise.all([
-                import("@parity/product-sdk-descriptors/paseo-asset-hub"),
-                import("@parity/product-sdk-descriptors/paseo-bulletin"),
-                import("@parity/product-sdk-descriptors/paseo-individuality"),
-            ]),
-        previewnet: () =>
-            Promise.all([
-                import("@parity/product-sdk-descriptors/previewnet-asset-hub"),
-                import("@parity/product-sdk-descriptors/previewnet-bulletin"),
-                import("@parity/product-sdk-descriptors/previewnet-individuality"),
-            ]),
-        devnet: () =>
-            Promise.all([
-                import("@parity/product-sdk-descriptors/devnet-asset-hub"),
-                import("@parity/product-sdk-descriptors/devnet-bulletin"),
-                import("@parity/product-sdk-descriptors/devnet-individuality"),
-            ]),
-    };
-
-    const [ahMod, bulletinMod, individualityMod] = await loaders[env]();
-
-    const assetHub =
-        "polkadot_asset_hub" in ahMod
-            ? ahMod.polkadot_asset_hub
-            : "devnet_asset_hub" in ahMod
-              ? (ahMod as { devnet_asset_hub: typeof DevnetAssetHubDef }).devnet_asset_hub
-              : "previewnet_asset_hub" in ahMod
-                ? (ahMod as { previewnet_asset_hub: typeof PreviewnetAssetHubDef })
-                      .previewnet_asset_hub
-                : (ahMod as { paseo_asset_hub: typeof PaseoAssetHubDef }).paseo_asset_hub;
-
-    const bulletin =
-        "devnet_bulletin" in bulletinMod
-            ? (bulletinMod as { devnet_bulletin: typeof DevnetBulletinDef }).devnet_bulletin
-            : "previewnet_bulletin" in bulletinMod
-              ? (bulletinMod as { previewnet_bulletin: typeof PreviewnetBulletinDef })
-                    .previewnet_bulletin
-              : (bulletinMod as { paseo_bulletin: typeof PaseoBulletinDef }).paseo_bulletin;
-
-    const individuality =
-        "devnet_individuality" in individualityMod
-            ? (individualityMod as { devnet_individuality: typeof DevnetIndividualityDef })
-                  .devnet_individuality
-            : "previewnet_individuality" in individualityMod
-              ? (
-                    individualityMod as {
-                        previewnet_individuality: typeof PreviewnetIndividualityDef;
-                    }
-                ).previewnet_individuality
-              : (individualityMod as { paseo_individuality: typeof PaseoIndividualityDef })
-                    .paseo_individuality;
-
-    return { assetHub, bulletin, individuality };
-}
-
 /** Per-environment descriptor types for each chain in the preset. */
 type PresetDescriptors = {
     polkadot: {
         assetHub: typeof PolkadotAssetHubDef;
-        // Bulletin/individuality not yet live on polkadot — types reuse paseo
-        // shape so the API surface stays consistent; runtime path is gated.
-        bulletin: typeof PaseoBulletinDef;
-        individuality: typeof PaseoIndividualityDef;
+        bulletin: typeof PolkadotBulletinDef;
+        individuality: typeof PolkadotIndividualityDef;
     };
     paseo: {
         assetHub: typeof PaseoAssetHubDef;
@@ -148,33 +73,74 @@ type PresetDescriptors = {
 /** The chain shape returned by {@link getChainAPI} for a given environment. */
 export type PresetChains<E extends Environment> = PresetDescriptors[E];
 
-/** Import one environment's asset hub descriptor and read its genesis hash. */
-const assetHubGenesis: Record<Environment, () => Promise<string | undefined>> = {
-    polkadot: async () =>
-        (await import("@parity/product-sdk-descriptors/polkadot-asset-hub")).polkadot_asset_hub
-            .genesis,
-    paseo: async () =>
-        (await import("@parity/product-sdk-descriptors/paseo-asset-hub")).paseo_asset_hub.genesis,
-    previewnet: async () =>
-        (await import("@parity/product-sdk-descriptors/previewnet-asset-hub")).previewnet_asset_hub
-            .genesis,
-    devnet: async () =>
-        (await import("@parity/product-sdk-descriptors/devnet-asset-hub")).devnet_asset_hub.genesis,
+/**
+ * Lazy-load descriptors for a specific environment.
+ *
+ * Every chain (asset hub, bulletin, individuality) ships a per-environment
+ * descriptor so that genesis hashes and metadata reflect the live chain
+ * instance the consumer connects to. Dynamic imports are code-split per
+ * environment, so a consumer using one environment doesn't bundle the others.
+ */
+const loadDescriptors: { [E in Environment]: () => Promise<PresetDescriptors[E]> } = {
+    polkadot: async () => {
+        const [assetHub, bulletin, individuality] = await Promise.all([
+            import("@parity/product-sdk-descriptors/polkadot-asset-hub"),
+            import("@parity/product-sdk-descriptors/polkadot-bulletin"),
+            import("@parity/product-sdk-descriptors/polkadot-individuality"),
+        ]);
+        return {
+            assetHub: assetHub.polkadot_asset_hub,
+            bulletin: bulletin.polkadot_bulletin,
+            individuality: individuality.polkadot_individuality,
+        };
+    },
+    paseo: async () => {
+        const [assetHub, bulletin, individuality] = await Promise.all([
+            import("@parity/product-sdk-descriptors/paseo-asset-hub"),
+            import("@parity/product-sdk-descriptors/paseo-bulletin"),
+            import("@parity/product-sdk-descriptors/paseo-individuality"),
+        ]);
+        return {
+            assetHub: assetHub.paseo_asset_hub,
+            bulletin: bulletin.paseo_bulletin,
+            individuality: individuality.paseo_individuality,
+        };
+    },
+    previewnet: async () => {
+        const [assetHub, bulletin, individuality] = await Promise.all([
+            import("@parity/product-sdk-descriptors/previewnet-asset-hub"),
+            import("@parity/product-sdk-descriptors/previewnet-bulletin"),
+            import("@parity/product-sdk-descriptors/previewnet-individuality"),
+        ]);
+        return {
+            assetHub: assetHub.previewnet_asset_hub,
+            bulletin: bulletin.previewnet_bulletin,
+            individuality: individuality.previewnet_individuality,
+        };
+    },
+    devnet: async () => {
+        const [assetHub, bulletin, individuality] = await Promise.all([
+            import("@parity/product-sdk-descriptors/devnet-asset-hub"),
+            import("@parity/product-sdk-descriptors/devnet-bulletin"),
+            import("@parity/product-sdk-descriptors/devnet-individuality"),
+        ]);
+        return {
+            assetHub: assetHub.devnet_asset_hub,
+            bulletin: bulletin.devnet_bulletin,
+            individuality: individuality.devnet_individuality,
+        };
+    },
 };
 
-/** Live environments first so the probe usually stops at the first bundle. */
-const PROBE_ORDER: readonly Environment[] = ["paseo", "previewnet", "devnet", "polkadot"];
-
 /**
- * Pick the effective environment: the one whose bundled asset hub carries
- * the discovered genesis hash. Hosts mint their own network ids, so matching
- * is by genesis, never by network string. Probes the requested environment
- * first, so the explicit happy path loads nothing extra.
+ * Pick the effective environment: the one whose signed stack lists the
+ * discovered asset hub genesis hash. Hosts mint their own network ids, so
+ * matching is by genesis, never by network string.
  */
-async function resolveEnvironment(
+function resolveEnvironment(
     env: Environment | undefined,
     discovery: HostChainDiscovery | null,
-): Promise<Environment> {
+): Environment {
     if (discovery === null) {
         if (!env) {
             throw new Error(
@@ -184,29 +150,9 @@ async function resolveEnvironment(
         return env;
     }
     const discovered = discovery.chains.AssetHub?.toLowerCase();
-    let matched: Environment | null = null;
-    if (discovered) {
-        const candidates = env ? [env, ...PROBE_ORDER.filter((e) => e !== env)] : PROBE_ORDER;
-        for (const candidate of candidates) {
-            // A bundle that fails to load is just a candidate that cannot
-            // match. Every environment is probed, including ones unrelated to
-            // the host, so one broken chunk must not take down the call.
-            let genesis: string | undefined;
-            try {
-                genesis = await assetHubGenesis[candidate]();
-            } catch (error) {
-                log.warn(
-                    `Could not load the "${candidate}" asset hub descriptor while deriving the environment`,
-                    error,
-                );
-                continue;
-            }
-            if (genesis?.toLowerCase() === discovered) {
-                matched = candidate;
-                break;
-            }
-        }
-    }
+    const matched = ENVIRONMENTS.find(
+        (candidate) => STACK_GENESIS[candidate].AssetHub.toLowerCase() === discovered,
+    );
     if (env) {
         if (matched && matched !== env) throw new EnvironmentMismatchError(env, discovery.network);
         // No match means the host's asset hub is unknown. Descriptor
@@ -310,13 +256,8 @@ export async function getChainAPI<E extends Environment>(
 export async function getChainAPI(envArg?: Environment): Promise<any> {
     // "Relay" is not probed because there is no relay preset descriptor.
     const discovery = await getHostChainInfo(Object.values(CHAIN_IDENTIFIERS));
-    const env = await resolveEnvironment(envArg, discovery);
-
-    if (!AVAILABLE_ENVIRONMENTS.has(env)) {
-        throw new Error(`Chain API for "${env}" is not yet available`);
-    }
-
-    const descriptors = await loadDescriptors(env);
+    const env = resolveEnvironment(envArg, discovery);
+    const descriptors = await loadDescriptors[env]();
     if (discovery) validateDescriptorGenesis(descriptors, discovery);
 
     return createChainClient({
@@ -333,19 +274,11 @@ if (import.meta.vitest) {
     const { destroyAll } = await import("./clients.js");
     const { EnvironmentMismatchError, GenesisMismatchError } = await import("./errors.js");
 
-    // Test-only genesis hashes for assertion — not used in production code.
     const GENESIS = {
-        polkadot_asset_hub: "0x68d56f15f85d3136970ec16946040bc1752654e906147f7e43e9d539d7c3de2f",
-        paseo_asset_hub: "0x4349b00e54897e21196fd331015fc5be0f14e118beb0375ed2bb1793737bb57a",
-        paseo_bulletin: "0x8cfe6717dc4becfda2e13c488a1e2061ff2dfee96e7d031157f72d36716c0a22",
-        paseo_individuality: "0x4a2b5b737de1da59e209b0000a876ec2fa20035dc34fd292a848da32d255ad48",
-        previewnet_asset_hub: "0x413886e711b79dd1bb8d8fdf0b5988670c63ac10fc7a91d52314c89003bed8e0",
-        previewnet_bulletin: "0x1c0a1c27946ca0e7def02955315633db590bc38b0c537936e423efeb6c554876",
-        previewnet_individuality:
-            "0x7f3a2a7ca80d660192d3e898968919c3abfbde64d77f0ca4ae9afe69682c17ee",
-        devnet_asset_hub: "0xd6eec26135305a8ad257a20d003357284c8aa03d0bdb2b357ab0a22371e11ef2",
-        devnet_bulletin: "0xe101f0fa4627d29a257645e02be86d80378fea1a2bf8fa6a918d150ebc760a59",
-        devnet_individuality: "0xe6c30d6e148f250b887105237bcaa5cb9f16dd203bf7b5b9d4f1da7387cb86ec",
+        polkadot_asset_hub: STACK_GENESIS.polkadot.AssetHub,
+        paseo_asset_hub: STACK_GENESIS.paseo.AssetHub,
+        paseo_bulletin: STACK_GENESIS.paseo.Bulletin,
+        paseo_individuality: STACK_GENESIS.paseo.People,
     } as const;
 
     beforeEach(() => {
@@ -353,62 +286,23 @@ if (import.meta.vitest) {
         discoveryState.discovery = null;
     });
 
-    // --- GENESIS constants ---
-
-    test("genesis constants are valid hex hashes", () => {
-        for (const hash of Object.values(GENESIS)) {
-            expect(hash).toMatch(/^0x[a-f0-9]{64}$/);
-        }
-    });
-
-    // --- getChainAPI ---
-
-    test("polkadot throws as not yet available", async () => {
-        await expect(getChainAPI("polkadot")).rejects.toThrow("not yet available");
-    });
-
     // --- loadDescriptors ---
 
-    test("loadDescriptors returns descriptors with genesis hashes for paseo", async () => {
-        const descriptors = await loadDescriptors("paseo");
-        expect(descriptors).toBeDefined();
-        expect(descriptors.assetHub).toBeDefined();
-        expect(descriptors.bulletin).toBeDefined();
-        expect(descriptors.individuality).toBeDefined();
-        expect(descriptors.assetHub.genesis).toBe(GENESIS.paseo_asset_hub);
-        expect(descriptors.bulletin.genesis).toBe(GENESIS.paseo_bulletin);
-        expect(descriptors.individuality.genesis).toBe(GENESIS.paseo_individuality);
-    });
-
-    test("loadDescriptors returns descriptors with genesis hashes for previewnet", async () => {
-        const descriptors = await loadDescriptors("previewnet");
-        expect(descriptors).toBeDefined();
-        expect(descriptors.assetHub).toBeDefined();
-        expect(descriptors.bulletin).toBeDefined();
-        expect(descriptors.individuality).toBeDefined();
-        expect(descriptors.assetHub.genesis).toBe(GENESIS.previewnet_asset_hub);
-        expect(descriptors.bulletin.genesis).toBe(GENESIS.previewnet_bulletin);
-        expect(descriptors.individuality.genesis).toBe(GENESIS.previewnet_individuality);
-    });
-
-    test("loadDescriptors returns descriptors with genesis hashes for devnet", async () => {
-        const descriptors = await loadDescriptors("devnet");
-        expect(descriptors).toBeDefined();
-        expect(descriptors.assetHub).toBeDefined();
-        expect(descriptors.bulletin).toBeDefined();
-        expect(descriptors.individuality).toBeDefined();
-        expect(descriptors.assetHub.genesis).toBe(GENESIS.devnet_asset_hub);
-        expect(descriptors.bulletin.genesis).toBe(GENESIS.devnet_bulletin);
-        expect(descriptors.individuality.genesis).toBe(GENESIS.devnet_individuality);
-    });
-
-    // --- AVAILABLE_ENVIRONMENTS ---
-
-    test("paseo, previewnet and devnet are currently available", () => {
-        expect(AVAILABLE_ENVIRONMENTS.has("paseo")).toBe(true);
-        expect(AVAILABLE_ENVIRONMENTS.has("previewnet")).toBe(true);
-        expect(AVAILABLE_ENVIRONMENTS.has("devnet")).toBe(true);
-        expect(AVAILABLE_ENVIRONMENTS.has("polkadot")).toBe(false);
+    test("loadDescriptors returns each environment's own chains", async () => {
+        for (const env of ENVIRONMENTS) {
+            const descriptors = await loadDescriptors[env]();
+            expect({
+                env,
+                assetHub: descriptors.assetHub.genesis,
+                bulletin: descriptors.bulletin.genesis,
+                individuality: descriptors.individuality.genesis,
+            }).toEqual({
+                env,
+                assetHub: STACK_GENESIS[env].AssetHub,
+                bulletin: STACK_GENESIS[env].Bulletin,
+                individuality: STACK_GENESIS[env].People,
+            });
+        }
     });
 
     // --- chain discovery ---
@@ -520,11 +414,16 @@ if (import.meta.vitest) {
         expect(discoveryState.createChainClientCalls.length).toBe(1);
     });
 
-    test("derived reserved environments still throw not-yet-available", async () => {
+    test("derives polkadot from its asset hub genesis", async () => {
         discoveryState.discovery = {
             network: "polkadot",
             chains: { AssetHub: GENESIS.polkadot_asset_hub },
         };
-        await expect(getChainAPI()).rejects.toThrow("not yet available");
+        discoveryState.createChainClientCalls = [];
+        await getChainAPI();
+        const config = discoveryState.createChainClientCalls[0] as {
+            chains: Record<string, { genesis?: string }>;
+        };
+        expect(config.chains.individuality.genesis).toBe(STACK_GENESIS.polkadot.People);
     });
 }
