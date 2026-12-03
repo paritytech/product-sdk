@@ -20,7 +20,7 @@ for chain_dir in chains/*/; do
     metadata=$(entry metadata)
 
     # From the chain directory, because papi resolves the config's metadata
-    # path against the working directory. Exit 124 is the timeout.
+    # path against the working directory.
     echo "::group::probe $chain ($key)"
     probe_exit=0
     (cd "$chain_dir" && timeout 60 npx papi update "$key" --config .papi/polkadot-api.json --skip-codegen) || probe_exit=$?
@@ -48,7 +48,6 @@ for chain_dir in chains/*/; do
         (cd "$chain_dir" && git checkout -- .papi/polkadot-api.json "$metadata")
     fi
 
-    # kind: genesis | codeHash for a drift; reason: timeout | failed when unreachable.
     jq -nc \
         --arg chain "$chain" \
         --arg pinnedCodeHash "$pinned_code" --arg liveCodeHash "$live_code" \

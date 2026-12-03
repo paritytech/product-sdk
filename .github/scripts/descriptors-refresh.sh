@@ -17,17 +17,17 @@ build_exit=0
 # failed build leaves it there.
 git checkout -- packages/descriptors/chains/*/package.json
 
-drifted=$(jq -rs 'map(select(.status == "drift") | "`\(.chain)`") | join(", ")' "$report")
+drift_chains=$(jq -rs 'map(select(.status == "drift") | "`\(.chain)`") | join(", ")' "$report")
 {
     echo "---"
     echo '"@parity/product-sdk-descriptors": patch'
     echo "---"
     echo
-    echo "Re-pin the descriptors to the live runtime of $drifted."
+    echo "Re-pin the descriptors to the live runtime of $drift_chains."
 } > "pending-changesets/descriptors-refresh-$(date -u +%Y-%m-%d)-$GITHUB_RUN_ID.md"
 
 {
-    echo "Re-pins the bundled descriptors to the live runtime of $drifted, from [this run]($run_url)."
+    echo "Re-pins the bundled descriptors to the live runtime of $drift_chains, from [this run]($run_url)."
     echo
     # Genesis changes first: the chain was reset, so code with its old genesis breaks.
     jq -rs '
@@ -41,13 +41,13 @@ drifted=$(jq -rs 'map(select(.status == "drift") | "`\(.chain)`") | join(", ")' 
                 echo "- \`$chain\` runs a new runtime, codeHash \`$live_code\` (was \`$pinned_code\`)."
                 continue
             fi
-            hardcoded=$(git grep -l --full-name -F "$pinned_gen" -- ':(top)' \
+            stale_files=$(git grep -l --full-name -F "$pinned_gen" -- ':(top)' \
                 ':(top,exclude)product-sdk/packages/descriptors' \
                 ':(top,exclude)product-sdk/pending-changesets' \
                 ':(top,exclude,glob)**/CHANGELOG.md') || [[ $? == 1 ]]
             line="- \`$chain\` was reset to genesis \`$live_gen\` (was \`$pinned_gen\`)"
-            if [[ -n "$hardcoded" ]]; then
-                line+=", and these files still hardcode the old one: $(jq -Rrn '[inputs | "`\(.)`"] | join(", ")' <<< "$hardcoded")"
+            if [[ -n "$stale_files" ]]; then
+                line+=", and these files still hardcode the old one: $(jq -Rrn '[inputs | "`\(.)`"] | join(", ")' <<< "$stale_files")"
             fi
             echo "$line."
         done
