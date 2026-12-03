@@ -266,14 +266,9 @@ if (import.meta.vitest) {
     // A runtime whose version 1 adds one Option-typed extension to the plain
     // pipeline, the way Asset Hub's adds AsPgas.
     const VERSION_ONE_ONLY = "GameAsInvited";
-    const ASSET_HUB = toHex(
+    const VERSION_ONE_EXTENSION_RUNTIME = toHex(
         runtimeWithPipelines({ 0: PLAIN_EXTENSIONS, 1: [...PLAIN_EXTENSIONS, VERSION_ONE_ONLY] }),
     );
-    const assetHubPlain = PLAIN_EXTENSIONS.map((identifier, index) => ({
-        id: identifier,
-        extra: toHex(new Uint8Array([index])),
-        additionalSigned: "0x",
-    }));
     const versionOneOnly = { id: VERSION_ONE_ONLY, extra: "0x01ab", additionalSigned: "0x" };
 
     function hostSpy(preferredTxExtVersion?: number) {
@@ -303,7 +298,11 @@ if (import.meta.vitest) {
         test("an extension only version 1 declares lifts the transaction to version 1", async () => {
             const { creator, requests } = hostSpy();
             await creator(
-                payloadAt(null, [...assetHubPlain, versionOneOnly], ASSET_HUB),
+                payloadAt(
+                    null,
+                    [...plainExtensions, versionOneOnly],
+                    VERSION_ONE_EXTENSION_RUNTIME,
+                ),
                 {},
                 noBindings,
                 false,
@@ -315,7 +314,7 @@ if (import.meta.vitest) {
         test("an extension passed as PAPI customSignedExtensions counts as supplied", async () => {
             const { creator, requests } = hostSpy();
             await creator(
-                payloadAt(null, assetHubPlain, ASSET_HUB),
+                payloadAt(null, plainExtensions, VERSION_ONE_EXTENSION_RUNTIME),
                 { customSignedExtensions: { [VERSION_ONE_ONLY]: { value: undefined } } } as never,
                 noBindings,
                 false,
@@ -330,7 +329,12 @@ if (import.meta.vitest) {
             // The enhancers fill that extension with None, since its type is an Option,
             // so a choice made after them would always land on version 1.
             const { creator, requests } = hostSpy();
-            await creator(payloadAt(null, assetHubPlain, ASSET_HUB), {}, noBindings, false);
+            await creator(
+                payloadAt(null, plainExtensions, VERSION_ONE_EXTENSION_RUNTIME),
+                {},
+                noBindings,
+                false,
+            );
             expect(requests[0].txExtVersion).toBe(0);
             expect(requests[0].extensions.map(({ id }) => id)).not.toContain(VERSION_ONE_ONLY);
         });
