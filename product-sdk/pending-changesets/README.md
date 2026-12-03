@@ -17,16 +17,15 @@ once the release gate passed on it. The release pipeline:
 2. Builds, packs, and publishes to npm.
 
 Once a changeset is under `.changeset/` and lands on `main`, the next
-release wave will pick it up. There is no "draft" or "do not release"
+release PR ships it. There is no "draft" or "do not release"
 flag on the changeset file format itself — presence inside
 `.changeset/` is the trigger.
 
 That makes `.changeset/` the wrong place to stage work-in-progress
 release notes. If a teammate authors a changeset on a feature branch
 they'll be iterating on for a few days, parking it under
-`.changeset/` means the moment any *unrelated* PR merges to `main`,
-their unfinished work gets published. This directory exists so that
-doesn't happen.
+`.changeset/` means the next release PR publishes their unfinished
+work. This directory exists so that doesn't happen.
 
 ## Why not just nest a subdirectory under `.changeset/`?
 

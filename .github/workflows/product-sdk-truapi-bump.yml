@@ -191,11 +191,12 @@ jobs:
                       echo "- \`@parity/truapi-host\`: \`^$OLD_TRUAPI_HOST\` to \`^$TRUAPI\`"
                     fi
                     echo
-                    echo "**Merging this PR publishes a release wave.** The changeset is in \`.changeset/\`, not \`pending-changesets/\`, so it also ships every changeset already promoted there."
+                    echo "**Merging this PR publishes a release wave once its release gate passed.** The changeset is in \`.changeset/\`, not \`pending-changesets/\`, so it also ships every changeset already promoted there."
                     echo
                     echo "Before approving:"
                     echo
                     echo "- [ ] CI is green. If not, push the fix for the new truapi surface to this branch."
+                    echo "- [ ] The branch is up to date with \`main\` and \`product-sdk: Release PR gate\` passed on its last commit. Otherwise merging publishes nothing."
                     echo "- [ ] \`.changeset/truapi-$TRUAPI.md\` describes what changed in the truapi surface, not only the version move."
                   } > "$RUNNER_TEMP/pr-body.md"
                   url=$(gh pr create --base main --head "$BRANCH" \

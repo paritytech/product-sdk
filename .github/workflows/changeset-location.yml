@@ -3,8 +3,8 @@ name: "product-sdk: Changeset location"
 # Guards the pending-changesets/ staging convention.
 # See product-sdk/pending-changesets/README.md.
 #
-# A changeset directly under `.changeset/` ships on the next push to `main`, so
-# one parked there by an in-flight PR goes out when any unrelated PR merges.
+# A changeset directly under `.changeset/` ships with the next release PR, so
+# one parked there by an in-flight PR goes out before its work is done.
 #
 # A subdirectory of `.changeset/` never ships (@changesets/read does a
 # non-recursive readdir) but is read as a legacy v1 changeset: `changeset

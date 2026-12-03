@@ -162,7 +162,7 @@ Keep the filename identical. The CI check matches the file leaving
 `pending-changesets/` against the file arriving in `.changeset/` by name,
 so renaming it during the move fails the check.
 
-Commit the moves and wait for the `product-sdk: Release PR gate` check. Update the branch from `main` right before merging it: the release publishes only the commit the gate tested, so a release PR that is behind `main` when it merges publishes nothing.
+Commit the moves. Before merging, update the branch from `main` and wait for the `product-sdk: Release PR gate` check to pass on that commit, then merge before `main` moves again. The release publishes only the commit the gate tested, so a release PR that is behind `main` when it merges, or whose gate hasn't passed, publishes nothing.
 
 ## Previewing what the next release will do
 
@@ -213,7 +213,7 @@ The release workflow publishes only the merge of a release PR. Before anything i
 - no release went out since the merge;
 - the `product-sdk: Release PR gate` check passed on the release PR's last commit.
 
-When a check fails, nothing is published and the run fails, and the changesets stay in `.changeset/`. Rerun the gate on the PR and then the release run if the gate was the problem; otherwise release them from a new release PR off `main`.
+When a check fails, nothing is published and the run fails, and the changesets stay in `.changeset/`. Rerun the gate on the PR and then the release run if the gate was the problem; otherwise release them from a new release PR off `main`. A release PR whose CI run on `main` failed gets its release when that run is rerun.
 
 Then it:
 
