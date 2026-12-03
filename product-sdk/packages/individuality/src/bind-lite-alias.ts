@@ -128,7 +128,7 @@ const GENERAL_TX_EXTRAS: Record<string, unknown> = {
     [CHECK_NONCE]: 0,
     /** No tip, no alternate fee asset — nothing pays here. */
     ChargeAssetTxPayment: { tip: 0n, asset_id: undefined },
-    /** Devnet-only slot; `Disabled` is the mode PAPI sends unprompted. */
+    /** `Disabled`, the mode PAPI sends unprompted. */
     CheckMetadataHash: { type: "Disabled", value: undefined },
 };
 
@@ -305,8 +305,8 @@ function generalTxExtensions(
  *
  * @returns the finished extrinsic bytes and the proof's ring coordinates.
  * @throws {AsPersonError} when the chain's metadata declares a pipeline or a
- *   `PeopleLiteAuth` field list this package cannot encode (devnet predates
- *   the revision field), when a slot has no known general-transaction value,
+ *   `PeopleLiteAuth` field list this package cannot encode (proof variants
+ *   without the revision field), when a slot has no known general-transaction value,
  *   or when the proof request fails or resolves malformed.
  * @throws {ProductIndividualityError} when `account` is not a valid address,
  *   or the chain serves no readable metadata or a malformed genesis hash.

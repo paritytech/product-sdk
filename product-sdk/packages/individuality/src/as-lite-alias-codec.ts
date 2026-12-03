@@ -8,8 +8,8 @@
  * pipeline, the same `Option`-of-an-info-enum layout, and the same
  * `(proof, ringIndex, revision, context)` tuple on its proof variants. All
  * three traps documented at the top of `as-person-codec.ts` apply here
- * unchanged, including the field-list one: the deployed runtimes carry a
- * `RevisionIndex` in both proof variants that the devnet blob predates, so
+ * unchanged, including the field-list one: the field list encoded here has a
+ * `RevisionIndex` in both proof variants, which older runtimes lack, so
  * every value is round-tripped through the codec built from the blob actually
  * being signed against, and a chain declaring a different field list is a loud
  * `AsPersonError` rather than a structurally plausible wrong encoding.

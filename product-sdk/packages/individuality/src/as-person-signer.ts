@@ -94,11 +94,11 @@ export type AsPersonInfo =
      *
      * The chain accepts this for `People.set_alias_account` and nothing else, and
      * requires the proof's context to be one the runtime allows accounts to be
-     * bound in. Individuality up to v0.11.2, which is what paseo runs today,
-     * fixes those as constants that no host-minted context can equal, so the call
-     * is rejected there however correct the bytes are. v0.12.0 derives them with
-     * the same product-scoped construction the host uses, which makes this
-     * variant reachable once paseo upgrades. Nothing here changes when it does.
+     * bound in. Individuality up to v0.11.2 fixes those as constants that no
+     * host-minted context can equal, so a runtime on those versions rejects the
+     * call however correct the bytes are. From v0.12.0 the runtime derives them
+     * with the same product-scoped construction the host uses. Nothing here
+     * depends on which of the two a chain runs.
      */
     | { tag: "AliasWithProof"; createProof: CreateRingVRFProof }
     /**

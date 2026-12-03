@@ -24,8 +24,9 @@
  * 2. **Everything after it is inside the hash**, including `RestrictOrigins`,
  *    which this package has to set to `true`. So every slot must hold its final
  *    value before the implication is built.
- * 3. **The pipeline is per chain.** Paseo declares 22 extensions, the devnet 23.
- *    The slice is computed from the metadata each time, never from a constant.
+ * 3. **The pipeline is per chain.** Its length and the position of each
+ *    extension come from the chain's metadata, so the slice is computed from
+ *    it each time, never from a constant.
  *
  * Layout confirmed three ways, and they agree: `frame-decode`'s
  * `encode_v5_signer_payload_with_info`, `ImplicationParts` in `sp-runtime`

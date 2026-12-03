@@ -23,10 +23,10 @@
  *    encode or decode. That is why the context and proof lengths are checked
  *    explicitly further down.
  * 3. **The extension pipeline differs between chains that both have `AsPerson`.**
- *    Paseo declares two pipeline versions since runtime 3004000, the devnet one.
- *    Nothing may assume a count, a position, or that a given extension exists
- *    at all; which version is read is the hosts' rule, see
- *    {@link encodingPipelineVersion}.
+ *    A runtime declares one pipeline version or several, each with its own
+ *    extensions in its own order. Nothing may assume a count, a position, or
+ *    that any particular extension exists at all; which version is read is the hosts'
+ *    rule, see {@link encodingPipelineVersion}.
  *
  * The pipeline reader is deliberately not `AsPerson`-specific: every
  * origin-modifying extension on this chain is bound the same way, so
@@ -49,15 +49,17 @@ export const AS_PERSON = "AsPerson";
  * highest declared version (`encoding_extension_version`, mirroring Subxt's
  * `transaction_extension_version_to_use_for_encoding`), and the implication
  * every proof signs opens with that version byte, so reading any other version
- * here would hash a payload the node never recomputes. Metadata before V16 and
- * the devnet declare one version, 0, where the two rules agree.
+ * here would hash a payload the node never recomputes. A runtime that declares
+ * one version, 0, as all metadata before V16 does, gives the same answer under
+ * any rule.
  *
- * People runtime 3004000 is where they part: it declares version 0, the plain
- * pipeline a signed V4 extrinsic uses, and version 1, which adds the origin
- * extensions (`AsPerson`, `ScoreAsParticipant`, `PeopleLiteAuth`, …) and is
- * the only one a person-origin call can ride. The wrapping signers in
- * `origin-extension.ts` put this version on the PAPI 3 payload, so the host is
- * told the version the implication was built for rather than inferring one.
+ * A runtime that declares several is where the rule matters: for example
+ * version 0 as the plain pipeline a signed V4 extrinsic uses, and version 1
+ * adding the origin extensions (`AsPerson`, `ScoreAsParticipant`,
+ * `PeopleLiteAuth`, …), the only one a person-origin call can use. The
+ * wrapping signers in `origin-extension.ts` put this version on the PAPI 3
+ * payload, so the host is told the version the implication was built for
+ * rather than inferring one.
  */
 function encodingPipelineVersion(declared: number[]): number {
     if (declared.length === 0) {
