@@ -13,11 +13,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import type {
-    TerminalApprovals,
-    TerminalNetwork,
-    TerminalNetworkName,
-} from "@parity/product-sdk-terminal";
+import type { TerminalApprovals, TerminalNetworkOption } from "@parity/product-sdk-terminal";
 
 /**
  * Per-product configuration for `createAuthClient`, so the same sign-in flow
@@ -33,8 +29,12 @@ export interface AuthConfig {
     productId: string;
     /** Derivation index of the product account; `0` is the default. */
     derivationIndex: number;
-    /** Chains to pair and sign over. Defaults to `"paseo-next-v2"`. */
-    network?: TerminalNetworkName | TerminalNetwork;
+    /**
+     * The stack to pair and sign over: a name from `TerminalNetworks`, a
+     * `TerminalNetwork`, or a stack's link, descriptor URL or descriptor file.
+     * Defaults to `"paseo-next-v2"`.
+     */
+    network?: TerminalNetworkOption;
     /**
      * This CLI's own directory, holding the session in `core/` and `product/`.
      * Defaults to `~/.polkadot-apps/<dappId>`. Logout removes only those two folders.
