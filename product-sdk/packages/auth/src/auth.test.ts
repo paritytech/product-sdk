@@ -13,7 +13,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TerminalNetworks } from "@parity/product-sdk-terminal";
@@ -86,8 +86,8 @@ describe("createAuthClient", () => {
         process.env.HOME = home;
         try {
             await mkdir(join(appDir, "core"), { recursive: true });
-            // Without write access to the app's directory, moving the session into the stack's folder fails.
-            await chmod(appDir, 0o555);
+            // A file where the stack's folder goes makes moving the session there fail.
+            await writeFile(join(appDir, "paseo-next-v2"), "");
             const client = createAuthClient({
                 ...config,
                 network: TerminalNetworks["paseo-next-v2"],
@@ -96,12 +96,11 @@ describe("createAuthClient", () => {
                 () => "cleared",
                 (error: NodeJS.ErrnoException) => error.code,
             );
-            await chmod(appDir, 0o755);
+            await rm(join(appDir, "paseo-next-v2"));
             await client.clearLocalAppStorage(home);
-            expect([first, await readdir(appDir)]).toEqual(["EACCES", ["paseo-next-v2"]]);
+            expect([first, await readdir(appDir)]).toEqual(["EEXIST", ["paseo-next-v2"]]);
         } finally {
             process.env.HOME = previousHome;
-            await chmod(appDir, 0o755).catch(() => {});
             await rm(home, { recursive: true, force: true });
         }
     });

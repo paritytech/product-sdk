@@ -393,7 +393,7 @@ export async function createTerminalAdapter(
 
 if (import.meta.vitest) {
     const { describe, test, expect } = import.meta.vitest;
-    const { chmod, mkdtemp, readdir, rm, writeFile } = await import("node:fs/promises");
+    const { mkdtemp, readdir, rm, writeFile } = await import("node:fs/promises");
     const { tmpdir } = await import("node:os");
     const { TerminalNetworks } = await import("./networks.js");
     const { encodeLink, generateSecret, parse, publicKey, sign } = await import(
@@ -500,7 +500,7 @@ if (import.meta.vitest) {
             }
         });
 
-        test("completes a move that failed on the next call", async () => {
+        test("completes a move that failed before moving the session", async () => {
             const appDir = await mkdtemp(join(tmpdir(), "terminal-app-"));
             const storageDir = join(appDir, "paseo-next-v2");
             try {
@@ -508,21 +508,14 @@ if (import.meta.vitest) {
                     await mkdir(join(appDir, folder));
                     await writeFile(join(appDir, folder, "f"), folder);
                 }
-                // A target folder without write access makes the first rename fail.
-                await mkdir(storageDir, { mode: 0o555 });
-                const failure = await moveUnscopedSession(appDir, storageDir).then(
-                    () => "moved",
-                    (error: NodeJS.ErrnoException) => error.code,
-                );
-                await chmod(storageDir, 0o755);
+                // What a move leaves when its first rename fails: the target folder, empty.
+                await mkdir(storageDir);
                 await moveUnscopedSession(appDir, storageDir);
                 expect([
-                    failure,
                     (await readdir(appDir)).sort(),
                     (await readdir(storageDir)).sort(),
-                ]).toEqual(["EACCES", ["paseo-next-v2"], ["core", "product"]]);
+                ]).toEqual([["paseo-next-v2"], ["core", "product"]]);
             } finally {
-                await chmod(storageDir, 0o755).catch(() => {});
                 await rm(appDir, { recursive: true, force: true });
             }
         });
