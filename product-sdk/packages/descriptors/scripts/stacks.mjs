@@ -14,6 +14,7 @@
  * `chains/<environment>-<chain>/.papi/polkadot-api.json` differs from the
  * stack's.
  */
+import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { decodeLink, open } from "@parity/trinity-stack";
@@ -30,6 +31,9 @@ const ENVIRONMENT_STACKS = {
     previewnet: "previewnet",
     devnet: "pcf-devnet",
 };
+
+/** The dotNS contracts the SDK calls, by their key in a stack's `dotns` map. */
+const DOTNS_KEYS = ["registry", "reverseResolver", "resolver", "controller", "popRules", "protocolRegistry"];
 
 /** The stack role of each chain directory suffix. */
 const CHAIN_ROLES = {
@@ -73,6 +77,8 @@ function environmentValues(stacks) {
         }
         try {
             const { descriptor } = stack;
+            const missing = DOTNS_KEYS.filter((key) => !descriptor.dotns?.[key]);
+            if (missing.length > 0) throw new Error(`${name} lacks dotns.${missing.join(", dotns.")}`);
             values[environment] = {
                 stack: name,
                 tld: descriptor.tld,
@@ -83,7 +89,7 @@ function environmentValues(stacks) {
                     ]),
                 ),
                 bulletinRpcs: chain(descriptor, "Bulletin").rpc,
-                dotns: descriptor.dotns ?? {},
+                dotns: descriptor.dotns,
             };
         } catch (error) {
             problems.push(`${environment}: ${error instanceof Error ? error.message : String(error)}`);
@@ -97,6 +103,10 @@ function environmentValues(stacks) {
 async function checkPinnedGenesis(values) {
     const problems = [];
     for (const dir of (await readdir(join(ROOT, "chains"))).sort()) {
+        // A directory without a config is not a chain, such as the build output a
+        // removed chain leaves behind.
+        const configPath = join(ROOT, "chains", dir, ".papi", "polkadot-api.json");
+        if (!existsSync(configPath)) continue;
         const suffix = Object.keys(CHAIN_ROLES).find((key) => dir.endsWith(`-${key}`));
         const environment = suffix && dir.slice(0, -suffix.length - 1);
         const stack = environment && values[environment];
@@ -104,15 +114,19 @@ async function checkPinnedGenesis(values) {
             problems.push(`chains/${dir}: no stack matches it; expected <environment>-<chain>`);
             continue;
         }
-        const config = JSON.parse(
-            await readFile(join(ROOT, "chains", dir, ".papi", "polkadot-api.json"), "utf8"),
-        );
+        let entries;
+        try {
+            entries = Object.entries(JSON.parse(await readFile(configPath, "utf8")).entries);
+        } catch (error) {
+            problems.push(`chains/${dir}/.papi/polkadot-api.json: ${error instanceof Error ? error.message : String(error)}`);
+            continue;
+        }
         const role = CHAIN_ROLES[suffix];
         const expected = stack.genesis[role];
-        for (const [key, entry] of Object.entries(config.entries)) {
+        for (const [key, entry] of entries) {
             if (entry.genesis?.toLowerCase() !== expected.toLowerCase()) {
                 problems.push(
-                    `chains/${dir} (${key}) pins genesis ${entry.genesis}, but the ${stack.stack} stack's ${role} is ${expected}; re-pin it with papi update`,
+                    `chains/${dir} (${key}) pins genesis ${entry.genesis}, but the ${stack.stack} stack's ${role} is ${expected}; re-pin the chain with papi update, or refresh the stack with pnpm stacks:update`,
                 );
             }
         }
