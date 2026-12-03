@@ -4,7 +4,7 @@
  * Test harness for metadata: the People runtimes the descriptors package pins,
  * and a frozen older one.
  *
- * Imported only from in-source test blocks, so no published entry contains it.
+ * Imported only from in-source test blocks, so it is not in any published entry.
  */
 import { readFileSync } from "node:fs";
 import { ENVIRONMENTS } from "@parity/product-sdk-descriptors/stacks";

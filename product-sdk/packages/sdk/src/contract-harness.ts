@@ -4,7 +4,8 @@
  * Types for the contract tests: a preset client with chosen pallets or runtime
  * APIs taken out, the negative control for a contract that requires them.
  *
- * Imported only from contract tests, so no published entry contains it.
+ * Imported only from contract tests: it ships in the published `src`, but
+ * `dist` does not contain it.
  */
 
 /** The parts of a typed chain API that are keyed by pallet or runtime API name. */

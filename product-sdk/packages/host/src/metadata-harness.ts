@@ -5,7 +5,8 @@
  * pipelines, built from a frozen People runtime, so a test does not depend on
  * the pipelines a live network declares.
  *
- * Imported only from in-source test blocks, so no bundled entry contains it.
+ * Imported only from in-source test blocks: it ships in the published `src`,
+ * but `dist` does not contain it.
  */
 import { readFileSync } from "node:fs";
 import { decAnyMetadata, metadata, unifyMetadata } from "@polkadot-api/substrate-bindings";
