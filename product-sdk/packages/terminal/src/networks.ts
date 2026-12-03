@@ -20,6 +20,7 @@ import {
     isTrinityStackError,
     MAX_DESCRIPTOR_BYTES,
     open,
+    type Accepted,
     type Pointer,
 } from "@parity/trinity-stack";
 import { chain } from "@parity/trinity-stack/reader";
@@ -67,6 +68,8 @@ export type TerminalNetworkOption =
     | `https://${string}`
     | `${string}.json`;
 
+const LINK_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//i;
+
 /** Each known stack with its pointer, to find it by key. */
 const KNOWN = (Object.keys(TerminalNetworks) as TerminalNetworkName[]).map((name) => ({
     pointer: stacks[name].pointer,
@@ -85,7 +88,8 @@ export async function resolveNetwork(
     if (Object.hasOwn(TerminalNetworks, network)) {
         return TerminalNetworks[network as TerminalNetworkName];
     }
-    if (!LINK_PATTERN.test(network.trim()) && !network.trim().endsWith(".json")) {
+    const value = network.trim();
+    if (!LINK_PATTERN.test(value) && !value.endsWith(".json")) {
         throw new Error(
             `Unknown network "${network}": pass one of ${Object.keys(TerminalNetworks).join(", ")}, a polkadotapp://stack link, a descriptor URL or a .json descriptor file. The SDK environments run on these stacks: ${Object.entries(
                 STACK_NAMES,
@@ -94,25 +98,21 @@ export async function resolveNetwork(
                 .join(", ")}.`,
         );
     }
-    return { stack: await loadStack(network) };
+    return { stack: await loadStack(value) };
 }
 
-const LINK_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//i;
-
 /**
- * The stack at `source`. A link is fetched and verified under its key; a
+ * The stack at `value`, a trimmed link, URL or file path. A link is fetched and verified under its key; a
  * descriptor URL or file must verify under a known stack's key and runs under
  * that stack's link. A copy of a known stack newer than the shipped one replaces
  * it; an older copy or a failed fetch leaves the shipped copy in use. Fails on an
  * expired stack.
  */
-async function loadStack(source: string): Promise<TerminalStack> {
-    const value = source.trim();
-    const linked = LINK_PATTERN.test(value)
-        ? new URL(value).searchParams.has("url")
-            ? decodeLink(value)
-            : { url: value }
-        : undefined;
+async function loadStack(value: string): Promise<TerminalStack> {
+    let linked: Pointer | undefined;
+    if (LINK_PATTERN.test(value)) {
+        linked = new URL(value).searchParams.has("url") ? decodeLink(value) : { url: value };
+    }
     let document: Uint8Array | undefined;
     try {
         document = linked ? await fetchDescriptor(linked.url) : await readFile(value);
@@ -131,31 +131,32 @@ async function loadStack(source: string): Promise<TerminalStack> {
         );
     }
     const known = knownCopy(pointer);
+    let accepted: Accepted;
     try {
-        const accepted = accept(
-            pointer,
-            known && new TextEncoder().encode(known.descriptor),
-            document,
-        );
-        if (accepted.status === "refused") {
-            throw new Error(`the descriptor breaks the rule ${accepted.refused}`);
-        }
-        if (accepted.expired) {
-            throw new Error(`the stack expired at ${accepted.descriptor.expiresAt}`);
-        }
-        if (accepted.status !== "updated" && accepted.status !== "unchanged") {
-            log.warn("running the shipped copy of the stack, not the one at its source", {
-                source: value,
-                status: accepted.status,
-            });
-        }
-        return {
-            pointer: known?.pointer ?? encodeLink(pointer),
-            descriptor: new TextDecoder().decode(accepted.document),
-        };
+        accepted = accept(pointer, known && new TextEncoder().encode(known.descriptor), document);
     } catch (error) {
         throw new Error(`stack '${value}' is unusable: ${messageOf(error)}`);
     }
+    if (accepted.status === "refused") {
+        throw new Error(
+            `stack '${value}' is unusable: the descriptor breaks the rule ${accepted.refused}`,
+        );
+    }
+    if (accepted.expired) {
+        throw new Error(
+            `stack '${value}' is unusable: the stack expired at ${accepted.descriptor.expiresAt}`,
+        );
+    }
+    if (accepted.status !== "updated" && accepted.status !== "unchanged") {
+        log.warn("running the shipped copy of the stack, not the one at its source", {
+            source: value,
+            status: accepted.status,
+        });
+    }
+    return {
+        pointer: known?.pointer ?? encodeLink(pointer),
+        descriptor: new TextDecoder().decode(accepted.document),
+    };
 }
 
 /** The known stack whose key signs `document`. */
