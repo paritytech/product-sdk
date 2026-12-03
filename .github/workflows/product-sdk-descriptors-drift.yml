@@ -70,7 +70,7 @@ jobs:
               run: |
                   set -euo pipefail
                   if [[ "$UNREACHABLE" == "$TOTAL" ]]; then
-                    echo "::warning::None of the $TOTAL chains could be probed, so this run doesn't change anything."
+                    echo "::warning::Probing failed for all $TOTAL chains, so this run doesn't change anything."
                     exit 0
                   fi
                   if [[ "$DRIFT" == 0 && "$UNREACHABLE" != 0 ]]; then
@@ -102,7 +102,7 @@ jobs:
             pull-requests: write
         steps:
             - name: Close open refresh PR
-              # No checkout here, so the default working directory does not exist.
+              # This job doesn't check out the repo, so the default working directory doesn't exist.
               working-directory: .
               env:
                   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -136,7 +136,7 @@ jobs:
 
             - run: pnpm install --frozen-lockfile
 
-            # Probed again because the PR carries the files this probe rewrites.
+            # Probed again because the PR contains the files this probe rewrites.
             - name: Probe every chain
               id: probe
               working-directory: product-sdk/packages/descriptors
@@ -146,7 +146,7 @@ jobs:
               if: steps.probe.outputs.drift != '0'
               run: bash "$GITHUB_WORKSPACE/.github/scripts/descriptors-refresh.sh" "$RUNNER_TEMP/drift-report.jsonl" "$RUNNER_TEMP/pr-body.md"
 
-            # A PR opened with GITHUB_TOKEN triggers no workflows, so its CI
+            # A PR opened with GITHUB_TOKEN doesn't trigger workflows, so its CI
             # would never run. The App token does trigger them.
             - name: Generate GitHub App token
               if: steps.probe.outputs.drift != '0'
