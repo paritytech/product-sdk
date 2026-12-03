@@ -38,7 +38,7 @@ jobs:
         outputs:
             pr: ${{ steps.cut.outputs.pr }}
             ref: ${{ steps.cut.outputs.ref }}
-            iteration: ${{ steps.cut.outputs.iteration }}
+            snapshot: ${{ steps.cut.outputs.snapshot }}
             issues: ${{ steps.cut.outputs.issues }}
         steps:
             - name: Resolve the cut
@@ -57,6 +57,7 @@ jobs:
                   GH_TOKEN: ${{ github.token }}
               run: |
                   set -euo pipefail
+                  KIND=dev
                   if [ "$EVENT" = "workflow_dispatch" ]; then
                     PR="$INPUT_PR"
                     ITERATION="$INPUT_ITERATION"
@@ -72,8 +73,10 @@ jobs:
                   else
                     PR="$PR_NUMBER"
                     # A re-run has the same run number, so it reproduces the version.
+                    # `push` separates these from labeled cuts, whose iteration is picked by hand.
                     ITERATION="$RUN_NUMBER"
                     REF="$MERGE_SHA"
+                    KIND=push
                   fi
                   # Both end up in an npm version, and a label is free text.
                   [[ "$PR" =~ ^[0-9]+$ ]] || { echo "::error::pr must be digits, got '$PR'"; exit 1; }
@@ -98,13 +101,14 @@ jobs:
                     echo "::notice::PR $PR doesn't close a runtime-break issue, so it isn't cut"
                     exit 0
                   fi
+                  SNAPSHOT="$KIND.$PR.$ITERATION"
                   {
                     echo "pr=$PR"
                     echo "ref=$REF"
-                    echo "iteration=$ITERATION"
+                    echo "snapshot=$SNAPSHOT"
                     echo "issues=$issues"
                   } >> "$GITHUB_OUTPUT"
-                  echo "::notice::Cutting dev.$PR.$ITERATION${issues:+ for runtime-break issue(s) $issues}"
+                  echo "::notice::Cutting $SNAPSHOT${issues:+ for runtime-break issue(s) $issues}"
 
     prerelease:
         needs: cut
@@ -120,7 +124,7 @@ jobs:
         uses: ./.github/workflows/product-sdk-prerelease.yml
         with:
             ref: ${{ needs.cut.outputs.ref }}
-            snapshot: dev.${{ needs.cut.outputs.pr }}.${{ needs.cut.outputs.iteration }}
+            snapshot: ${{ needs.cut.outputs.snapshot }}
             npm_tag: dev
             stage_pending: true
         secrets:

@@ -192,7 +192,7 @@ Packages to be bumped at minor:
 
 - the PR gets a `dev-publish-<iteration>` label, `dev-publish-0` for the first cut;
 - someone runs "product-sdk: Dev publish" from the Actions tab with the PR number and an iteration;
-- a commit is pushed to a PR that closes a `runtime-break` issue (its title starts with `runtime-break`, or it has that label). These cuts take the workflow's run number as their iteration, and the issue gets one comment, updated on each cut, listing the versions and the `product_sdk` line for the runtime team's gate run.
+- a commit is pushed to a PR that closes a `runtime-break` issue (its title starts with `runtime-break`, or it has that label). These cuts are versioned `<next version>-push.<pr>.<run number>`, and the issue gets one comment, updated on each cut, listing the versions and the `product_sdk` line for the runtime team's gate run.
 
 When a cut publishes a package that polkadot-pop-e2e's chain-tests install, it then runs [polkadot-pop-e2e's release gate](https://github.com/paritytech/polkadot-pop-e2e#the-release-gate) on the packages it built, against the live previewnet and paseo-next-v2 runtimes. The gate reports in the run without failing it.
 
