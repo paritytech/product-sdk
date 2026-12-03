@@ -69,10 +69,14 @@ jobs:
                   pull=$(gh api "repos/$REPOSITORY/commits/$SHA/pulls" --jq ".[] | select(.merge_commit_sha == \"$SHA\") | \"\(.number) \(.head.sha)\"")
                   [ -n "$pull" ] || skip "$SHA isn't a PR merge"
                   read -r pr head <<<"$pull"
-                  [ -n "$(list_changesets "$head")" ] || skip "#$pr isn't a release PR"
-                  [ -n "$(comm -12 <(echo "$pending") <(list_changesets main))" ] || skip "#$pr's changesets were released already"
+                  head_changesets=$(list_changesets "$head")
+                  [ -n "$head_changesets" ] || skip "#$pr isn't a release PR"
+                  main_changesets=$(list_changesets main)
+                  [ -n "$(comm -12 <(echo "$pending") <(echo "$main_changesets"))" ] || skip "#$pr's changesets were released already"
 
-                  if [ "$(read_tree "$SHA")" != "$(read_tree "$head")" ]; then
+                  merge_tree=$(read_tree "$SHA")
+                  head_tree=$(read_tree "$head")
+                  if [ "$merge_tree" != "$head_tree" ]; then
                     echo "::error::#$pr wasn't up to date with main when it merged, so its release gate didn't test $SHA. Nothing is published: release its changesets from a new release PR."
                     exit 1
                   fi
