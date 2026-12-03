@@ -99,18 +99,23 @@ if (import.meta.vitest) {
     const { getDynamicBuilder, getLookupFn } = await import("@polkadot-api/metadata-builders");
     const { PINNED_PEOPLE_RUNTIMES } = await import("./metadata-harness.js");
 
-    /** The pinned People runtimes that run the Game pallet, each with its call builder. */
-    const GAME_RUNTIMES = PINNED_PEOPLE_RUNTIMES.map(({ network, metadata }) => ({
-        network,
-        builder: getDynamicBuilder(getLookupFn(unifyMetadata(decAnyMetadata(metadata)))),
-    })).filter(({ builder }) => {
-        try {
-            builder.buildCall("Game", "report");
-            return true;
-        } catch {
-            return false;
-        }
+    /**
+     * The pinned People runtimes whose Game pallet has a `report` call, each
+     * with its call builder. Throws when none has it.
+     */
+    const GAME_RUNTIMES = PINNED_PEOPLE_RUNTIMES.flatMap(({ network, metadata }) => {
+        const unified = unifyMetadata(decAnyMetadata(metadata));
+        const calls = unified.pallets.find((pallet) => pallet.name === "Game")?.calls;
+        const callNames = (calls && unified.lookup.find((entry) => entry.id === calls.type)?.def) as
+            | { tag: string; value: { name: string }[] }
+            | undefined;
+        return callNames?.tag === "variant" && callNames.value.some(({ name }) => name === "report")
+            ? [{ network, builder: getDynamicBuilder(getLookupFn(unified)) }]
+            : [];
     });
+    if (GAME_RUNTIMES.length === 0) {
+        throw new Error("no pinned People runtime has a Game.report call");
+    }
 
     /** A chain whose calls are encoded with `builder`, the way PAPI would. */
     function encodingChain(builder: (typeof GAME_RUNTIMES)[number]["builder"]) {
