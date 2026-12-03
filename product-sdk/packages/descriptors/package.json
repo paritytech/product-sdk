@@ -50,12 +50,14 @@
     "scripts": {
         "generate": "./scripts/generate.sh",
         "build": "./scripts/build.sh",
+        "stacks:update": "trinity-stack update",
         "clean": "rm -rf chains/*/generated/dist chains/*/generated/src chains/*/generated/generated.json"
     },
     "dependencies": {
         "polkadot-api": "catalog:"
     },
     "devDependencies": {
+        "@parity/trinity-stack": "catalog:",
         "typescript": "^5.8.3"
     },
     "files": [

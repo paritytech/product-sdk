@@ -6,6 +6,7 @@ packages:
 catalog:
   "@parity/truapi-host": ^0.33.0
   "@parity/truapi": ^0.33.0
+  "@parity/trinity-stack": ^0.4.0
   "@playwright/test": ^1.60.0
   "@polkadot-api/json-rpc-provider": ^0.2.0
   "@polkadot-api/metadata-builders": ^0.15.2
