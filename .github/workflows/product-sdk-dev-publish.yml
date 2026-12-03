@@ -152,7 +152,7 @@ jobs:
             - name: Comment on each issue
               env:
                   GH_TOKEN: ${{ github.token }}
-                  API: ${{ github.api_url }}/repos/${{ github.repository }}
+                  REPOSITORY: ${{ github.repository }}
                   ISSUES: ${{ needs.cut.outputs.issues }}
                   PR: ${{ needs.cut.outputs.pr }}
                   PR_URL: ${{ github.server_url }}/${{ github.repository }}/pull/${{ needs.cut.outputs.pr }}
@@ -169,14 +169,14 @@ jobs:
                     body+='```yaml'$'\n'"product_sdk: \"$GATE_PACKAGES\""$'\n''```'$'\n\n'
                     body+="Release gate on these versions against previewnet and paseo-next-v2: $RUN_URL"
                   fi
-                  payload=$(jq -n --arg body "$body" '{ body: $body }')
                   for issue in $ISSUES; do
-                    existing=$(curl -fsS --retry 3 -H "Authorization: Bearer $GH_TOKEN" "$API/issues/$issue/comments?per_page=100" \
-                      | jq -r --arg marker "$marker" '[.[] | select(.user.type == "Bot" and (.body | startswith($marker)))][0].id // empty')
+                    ids=$(gh api --paginate "repos/$REPOSITORY/issues/$issue/comments" \
+                      --jq ".[] | select(.user.type == \"Bot\" and (.body | startswith(\"$marker\"))) | .id")
+                    existing="${ids%%$'\n'*}"
                     if [ -n "$existing" ]; then
-                      curl -fsS --retry 3 -X PATCH -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/json" -d "$payload" "$API/issues/comments/$existing" > /dev/null
+                      gh api -X PATCH "repos/$REPOSITORY/issues/comments/$existing" -f body="$body" > /dev/null
                     else
-                      curl -fsS --retry 3 -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/json" -d "$payload" "$API/issues/$issue/comments" > /dev/null
+                      gh api "repos/$REPOSITORY/issues/$issue/comments" -f body="$body" > /dev/null
                     fi
                     echo "::notice::Commented the versions on #$issue"
                   done
