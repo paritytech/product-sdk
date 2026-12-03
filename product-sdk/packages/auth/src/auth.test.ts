@@ -16,6 +16,7 @@
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { TerminalNetworks } from "@parity/product-sdk-terminal";
 import { describe, expect, test } from "vitest";
 import { createAuthClient } from "./auth.js";
 import type { AuthConfig } from "./types.js";
@@ -43,7 +44,8 @@ describe("createAuthClient", () => {
     });
 
     test("clearLocalAppStorage returns (no throw) when the dir does not exist", async () => {
-        const client = createAuthClient(config);
+        // A network object, so the client resolves its folder without fetching the stack.
+        const client = createAuthClient({ ...config, network: TerminalNetworks["paseo-next-v2"] });
         await expect(
             client.clearLocalAppStorage("/nonexistent/dir/should-not-exist-xyz"),
         ).resolves.toBeUndefined();

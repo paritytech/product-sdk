@@ -8,6 +8,7 @@
  * signing requests. The terminal supplies what only it can: files on disk,
  * chain connections, the pairing QR and the answers to the core's reviews.
  */
+import { mkdir, rename, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -29,7 +30,13 @@ import {
 } from "./host-callbacks/approvals.js";
 import { createChainProvider } from "./host-callbacks/chain.js";
 import { createFileCoreStorage, createFileProductStorage } from "./host-callbacks/storage.js";
-import { readNetworkChains, resolveNetwork, type TerminalNetworkOption } from "./networks.js";
+import {
+    readNetworkChains,
+    resolveNetwork,
+    stackDirectory,
+    type TerminalNetwork,
+    type TerminalNetworkOption,
+} from "./networks.js";
 
 const log = createLogger("terminal");
 
@@ -56,7 +63,8 @@ export interface TerminalAdapterOptions {
     network?: TerminalNetworkOption;
     /**
      * This app's own directory, holding the session (`core/`) and the product's
-     * storage (`product/`). Defaults to `~/.polkadot-apps/<appId>`.
+     * storage (`product/`). Defaults to `~/.polkadot-apps/<appId>/<stack>`, see
+     * {@link defaultStorageDir}. A directory passed here is shared by every stack.
      */
     storageDir?: string;
     /** Shown on the phone while pairing. */
@@ -100,12 +108,51 @@ export interface TerminalAdapter {
     destroy(): Promise<void>;
 }
 
-export function defaultStorageDir(appId: string): string {
+function appDirectory(appId: string): string {
     const name = appId.replace(/[^a-zA-Z0-9_.-]/g, "_");
     // "", "." and ".." would resolve to the shared folder or the home directory.
     if (!/[a-zA-Z0-9]/.test(name))
         throw new Error(`appId ${JSON.stringify(appId)} cannot name a storage directory`);
     return join(homedir(), ".polkadot-apps", name);
+}
+
+/** The directory an adapter for `appId` on `network` uses when no `storageDir` is passed. */
+export function defaultStorageDir(appId: string, network: TerminalNetwork): string {
+    return join(appDirectory(appId), stackDirectory(network));
+}
+
+/**
+ * {@link defaultStorageDir}, after moving a paseo-next-v2 session stored
+ * straight under the app's directory, where releases before per-stack folders
+ * kept it, into the paseo-next-v2 folder.
+ */
+export async function prepareDefaultStorageDir(
+    appId: string,
+    network: TerminalNetwork,
+): Promise<string> {
+    const storageDir = defaultStorageDir(appId, network);
+    if (stackDirectory(network) === "paseo-next-v2") {
+        await moveUnscopedSession(appDirectory(appId), storageDir);
+    }
+    return storageDir;
+}
+
+/** Moves `core/` and `product/` from `appDir` into `storageDir` when only the former exists. */
+async function moveUnscopedSession(appDir: string, storageDir: string): Promise<void> {
+    if ((await exists(storageDir)) || !(await exists(join(appDir, "core")))) return;
+    await mkdir(storageDir, { recursive: true });
+    for (const folder of ["core", "product"]) {
+        if (await exists(join(appDir, folder))) {
+            await rename(join(appDir, folder), join(storageDir, folder));
+        }
+    }
+}
+
+function exists(path: string): Promise<boolean> {
+    return stat(path).then(
+        () => true,
+        () => false,
+    );
 }
 
 /** The order of the Ristretto group sr25519 scalars live in. */
@@ -145,8 +192,10 @@ function statementPublicKeys(secret: Uint8Array): Uint8Array[] {
 export async function createTerminalAdapter(
     options: TerminalAdapterOptions,
 ): Promise<TerminalAdapter> {
-    const { stack, chains } = readNetworkChains(await resolveNetwork(options.network));
-    const storageDir = options.storageDir ?? defaultStorageDir(options.appId);
+    const network = await resolveNetwork(options.network);
+    const { stack, chains } = readNetworkChains(network);
+    const storageDir =
+        options.storageDir ?? (await prepareDefaultStorageDir(options.appId, network));
     const chainConnections = createChainProvider(
         new Map(chains.map((chain) => [chain.genesisHash, chain.rpc])),
     );
@@ -340,7 +389,7 @@ export async function createTerminalAdapter(
 
 if (import.meta.vitest) {
     const { describe, test, expect } = import.meta.vitest;
-    const { mkdtemp, readdir, rm } = await import("node:fs/promises");
+    const { mkdtemp, readdir, rm, writeFile } = await import("node:fs/promises");
     const { tmpdir } = await import("node:os");
     const { TerminalNetworks } = await import("./networks.js");
     const { encodeLink, generateSecret, parse, publicKey, sign } = await import(
@@ -391,6 +440,60 @@ if (import.meta.vitest) {
                 statementPublicKeys(canonical)[0],
                 statementPublicKeys(expanded).at(-1),
             ]).toEqual([publicKey, publicKey]);
+        });
+    });
+
+    describe("defaultStorageDir", () => {
+        test("two stacks get different folders under the app's directory", () => {
+            expect([
+                defaultStorageDir("my-cli.dot", TerminalNetworks.polkadot),
+                defaultStorageDir("my-cli.dot", TerminalNetworks["paseo-next-v2"]),
+            ]).toEqual([
+                join(homedir(), ".polkadot-apps", "my-cli.dot", "polkadot"),
+                join(homedir(), ".polkadot-apps", "my-cli.dot", "paseo-next-v2"),
+            ]);
+        });
+
+        test("a stack with an unknown key gets the folder truapi-host-cli derives from its stack id", () => {
+            const pointer = encodeLink({
+                url: "https://fork.example/stack.json",
+                key: `0x${"ab".repeat(32)}`,
+            });
+            // SHA-256 of "0xabab…ab" (32 bytes of 0xab), first 16 bytes, computed with `shasum -a 256`.
+            expect(defaultStorageDir("my-cli.dot", { stack: { pointer, descriptor: "" } })).toBe(
+                join(
+                    homedir(),
+                    ".polkadot-apps",
+                    "my-cli.dot",
+                    "stack-6836abfe460e9eeb5bf774d98fcddb83",
+                ),
+            );
+        });
+    });
+
+    describe("moveUnscopedSession", () => {
+        test("moves a session stored under the app's directory once and leaves an existing folder alone", async () => {
+            const appDir = await mkdtemp(join(tmpdir(), "terminal-app-"));
+            const storageDir = join(appDir, "paseo-next-v2");
+            const list = async (dir: string) => (await readdir(dir)).sort();
+            try {
+                for (const folder of ["core", "product"]) {
+                    await mkdir(join(appDir, folder));
+                    await writeFile(join(appDir, folder, "f"), folder);
+                }
+                await moveUnscopedSession(appDir, storageDir);
+                const moved = [await list(appDir), await list(join(storageDir, "core"))];
+                await mkdir(join(appDir, "core"));
+                await moveUnscopedSession(appDir, storageDir);
+                expect([...moved, await list(appDir), await list(storageDir)]).toEqual([
+                    ["paseo-next-v2"],
+                    ["f"],
+                    ["core", "paseo-next-v2"],
+                    ["core", "product"],
+                ]);
+            } finally {
+                await rm(appDir, { recursive: true, force: true });
+            }
         });
     });
 

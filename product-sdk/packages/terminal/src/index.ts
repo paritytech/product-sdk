@@ -5,7 +5,7 @@
  * truapi core every Polkadot host runs.
  */
 
-export { createTerminalAdapter, defaultStorageDir } from "./adapter.js";
+export { createTerminalAdapter, defaultStorageDir, prepareDefaultStorageDir } from "./adapter.js";
 export type {
     LoginOptions,
     TerminalAdapter,
@@ -14,7 +14,7 @@ export type {
 } from "./adapter.js";
 export { approveAll } from "./host-callbacks/approvals.js";
 export type { TerminalApprovalRequest, TerminalApprovals } from "./host-callbacks/approvals.js";
-export { TerminalNetworks } from "./networks.js";
+export { resolveNetwork, TerminalNetworks } from "./networks.js";
 export type {
     TerminalNetwork,
     TerminalNetworkName,

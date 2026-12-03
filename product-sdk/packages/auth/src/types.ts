@@ -37,7 +37,8 @@ export interface AuthConfig {
     network?: TerminalNetworkOption;
     /**
      * This CLI's own directory, holding the session in `core/` and `product/`.
-     * Defaults to `~/.polkadot-apps/<dappId>`. Logout removes only those two folders.
+     * Defaults to `~/.polkadot-apps/<dappId>/<stack>`, one folder per stack; a
+     * directory passed here is shared by every stack. Logout removes only those two folders.
      */
     storageDir?: string;
     /** Answers the core's reviews and permission requests. Defaults to approving them. */

@@ -7,6 +7,7 @@
  * names `trinity-stack known` and `truapi-host-cli`'s `--network` use, so the
  * CLI signing host pairs with a terminal on the same stack.
  */
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
 import { STACK_NAMES } from "@parity/product-sdk-descriptors/stacks";
@@ -20,6 +21,7 @@ import {
     isTrinityStackError,
     MAX_DESCRIPTOR_BYTES,
     open,
+    stackId,
     type Accepted,
     type Pointer,
 } from "@parity/trinity-stack";
@@ -76,6 +78,7 @@ const LINK_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//i;
 
 /** Each known stack with its pointer, to find it by key. */
 const KNOWN_STACKS = (Object.keys(TerminalNetworks) as TerminalNetworkName[]).map((name) => ({
+    name,
     pointer: stacks[name].pointer,
     stack: TerminalNetworks[name].stack,
 }));
@@ -83,6 +86,18 @@ const KNOWN_STACKS = (Object.keys(TerminalNetworks) as TerminalNetworkName[]).ma
 /** The known stack signed with `pointer`'s key, as the core receives it. */
 function knownCopy(pointer: Pointer): TerminalStack | undefined {
     return KNOWN_STACKS.find((known) => known.pointer.key === pointer.key)?.stack;
+}
+
+/**
+ * The folder of `network`'s stack, as truapi-host-cli's `state_directory`
+ * derives it: a known stack's name, else `stack-` and the first 16 bytes of the
+ * SHA-256 of its stack id, in hex.
+ */
+export function stackDirectory(network: TerminalNetwork): string {
+    const pointer = decodeLink(network.stack.pointer);
+    const known = pointer.key && KNOWN_STACKS.find((stack) => stack.pointer.key === pointer.key);
+    if (known) return known.name;
+    return `stack-${createHash("sha256").update(stackId(pointer)).digest("hex").slice(0, 32)}`;
 }
 
 export async function resolveNetwork(

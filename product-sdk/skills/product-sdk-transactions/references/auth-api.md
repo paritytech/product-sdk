@@ -18,11 +18,11 @@ The client runs `@parity/product-sdk-terminal`'s adapter (the truapi core), acti
 
 ```ts
 interface AuthConfig {
-  dappId: string;          // the CLI's own id; names its storage dir ~/.polkadot-apps/<dappId>
+  dappId: string;          // the CLI's own id; its storage dir is ~/.polkadot-apps/<dappId>/<stack>
   productId: string;       // dotNS id, e.g. "my-cli.dot"; derives the product account (//product//{productId}/{index})
   derivationIndex: number; // 0 = default product account
   network?: TerminalNetworkOption; // default "paseo-next-v2"; a TerminalNetworks name, a TerminalNetwork, or a polkadotapp:// stack link, https:// descriptor URL or file
-  storageDir?: string;     // default ~/.polkadot-apps/<dappId>; the session lives in its core/ and product/
+  storageDir?: string;     // default ~/.polkadot-apps/<dappId>/<stack>, one per stack; a passed dir is shared by every stack; the session lives in its core/ and product/
   approvals?: TerminalApprovals; // answers the core's approval prompts; default approves them
 }
 ```
@@ -160,8 +160,9 @@ renderLogoutStatus(status: LogoutStatus): string;
 - Every handle that owns an adapter (`SessionHandle`, `ResolvedSigner` with
   `source: "session"`) runs the truapi core in a worker thread. **Always `destroy()` in a `finally`** —
   otherwise the thread keeps the Node process alive and the CLI hangs on exit.
-- The session lives in `~/.polkadot-apps/<dappId>/core` and `.../product` (or under
-  `storageDir`). Do not point two CLIs at the same `storageDir`.
+- The session lives in `~/.polkadot-apps/<dappId>/<stack>/core` and `.../product` (or under
+  `storageDir`), where `<stack>` is the known stack's name or `stack-<hash>` for any other
+  stack. Do not point two CLIs at the same `storageDir`.
 - Requires Node ≥22. Do not bundle `@parity/product-sdk-terminal` into one file: the
   core's worker and WASM load from files beside it.
 - `connect()`/`waitForLogin()` only authenticate and persist the session; they do

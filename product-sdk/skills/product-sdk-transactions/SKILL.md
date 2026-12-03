@@ -302,7 +302,7 @@ import { renderLoginStatus, renderLogoutStatus, renderQrCode } from "@parity/pro
 
 Mirror image of the login flow: find the paired session, disconnect it (notifies
 the mobile app), and clear the session's `core/` and `product/` folders in
-`~/.polkadot-apps/<dappId>/`.
+`~/.polkadot-apps/<dappId>/<stack>/`.
 
 ```ts
 const handle = await authClient.findSession();
