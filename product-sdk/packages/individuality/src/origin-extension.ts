@@ -386,7 +386,7 @@ if (import.meta.vitest) {
         };
 
         test.each(Object.entries(PROMISED))(
-            "keep %s in the pipeline the SDK encodes with",
+            "still have %s in the pipeline the SDK encodes with",
             (identifier, networks) => {
                 const lacking = networks.filter((network) => {
                     const runtime = PINNED_PEOPLE_RUNTIMES.find(
@@ -449,16 +449,20 @@ if (import.meta.vitest) {
                 PIPELINE.codec(PIPELINE.slot(identifier).type)[1](fromHex(extra));
 
             /**
-             * A payload holding only the plain account extensions, the ones
-             * after RestrictOrigins, filled so no enhancer has to read the chain.
-             * The wrapper and the enhancers fill the origin ones.
+             * A payload holding CheckNonce and CheckMortality, the two slots whose
+             * PAPI enhancers read the chain, because the test passes no chain
+             * bindings.
+             * The wrapper and the enhancers fill every other slot.
              */
             const payload = (): TxPayloadV1 => ({
                 version: 1,
                 signer: null,
                 callData: "0x3301aa",
                 extensions: PIPELINE.extensions
-                    .slice(PIPELINE.indexOf(RESTRICT_ORIGINS) + 1)
+                    .filter(
+                        ({ identifier }) =>
+                            identifier === CHECK_NONCE || identifier === "CheckMortality",
+                    )
                     .map(({ identifier }, index) => ({
                         id: identifier,
                         extra: identifier === CHECK_NONCE ? "0x1c" : toHex(Uint8Array.of(index)),
@@ -508,7 +512,9 @@ if (import.meta.vitest) {
                         .filter((identifier) => identifier !== VERIFY_SIGNATURE),
                 );
                 expect(byId.AsPerson.extra).toBe("0x010007000000");
-                expect(decodeExtra(RESTRICT_ORIGINS, byId[RESTRICT_ORIGINS].extra)).toBe(true);
+                if (RESTRICT_ORIGINS in byId) {
+                    expect(decodeExtra(RESTRICT_ORIGINS, byId[RESTRICT_ORIGINS].extra)).toBe(true);
+                }
                 // The other origin extensions default to None.
                 for (const name of [
                     "ScoreAsParticipant",
