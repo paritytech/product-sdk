@@ -95,7 +95,7 @@ jobs:
     close-stale:
         name: "Close stale descriptors refresh PR"
         needs: detect
-        if: needs.detect.outputs.stale_pr != ''
+        if: github.ref == 'refs/heads/main' && needs.detect.outputs.stale_pr != ''
         runs-on: parity-default
         timeout-minutes: 5
         permissions:
