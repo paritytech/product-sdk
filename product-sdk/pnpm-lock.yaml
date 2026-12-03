@@ -639,6 +639,9 @@ importers:
 
   packages/host:
     dependencies:
+      '@parity/product-sdk-descriptors':
+        specifier: workspace:*
+        version: link:../descriptors
       '@parity/product-sdk-errors':
         specifier: workspace:*
         version: link:../errors
@@ -670,9 +673,6 @@ importers:
         specifier: 'catalog:'
         version: 3.2.1(esbuild@0.28.1)(rxjs@7.8.2)
     devDependencies:
-      '@parity/product-sdk-descriptors':
-        specifier: workspace:*
-        version: link:../descriptors
       tsup:
         specifier: 'catalog:'
         version: 8.5.1(postcss@8.5.15)(typescript@5.9.3)
@@ -688,6 +688,9 @@ importers:
       '@noble/curves':
         specifier: ^2.2.0
         version: 2.2.0
+      '@parity/product-sdk-descriptors':
+        specifier: workspace:*
+        version: link:../descriptors
       '@parity/product-sdk-errors':
         specifier: workspace:*
         version: link:../errors
@@ -725,9 +728,6 @@ importers:
         specifier: 'catalog:'
         version: 3.2.1(esbuild@0.28.1)(rxjs@7.8.2)
     devDependencies:
-      '@parity/product-sdk-descriptors':
-        specifier: workspace:*
-        version: link:../descriptors
       tsup:
         specifier: 'catalog:'
         version: 8.5.1(postcss@8.5.15)(typescript@5.9.3)
@@ -1061,6 +1061,9 @@ importers:
 
   packages/terminal:
     dependencies:
+      '@parity/product-sdk-descriptors':
+        specifier: workspace:*
+        version: link:../descriptors
       '@parity/product-sdk-host':
         specifier: workspace:*
         version: link:../host
@@ -1098,9 +1101,6 @@ importers:
         specifier: ^1.5.4
         version: 1.5.4
     devDependencies:
-      '@parity/product-sdk-descriptors':
-        specifier: workspace:*
-        version: link:../descriptors
       '@types/qrcode':
         specifier: ^1.5.5
         version: 1.5.6
