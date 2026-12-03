@@ -4,9 +4,13 @@ import type { ChainDefinition } from "polkadot-api";
 import { createLogger } from "@parity/product-sdk-logger";
 import { getHostChainInfo } from "@parity/product-sdk-host";
 import type { HostChainDiscovery } from "@parity/product-sdk-host";
-import { environmentOfGenesis, STACK_GENESIS } from "@parity/product-sdk-descriptors/stacks";
+import {
+    ENVIRONMENTS,
+    environmentOfGenesis,
+    STACK_GENESIS,
+} from "@parity/product-sdk-descriptors/stacks";
 import { createChainClient } from "./clients.js";
-import { CHAIN_IDENTIFIERS, ENVIRONMENTS } from "./chain-names.js";
+import { CHAIN_IDENTIFIERS } from "./chain-names.js";
 import { EnvironmentMismatchError, GenesisMismatchError } from "./errors.js";
 import type { ChainClient } from "./types.js";
 

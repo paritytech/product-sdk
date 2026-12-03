@@ -1,13 +1,11 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Maps SDK preset chain keys to the host's chain-role identifiers and holds
- * the canonical environment list. Everything here is internal to the
- * package.
+ * Maps SDK preset chain keys to the host's chain-role identifiers. Everything
+ * here is internal to the package.
  */
 
 import type { HostChainIdentifier } from "@parity/product-sdk-host";
-import type { Environment } from "./presets.js";
 
 /** Host chain-role identifier for each preset chain key. */
 export const CHAIN_IDENTIFIERS = {
@@ -15,9 +13,6 @@ export const CHAIN_IDENTIFIERS = {
     bulletin: "Bulletin",
     individuality: "People",
 } as const satisfies Record<string, HostChainIdentifier>;
-
-/** Every known environment, one per signed stack. The public {@link Environment} union derives from it. */
-export { ENVIRONMENTS } from "@parity/product-sdk-descriptors/stacks";
 
 if (import.meta.vitest) {
     const { test, expect } = import.meta.vitest;
