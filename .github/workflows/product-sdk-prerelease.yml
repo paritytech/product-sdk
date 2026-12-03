@@ -20,10 +20,6 @@ on:
                 description: The npm dist-tag to publish under, e.g. `dev`.
                 type: string
                 required: true
-            stage_pending:
-                description: Apply the changesets parked in `pending-changesets/` as well.
-                type: boolean
-                default: false
         secrets:
             NPM_PUBLISH_AUTOMATION_TOKEN:
                 required: true
@@ -83,23 +79,6 @@ jobs:
                   cache-dependency-path: product-sdk/pnpm-lock.yaml
 
             - run: pnpm install --frozen-lockfile
-
-            - name: Stage pending changesets
-              if: inputs.stage_pending
-              run: |
-                  set -euo pipefail
-                  shopt -s nullglob
-                  staged=0
-                  for changeset in pending-changesets/*.md; do
-                    [ "$(basename "$changeset")" = "README.md" ] && continue
-                    cp "$changeset" ".changeset/$(basename "$changeset")"
-                    staged=$((staged + 1))
-                  done
-                  if [ "$staged" -eq 0 ] && ! ls .changeset/*.md 2>/dev/null | grep -qv README.md; then
-                    echo "::error::No changesets to publish. Add one under pending-changesets/ first."
-                    exit 1
-                  fi
-                  echo "::notice::Staged $staged pending changeset(s)"
 
             - name: Record versions before the bump
               run: |

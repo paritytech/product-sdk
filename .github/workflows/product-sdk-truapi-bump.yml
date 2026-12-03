@@ -1,6 +1,5 @@
-# Opens a release PR whenever a newer @parity/truapi is published. Merging it
-# ships the wave: the changeset goes straight into `.changeset/`, which
-# `changeset-location.yml` allows for `auto/truapi-*` branches only.
+# Opens a PR whenever a newer @parity/truapi is published. Its changeset goes in
+# `.changeset/`, so merging it adds the bump to the next Version Packages PR.
 #
 # A truapi minor often changes the wire schema or the generated client surface,
 # so the PR can come up red. A maintainer then pushes the fix to the same branch.
@@ -63,7 +62,7 @@ jobs:
                   echo "truapi=$latest" >> "$GITHUB_OUTPUT"
 
     open-pr:
-        name: "Open truapi release PR"
+        name: "Open truapi bump PR"
         needs: detect
         if: needs.detect.outputs.truapi != ''
         runs-on: parity-default
@@ -173,7 +172,7 @@ jobs:
                   git config user.email "${APP_ID}+product-sdk-release-bot[bot]@users.noreply.github.com"
                   git switch -c "$BRANCH"
                   git add -A
-                  git commit -m "chore(release): bump @parity/truapi to $TRUAPI"
+                  git commit -m "chore(deps): bump @parity/truapi to $TRUAPI"
                   git push --force origin "$BRANCH"
 
             - name: Open PR and close superseded ones
@@ -191,16 +190,15 @@ jobs:
                       echo "- \`@parity/truapi-host\`: \`^$OLD_TRUAPI_HOST\` to \`^$TRUAPI\`"
                     fi
                     echo
-                    echo "**Merging this PR publishes a release wave once its release gate passed.** The changeset is in \`.changeset/\`, not \`pending-changesets/\`, so it also ships every changeset already promoted there."
+                    echo "Merging this PR adds the bump to the next Version Packages PR, which publishes it."
                     echo
                     echo "Before approving:"
                     echo
                     echo "- [ ] CI is green. If not, push the fix for the new truapi surface to this branch."
-                    echo "- [ ] The branch is up to date with \`main\` and \`product-sdk: Release PR gate\` passed on its last commit. Otherwise merging publishes nothing."
                     echo "- [ ] \`.changeset/truapi-$TRUAPI.md\` describes what changed in the truapi surface, not only the version move."
                   } > "$RUNNER_TEMP/pr-body.md"
                   url=$(gh pr create --base main --head "$BRANCH" \
-                    --title "chore(release): bump @parity/truapi to $TRUAPI" \
+                    --title "chore(deps): bump @parity/truapi to $TRUAPI" \
                     --body-file "$RUNNER_TEMP/pr-body.md")
                   echo "Opened $url"
                   gh pr list --state open --json number,headRefName \
