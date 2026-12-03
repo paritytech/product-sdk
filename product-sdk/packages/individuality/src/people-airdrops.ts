@@ -72,6 +72,7 @@ import {
     IndividualityDecodeError,
     normalizeChainError,
     ProductIndividualityError,
+    readConstant,
 } from "./errors.js";
 import { readAt, readPinned, type PinnedChain, type ReadAt } from "./pinned.js";
 import { ringCollectionId } from "./rings.js";
@@ -217,7 +218,9 @@ async function runAliasRead(
     at: ReadAt,
 ): Promise<{ alias: PeopleAirdropsAlias; raw: RawPeopleAccountAlias | undefined }> {
     const [airdropsContext, raw] = await Promise.all([
-        chain.individuality.constants.PeopleAirdrops.people_airdrops_context(),
+        readConstant("PeopleAirdrops.people_airdrops_context", () =>
+            chain.individuality.constants.PeopleAirdrops.people_airdrops_context(),
+        ),
         chain.individuality.query.People.AccountToAlias.getValue(account, at),
     ]);
     let binding: PeopleAirdropsBinding;

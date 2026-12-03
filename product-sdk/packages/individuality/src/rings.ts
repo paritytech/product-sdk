@@ -33,6 +33,7 @@ import {
     IndividualityDecodeError,
     normalizeChainError,
     ProductIndividualityError,
+    readConstant,
 } from "./errors.js";
 import { readAt, readPinned, type PinnedChain, type ReadAt } from "./pinned.js";
 import type { FinalizedSnapshot } from "./types.js";
@@ -258,7 +259,9 @@ export async function runScoreContextRead(
 ): Promise<ScoreContext> {
     options.signal?.throwIfAborted();
     const [constant, resolved] = await Promise.all([
-        chain.individuality.constants.Score.score_context(),
+        readConstant("Score.score_context", () =>
+            chain.individuality.constants.Score.score_context(),
+        ),
         resolveSuffix(chain, options, pinned),
     ]);
     if (!CONTEXT_HEX.test(constant)) {
@@ -300,7 +303,7 @@ async function resolveSuffix(
     }
     const constant = chain.individuality.constants.Score.Suffix;
     if (constant !== undefined) {
-        return { tld: SUFFIX_DECODER.decode(await constant()) };
+        return { tld: SUFFIX_DECODER.decode(await readConstant("Score.Suffix", constant)) };
     }
     // Unreachable through the overloads; runScoreContextRead is not as strict.
     throw new ProductIndividualityError("chain publishes no network suffix and none was supplied");

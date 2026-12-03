@@ -126,6 +126,22 @@ export interface PeopleChainIdentity {
 }
 
 /**
+ * `read()`, a constant read. polkadot-api reads the constant of a pallet the
+ * runtime lacks as a property of `undefined`, so that `TypeError` becomes its
+ * own "Runtime entry Constant(entry) not found" error, which the parser reads.
+ */
+export async function readConstant<T>(entry: string, read: () => Promise<T>): Promise<T> {
+    try {
+        return await read();
+    } catch (cause) {
+        if (cause instanceof TypeError) {
+            throw new Error(`Runtime entry Constant(${entry}) not found`, { cause });
+        }
+        throw cause;
+    }
+}
+
+/**
  * `cause` as this package's error: a PAPI error for an entry the chain cannot
  * use becomes an {@link IndividualityChainEntryError}, anything else goes
  * through `normalizeError`.
@@ -261,6 +277,60 @@ if (import.meta.vitest) {
             expect(result.error).toBeInstanceOf(IndividualityChainEntryError);
             expect((result.error as IndividualityChainEntryError).network).toBe("polkadot");
             expect(result.error.message).toMatch(/^Storage entry Game\.\w+ does not exist/);
+        });
+
+        test("a constant read on a network without the pallet fails with the entry and the network", async () => {
+            const { readGameAirdropEventIds } = await import("./airdrop-read.js");
+            // What polkadot-api 3.2.1 throws reading a constant of a pallet the runtime lacks.
+            const missingPallet = async (): Promise<string> => {
+                throw new TypeError("Cannot read properties of undefined (reading 'const')");
+            };
+            const chain = {
+                individuality: {
+                    constants: { Game: { airdrop_event_id_base: missingPallet } },
+                    query: {},
+                },
+                raw: {
+                    individuality: {
+                        getChainSpecData: async () => ({
+                            name: "Polkadot People",
+                            genesisHash: STACK_GENESIS.polkadot.People,
+                        }),
+                    },
+                },
+            };
+            const result = await readGameAirdropEventIds(chain as never, {
+                gameIndex: 1,
+                airdropsScheduled: 1,
+            });
+            expect(result.ok).toBe(false);
+            if (result.ok) return;
+            expect(result.error).toBeInstanceOf(IndividualityChainEntryError);
+            expect([
+                (result.error as IndividualityChainEntryError).entry,
+                (result.error as IndividualityChainEntryError).network,
+            ]).toEqual(["Game.airdrop_event_id_base", "polkadot"]);
+        });
+
+        test("a client whose chain spec read fails still reports the entry, without a network", async () => {
+            const chain = {
+                raw: {
+                    individuality: {
+                        getChainSpecData: async () => {
+                            throw new Error("connection closed");
+                        },
+                    },
+                },
+            };
+            const error = (await normalizeChainError(
+                absent,
+                chain,
+            )) as IndividualityChainEntryError;
+            expect([error.network, error.chainName, error.message]).toEqual([
+                null,
+                null,
+                "Storage entry Game.GameIndex does not exist in the runtime of this People chain, so this call is not available on that network.",
+            ]);
         });
 
         test("any other error is normalized as before, without querying the chain", async () => {

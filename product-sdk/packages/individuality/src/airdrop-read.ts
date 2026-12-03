@@ -27,7 +27,7 @@ import type {
     AirdropOutcome,
     AirdropRegistrant,
 } from "./airdrop-types.js";
-import { normalizeChainError, ProductIndividualityError } from "./errors.js";
+import { normalizeChainError, ProductIndividualityError, readConstant } from "./errors.js";
 import { readAt, readPinned, type PinnedChain, type ReadAt } from "./pinned.js";
 import type { BlockAt, FinalizedSnapshot } from "./types.js";
 
@@ -289,7 +289,9 @@ export async function readAirdropEventId(
     chain: AirdropChain,
     options: { gameIndex: number; airdropIndex: number },
 ): Promise<string> {
-    const base = await chain.individuality.constants.Game.airdrop_event_id_base();
+    const base = await readConstant("Game.airdrop_event_id_base", () =>
+        chain.individuality.constants.Game.airdrop_event_id_base(),
+    );
     return gameAirdropEventId({ base, ...options });
 }
 
@@ -315,7 +317,9 @@ export async function readGameAirdropEventIds(
     options: ReadGameAirdropEventIdsOptions,
 ): Promise<Result<string[], ProductIndividualityError>> {
     try {
-        const base = await chain.individuality.constants.Game.airdrop_event_id_base();
+        const base = await readConstant("Game.airdrop_event_id_base", () =>
+            chain.individuality.constants.Game.airdrop_event_id_base(),
+        );
         return ok(
             gameAirdropEventIds({
                 base,

@@ -18,7 +18,7 @@ import { err, ok, type Result } from "@parity/result";
 import { runDrawRead, type AirdropChain } from "./airdrop-read.js";
 import { gameAirdropEventIds } from "./airdrop-ids.js";
 import type { AirdropDraw, AirdropRegistrant } from "./airdrop-types.js";
-import { normalizeChainError, ProductIndividualityError } from "./errors.js";
+import { normalizeChainError, ProductIndividualityError, readConstant } from "./errors.js";
 import { runGameRead, type GameChain } from "./game-read.js";
 import type { CurrentGame, GameSchedulePreview } from "./game-types.js";
 import { readPinned } from "./pinned.js";
@@ -129,7 +129,9 @@ async function runPrizeStatusRead(
             };
         }
 
-        const base = await chain.individuality.constants.Game.airdrop_event_id_base();
+        const base = await readConstant("Game.airdrop_event_id_base", () =>
+            chain.individuality.constants.Game.airdrop_event_id_base(),
+        );
         const eventIds = gameAirdropEventIds({
             base,
             gameIndex: resolved.index,

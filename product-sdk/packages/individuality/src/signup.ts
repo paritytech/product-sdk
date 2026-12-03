@@ -84,6 +84,7 @@ import {
     normalizeChainError,
     normalizeIndividualityError,
     ProductIndividualityError,
+    readConstant,
 } from "./errors.js";
 import { runGameRead, type GameChain } from "./game-read.js";
 import { readAt, readPinned, type PinnedChain, type ReadAt } from "./pinned.js";
@@ -290,7 +291,9 @@ async function readSignUpRequirementAt(
         airdropsScheduled === 0
             ? []
             : gameAirdropEventIds({
-                  base: await chain.individuality.constants.Game.airdrop_event_id_base(),
+                  base: await readConstant("Game.airdrop_event_id_base", () =>
+                      chain.individuality.constants.Game.airdrop_event_id_base(),
+                  ),
                   gameIndex: index,
                   airdropsScheduled,
               });
