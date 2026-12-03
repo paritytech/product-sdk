@@ -17,21 +17,27 @@ build_exit=0
 # failed build leaves it there.
 git checkout -- packages/descriptors/chains/*/package.json
 
-drift_chains=$(jq -rs 'map(select(.status == "drift") | "`\(.chain)`") | join(", ")' "$report")
+drift_chains=$(jq -rs 'map(select(.chain and .status == "drift") | "`\(.chain)`") | join(", ")' "$report")
+stack_names=$(jq -rs 'map(select(.stack and .status == "drift") | "`\(.stack)`") | join(", ")' "$report")
 {
     echo "---"
     echo '"@parity/product-sdk-descriptors": patch'
     echo "---"
     echo
-    echo "Re-pin the descriptors to the live runtime of $drift_chains."
+    if [[ -n "$drift_chains" ]]; then
+        echo "Re-pin the descriptors to the live runtime of $drift_chains."
+    fi
+    if [[ -n "$stack_names" ]]; then
+        echo "Refresh the stack copies of $stack_names from their links."
+    fi
 } > "pending-changesets/descriptors-refresh-$(date -u +%Y-%m-%d)-$GITHUB_RUN_ID.md"
 
 {
-    echo "Re-pins the bundled descriptors to the live runtime of $drift_chains, from [this run]($run_url)."
+    echo "Brings the bundled descriptors in line with the live networks, from [this run]($run_url)."
     echo
     # Genesis changes first: the chain was reset, so code with its old genesis breaks.
     jq -rs '
-        map(select(.status == "drift"))
+        map(select(.chain and .status == "drift"))
         | sort_by(.kind != "genesis", .chain)[]
         | [.chain, .kind, .pinnedGenesis, .liveGenesis, .pinnedCodeHash, .liveCodeHash]
         | @tsv
@@ -52,9 +58,15 @@ drift_chains=$(jq -rs 'map(select(.status == "drift") | "`\(.chain)`") | join(",
             echo "$line."
         done
     jq -r '
+        select(.stack and .status == "drift")
+        | "- The `\(.stack)` stack copy moves from \(.pinned) to \(.live)."
+    ' "$report"
+    jq -r '
         select(.status == "unreachable")
-        | "- `\(.chain)` is not re-pinned because "
+        | if .stack then "- The `\(.stack)` stack copy is not refreshed because `trinity-stack update` failed with exit \(.probeExit)."
+          else "- `\(.chain)` is not re-pinned because "
             + (if .reason == "timeout" then "its RPC timed out after 60s." else "`papi update` failed with exit \(.probeExit)." end)
+          end
     ' "$report"
     if [[ "$build_exit" != 0 ]]; then
         echo "- The regenerated bindings fail to build ([log]($run_url)), so this runtime change needs code changes pushed to this branch."

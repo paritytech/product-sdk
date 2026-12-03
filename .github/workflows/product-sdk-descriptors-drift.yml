@@ -1,7 +1,7 @@
 # Opens a PR that re-pins @parity/product-sdk-descriptors when a chain it
-# bundles runs a new runtime (codeHash) or was reset (genesis). Stale bindings
-# either fail with "Incompatible runtime entry" or silently mis-decode a
-# subscription.
+# bundles runs a new runtime (codeHash) or was reset (genesis), or when one of
+# its signed stack copies changed. Stale bindings either fail with "Incompatible
+# runtime entry" or silently mis-decode a subscription.
 name: "product-sdk: Descriptors drift"
 
 on:
@@ -70,17 +70,17 @@ jobs:
               run: |
                   set -euo pipefail
                   if [[ "$UNREACHABLE" == "$TOTAL" ]]; then
-                    echo "::warning::Probing failed for all $TOTAL chains, so this run doesn't change anything."
+                    echo "::warning::Probing failed for all $TOTAL chains and stacks, so this run doesn't change anything."
                     exit 0
                   fi
                   if [[ "$DRIFT" == 0 && "$UNREACHABLE" != 0 ]]; then
-                    echo "::error::$UNREACHABLE of $TOTAL chains could not be probed, see the run summary."
+                    echo "::error::$UNREACHABLE of $TOTAL chains and stacks could not be probed, see the run summary."
                     exit 1
                   fi
                   pr_url=$(gh pr list --head "$BRANCH" --state open --json url,isCrossRepository \
                     --jq 'map(select(.isCrossRepository | not)) | .[0].url // empty')
                   if [[ "$DRIFT" == 0 ]]; then
-                    echo "Every chain matches its pinned runtime."
+                    echo "Every chain matches its pinned runtime and every stack copy is current."
                     echo "stale_pr=$pr_url" >> "$GITHUB_OUTPUT"
                     exit 0
                   fi
@@ -108,7 +108,7 @@ jobs:
                   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
                   GH_REPO: ${{ github.repository }}
                   STALE_PR: ${{ needs.detect.outputs.stale_pr }}
-              run: gh pr close "$STALE_PR" --comment "Every chain matches its pinned runtime on \`main\`, so this refresh is no longer needed."
+              run: gh pr close "$STALE_PR" --comment "Every chain matches its pinned runtime on \`main\` and every stack copy is current, so this refresh is no longer needed."
 
     refresh:
         name: "Open descriptors refresh PR"

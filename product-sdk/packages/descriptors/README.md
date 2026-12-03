@@ -114,6 +114,8 @@ The [`product-sdk: Descriptors drift`](../../../.github/workflows/product-sdk-de
 
 When a chain drifts, the workflow opens a PR from the `auto/descriptors-refresh` branch that re-pins every drifting chain, rebuilds the bindings and adds a patch changeset. The PR body lists each drifting chain with its old and new `genesis` or `codeHash`, the chains whose RPC did not respond, and the files that still hardcode a reset chain's old genesis.
 
+When the package has signed stack copies under `.trinity/`, each run also refreshes them with `pnpm stacks:update`, so a stack change alone, such as a new RPC endpoint or rotated dotNS addresses, opens the same refresh PR. A stack that fails to update is listed like a chain whose RPC did not respond.
+
 ### Before merging a refresh PR
 
 1. If the PR body reports that the bindings fail to build, the runtime change needs code changes: push them to the PR branch.
@@ -121,4 +123,4 @@ When a chain drifts, the workflow opens a PR from the `auto/descriptors-refresh`
 3. CI runs `E2E Tests` on the PR, but it isn't a required check, so confirm that `E2E Tests` and `product-sdk: Build`, including its Typecheck step, are green before merging. When one of them is red, push the consumer fix to the PR branch, since drift can hide a break such as a renamed pallet.
 4. If a runtime added pallets or changed a decode shape, bump the changeset to `minor` and list `@parity/product-sdk` as `minor` too.
 
-Scheduled runs leave the branch alone while its PR is open, so fixes pushed to it stay. Merging or closing the PR resumes them. Running the workflow by hand rebuilds the branch from `main` and drops anything pushed to it. A run that finds every chain matching its pinned runtime closes an open refresh PR, for example after `main` was re-pinned in another PR.
+Scheduled runs leave the branch alone while its PR is open, so fixes pushed to it stay. Merging or closing the PR resumes them. Running the workflow by hand rebuilds the branch from `main` and drops anything pushed to it. A run that finds every chain matching its pinned runtime and every stack copy current closes an open refresh PR, for example after `main` was re-pinned in another PR.

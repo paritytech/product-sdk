@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Re-pins every chain under chains/ from its live RPC and writes one JSON line
-# per chain to $1. A drifting chain is left with its rewritten config and .scale
-# blob; every other chain is restored. Run from product-sdk/packages/descriptors.
+# Re-pins every chain under chains/ from its live RPC, refreshes every stack copy
+# under .trinity/ from its link, and writes one JSON line per chain and stack to
+# $1. A drifting chain is left with its rewritten config and .scale blob; every
+# other chain is restored. Run from product-sdk/packages/descriptors.
 set -euo pipefail
 
 report="$1"
@@ -9,6 +10,7 @@ out="${GITHUB_OUTPUT:-/dev/stdout}"
 summary="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
 
 entry() { jq -r --arg key "$key" --arg field "$1" '.entries[$key][$field]' "$cfg"; }
+version() { jq -r '.payload | @base64d | fromjson | "sequence \(.sequence)"' "$1"; }
 
 : > "$report"
 for chain_dir in chains/*/; do
@@ -57,6 +59,29 @@ for chain_dir in chains/*/; do
         '$ARGS.named' >> "$report"
 done
 
+# `trinity-stack update` exits 0 when the copy is current, 2 when it wrote a newer
+# one and 1 when the stack failed, which leaves the copy as it was.
+if [[ -f .trinity/stacks.json ]]; then
+    for stack in $(jq -r 'keys[]' .trinity/stacks.json); do
+        copy=".trinity/$stack.json"
+        pinned=$(version "$copy")
+        echo "::group::stack $stack"
+        update_exit=0
+        pnpm run --if-present stacks:update "$stack" || update_exit=$?
+        echo "::endgroup::"
+        case "$update_exit" in
+            0) status=clean kind="" reason="" ;;
+            2) status=drift kind=stack reason="" ;;
+            *) status=unreachable kind="" reason=failed ;;
+        esac
+        jq -nc \
+            --arg stack "$stack" --arg pinned "$pinned" --arg live "$(version "$copy")" \
+            --arg status "$status" --arg kind "$kind" --arg reason "$reason" \
+            --argjson probeExit "$update_exit" \
+            '$ARGS.named' >> "$report"
+    done
+fi
+
 jq -rs '
     "drift=\(map(select(.status == "drift")) | length)",
     "unreachable=\(map(select(.status == "unreachable")) | length)",
@@ -64,16 +89,19 @@ jq -rs '
 ' "$report" >> "$out"
 
 {
-    echo "| Chain | Status | Pinned codeHash | Live codeHash |"
+    echo "| Chain or stack | Status | Pinned | Live |"
     echo "|---|---|---|---|"
     jq -r '
         def short: if . == "" then "n/a" else .[0:14] + "..." end;
         def detail:
-            if .kind != "" then "drift (\(.kind))"
+            if .kind == "stack" then "changed"
+            elif .kind != "" then "drift (\(.kind))"
             elif .reason == "timeout" then "unreachable (timeout)"
             elif .reason == "failed" then "unreachable (exit \(.probeExit))"
             else .status
             end;
-        "| \(.chain) | \(detail) | \(.pinnedCodeHash | short) | \(.liveCodeHash | short) |"
+        if .stack then "| \(.stack) stack | \(detail) | \(.pinned) | \(.live) |"
+        else "| \(.chain) | \(detail) | \(.pinnedCodeHash | short) | \(.liveCodeHash | short) |"
+        end
     ' "$report"
 } >> "$summary"
