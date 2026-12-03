@@ -77,7 +77,8 @@ jobs:
                     exit 0
                   fi
                   if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
-                    open=$(gh pr list --head "$BRANCH" --state open --json url --jq '.[0].url // empty')
+                    open=$(gh pr list --head "$BRANCH" --state open --json url,isCrossRepository \
+                      --jq 'map(select(.isCrossRepository | not)) | .[0].url // empty')
                     if [[ -n "$open" ]]; then
                       echo "::notice::$open is open, so this scheduled run leaves its branch alone."
                       exit 0

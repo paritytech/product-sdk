@@ -6,7 +6,8 @@ set -euo pipefail
 body="$1"
 title="chore(descriptors): re-pin drifting chains to live runtimes"
 
-open=$(gh pr list --head "$BRANCH" --state open --json url --jq '.[0].url // empty')
+open=$(gh pr list --head "$BRANCH" --state open --json url,isCrossRepository \
+    --jq 'map(select(.isCrossRepository | not)) | .[0].url // empty')
 
 git config user.name "product-sdk-release-bot[bot]"
 git config user.email "${APP_ID}+product-sdk-release-bot[bot]@users.noreply.github.com"
