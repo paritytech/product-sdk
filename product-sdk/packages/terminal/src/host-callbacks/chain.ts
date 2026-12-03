@@ -117,8 +117,8 @@ function requestId(message: string): unknown {
 }
 
 /**
- * Connect each chain the core asks for to the first endpoint of its genesis
- * hash, in any case, that opens, trying them in order.
+ * Connects each chain the core requests to the first of its genesis hash's
+ * endpoints that opens, in order, matching the hash in any letter case.
  */
 export function createChainProvider(
     endpointsByGenesis: ReadonlyMap<string, readonly string[]>,
@@ -180,7 +180,8 @@ export function createChainProvider(
                         failures.push(error instanceof Error ? error.message : String(error));
                     }
                 }
-                throw new Error(failures.join("; ") || "The terminal adapter is destroyed");
+                if (closedAll) throw new Error("The terminal adapter is destroyed");
+                throw new Error(failures.join("; "));
             },
         },
         nextStatementSubmit(signers, timeoutMs) {
@@ -271,6 +272,35 @@ if (import.meta.vitest) {
             ).rejects.toThrow("Could not connect to ws://127.0.0.1:9");
         });
 
+        test("falls over to the next endpoint when one does not open, and lists every failure when none does", async () => {
+            const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+            const connectThrough = async (outcomes: ("error" | "open")[]) => {
+                const sockets = outcomes.map(() => fakeSocket());
+                let next = 0;
+                const result = createChainProvider(
+                    new Map([["0xab", ["wss://a", "wss://b"]]]),
+                    () => sockets[next++]!.socket as never,
+                )
+                    .provider.connect(new Uint8Array([0xab]))
+                    .then(
+                        () => `connected through socket ${next}`,
+                        (error: Error) => error.message,
+                    );
+                for (const [index, outcome] of outcomes.entries()) {
+                    sockets[index]!.socket.emit(outcome);
+                    await tick();
+                }
+                return result;
+            };
+            expect([
+                await connectThrough(["error", "open"]),
+                await connectThrough(["error", "error"]),
+            ]).toEqual([
+                "connected through socket 2",
+                "Could not connect to wss://a; Could not connect to wss://b",
+            ]);
+        });
+
         // Logout waits on this, so the wallet's notice is not cut off by teardown.
         const SIGNER = new Uint8Array(32).fill(0x5a);
         const signed = `0x00${"5a".repeat(32)}00`;
@@ -353,7 +383,8 @@ if (import.meta.vitest) {
             );
             const connecting = chains.provider.connect(new Uint8Array([0xab]));
             chains.closeAll();
-            await expect(connecting).rejects.toThrow("Could not connect to wss://x");
+            // A socket closed by teardown is not a chain outage.
+            await expect(connecting).rejects.toThrow("The terminal adapter is destroyed");
             await expect(chains.provider.connect(new Uint8Array([0xab]))).rejects.toThrow(
                 "The terminal adapter is destroyed",
             );
