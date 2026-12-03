@@ -383,13 +383,13 @@ if (import.meta.vitest) {
                 .extensionsByVersion;
             const pipeline = readExtensionPipeline(metadata);
 
-            test("reads the highest pipeline version the chain declares", () => {
+            test("highest pipeline version", () => {
                 expect(pipeline.version).toBe(
                     Math.max(...Object.keys(pipelinesByVersion).map(Number)),
                 );
             });
 
-            test("lists that version's extensions in the order the chain declares them", () => {
+            test("extension order of highest pipeline", () => {
                 expect(pipeline.extensions).toEqual(
                     pipelinesByVersion[pipeline.version].map((entry) => ({
                         identifier: entry.identifier,
@@ -399,7 +399,7 @@ if (import.meta.vitest) {
                 );
             });
 
-            test("finds each extension at its own position", () => {
+            test("extension position lookup", () => {
                 for (const [index, slot] of pipeline.extensions.entries()) {
                     expect([
                         pipeline.indexOf(slot.identifier),
@@ -411,7 +411,7 @@ if (import.meta.vitest) {
     );
 
     describe("readExtensionPipeline", () => {
-        test("reads version 0 from a runtime that declares only that version", () => {
+        test("version 0 on single-pipeline runtime", () => {
             expect(readExtensionPipeline(OLDER_PEOPLE_RUNTIME).version).toBe(0);
         });
 
@@ -432,7 +432,7 @@ if (import.meta.vitest) {
             const pipeline = readExtensionPipeline(metadata);
             const [, decode] = pipeline.codec(pipeline.slot(AS_PERSON).type);
 
-            test("encodes every variant so the chain's own codec reads back each field", () => {
+            test("variant round trip through chain codec", () => {
                 // The revision field is the one an upstream-derived encoder omits,
                 // and the full 32-byte context is what a Uint8Array mangles.
                 const values = [
@@ -480,7 +480,7 @@ if (import.meta.vitest) {
                 }
             });
 
-            test("the chain declares the context as 32 bytes, the width the encoder checks", () => {
+            test("context width in chain metadata", () => {
                 // The round-trip guard cannot see a wrong width, so this checks
                 // CONTEXT_BYTES against the metadata.
                 const unified = unifyMetadata(decAnyMetadata(metadata));
@@ -522,7 +522,7 @@ if (import.meta.vitest) {
             const pipeline = readExtensionPipeline(metadata);
             const asPerson = () => pipeline.codec(pipeline.slot(AS_PERSON).type);
 
-            test("returns the codec's own bytes for a value the codec round-trips", () => {
+            test("codec bytes for round-trip value", () => {
                 const value = { type: "AsPersonalAliasWithAccount", value: 7 };
                 expect(encodeChecked(asPerson(), value)).toEqual(asPerson()[0](value));
             });
@@ -584,7 +584,7 @@ if (import.meta.vitest) {
         const encodeNonce = (nonce: number) =>
             pipeline.codec(pipeline.slot("CheckNonce").type)[0](nonce);
 
-        test("reads back the nonce the chain's CheckNonce codec put in the body", () => {
+        test("nonce round trip through CheckNonce codec", () => {
             // Compact encoding changes width at 64 and 16384, so the round trip
             // is checked across all three ranges rather than at one value.
             for (const nonce of [0, 1, 7, 63, 64, 16383, 16384, 4294967295]) {

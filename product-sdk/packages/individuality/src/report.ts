@@ -151,7 +151,7 @@ if (import.meta.vitest) {
 
     describe("reportTx", () => {
         test.each(GAME_RUNTIMES)(
-            "encodes a two-round report that the $network runtime reads back as the same call",
+            "two-round report round trip through $network call codec",
             ({ builder, chain }) => {
                 const { codec, location } = builder.buildCall("Game", "report");
                 const bytes = reportTx(chain, {
@@ -200,13 +200,10 @@ if (import.meta.vitest) {
     });
 
     describe("offboardTx", () => {
-        test.each(GAME_RUNTIMES)(
-            "encodes to the bare call on the $network runtime, which takes no arguments",
-            ({ builder, chain }) => {
-                expect(offboardTx(chain)).toEqual(
-                    Uint8Array.from(builder.buildCall("Game", "offboard").location),
-                );
-            },
-        );
+        test.each(GAME_RUNTIMES)("bare offboard call on $network runtime", ({ builder, chain }) => {
+            expect(offboardTx(chain)).toEqual(
+                Uint8Array.from(builder.buildCall("Game", "offboard").location),
+            );
+        });
     });
 }

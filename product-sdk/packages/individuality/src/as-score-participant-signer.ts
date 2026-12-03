@@ -118,7 +118,7 @@ if (import.meta.vitest) {
                 return { result, calls, seen: calls[0].extensions };
             };
 
-            test("puts the nonce PAPI already put in CheckNonce into ScoreAsParticipant", async () => {
+            test("nonce copy into ScoreAsParticipant", async () => {
                 // Taking the nonce from the slot PAPI filled is what makes the two
                 // impossible to disagree; the chain checks them against each other.
                 const { seen } = await sign(papiExtensions(7));

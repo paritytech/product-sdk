@@ -140,7 +140,7 @@ if (import.meta.vitest) {
             const pipeline = readExtensionPipeline(metadata);
             const [, decode] = pipeline.codec(pipeline.slot(PEOPLE_LITE_AUTH).type);
 
-            test("encodes every variant so the chain's own codec reads back each field", () => {
+            test("variant round trip through chain codec", () => {
                 // The revision field is the one an upstream-derived encoder omits,
                 // and the full 32-byte context is what a Uint8Array mangles.
                 const values = [

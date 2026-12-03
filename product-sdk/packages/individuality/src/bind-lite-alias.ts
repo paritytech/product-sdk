@@ -554,7 +554,7 @@ if (import.meta.vitest) {
         ({ metadata }) => {
             const pipeline = readExtensionPipeline(metadata);
 
-            test("puts each slot's extra in its own slot of a V5 general extrinsic", async () => {
+            test("slot extras in V5 general extrinsic", async () => {
                 const { transaction } = await build(fakeChain(metadata).chain);
                 const read = readGeneralTransaction(pipeline, transaction);
                 expect(read.version).toBe(pipeline.version);

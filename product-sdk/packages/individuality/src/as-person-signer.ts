@@ -404,7 +404,7 @@ if (import.meta.vitest) {
                     expect(hex(seen[VERIFY_SIGNATURE].additionalSigned)).toBe("0x");
                 });
 
-                test("encodes the proof variant from the returned proof, including the revision", async () => {
+                test("proof variant from returned proof, with revision", async () => {
                     const { seen } = await sign(info());
                     expect(decodeSlot(seen, AS_PERSON)).toEqual({
                         type: "AsPersonalAliasWithProof",
@@ -539,7 +539,7 @@ if (import.meta.vitest) {
                     createProof,
                 });
 
-                test("encodes the revised variant with the nonce first", async () => {
+                test("revised variant with nonce first", async () => {
                     const { seen } = await sign(info(), papiExtensions(9));
                     expect(decodeSlot(seen, AS_PERSON)).toEqual({
                         type: "AsPersonalAliasWithAccountRevised",

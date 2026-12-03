@@ -267,7 +267,7 @@ if (import.meta.vitest) {
                     });
                 });
 
-                test("hashes the slice after PeopleLiteAuth", async () => {
+                test("implication slice after PeopleLiteAuth", async () => {
                     // The identifier is critical: a proof taken over another origin
                     // extension's implication is a bad proof with nothing local to read.
                     let seenMessage: Uint8Array | undefined;
@@ -362,7 +362,7 @@ if (import.meta.vitest) {
             });
 
             describe("AliasWithAccount", () => {
-                test("encodes the account variant with the nonce PAPI already put in CheckNonce", async () => {
+                test("account variant with CheckNonce nonce", async () => {
                     const { seen } = await sign({ tag: "AliasWithAccount" }, papiExtensions(7));
                     // Taking the nonce from the slot PAPI filled is what makes the two
                     // impossible to disagree: the extension validates its own nonce, so
@@ -415,7 +415,7 @@ if (import.meta.vitest) {
                     expect(hex(seen[VERIFY_SIGNATURE].additionalSigned)).toBe("0x");
                 });
 
-                test("encodes the proof variant from the returned proof, including the revision", async () => {
+                test("proof variant from returned proof, with revision", async () => {
                     const { seen } = await sign(info());
                     expect(decodeSlot(seen, PEOPLE_LITE_AUTH)).toEqual({
                         type: "AsLiteAliasWithProof",
@@ -485,7 +485,7 @@ if (import.meta.vitest) {
                     createProof,
                 });
 
-                test("encodes the revised variant with the nonce first", async () => {
+                test("revised variant with nonce first", async () => {
                     const { seen } = await sign(info(), papiExtensions(9));
                     expect(decodeSlot(seen, PEOPLE_LITE_AUTH)).toEqual({
                         type: "AsLiteAliasWithAccountRevised",

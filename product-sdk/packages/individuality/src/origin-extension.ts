@@ -372,7 +372,7 @@ if (import.meta.vitest) {
         ) as PapiSignedExtensions;
     }
 
-    describe("the networks the SDK supports", () => {
+    describe("supported networks", () => {
         /**
          * The origin extensions each network has today, which the SDK's signers
          * promise to use there. A network may gain more; losing one fails here,
@@ -385,7 +385,7 @@ if (import.meta.vitest) {
         };
 
         test.each(Object.entries(NETWORK_PROMISES))(
-            "still have %s in the pipeline the SDK encodes with",
+            "%s in encoding pipeline",
             (identifier, networks) => {
                 const lacking = networks.filter((network) => {
                     const runtime = DESCRIPTOR_PEOPLE_RUNTIMES.find(
