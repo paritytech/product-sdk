@@ -72,6 +72,14 @@
     "dependencies": {
         "polkadot-api": "catalog:"
     },
+    "peerDependencies": {
+        "@parity/trinity-stack": "catalog:"
+    },
+    "peerDependenciesMeta": {
+        "@parity/trinity-stack": {
+            "optional": true
+        }
+    },
     "devDependencies": {
         "@parity/trinity-stack": "catalog:",
         "typescript": "^5.8.3"
