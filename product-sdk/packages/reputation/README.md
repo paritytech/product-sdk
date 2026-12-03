@@ -82,7 +82,7 @@ score of -1. `hasStoredTally` distinguishes absence from a stored -1.
 
 ```ts
 import { honourSubjectId, readHonourTallies } from "@parity/product-sdk-reputation";
-import { asProductId } from "@parity/truapi";
+import { asProductId } from "@parity/product-sdk-host";
 
 const ids = [];
 for (const name of ["chess.dot", "poker.dot"]) {

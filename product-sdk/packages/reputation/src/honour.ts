@@ -15,6 +15,10 @@ export type SubjectId = `0x${string}`;
 export type HonourSubject = { tag: "Product"; value: ProductId };
 
 const PRODUCT_PREFIX = "honour/subject/product:";
+// What the host changes when it parses a product id: the edge characters
+// Rust's `str::trim` strips, a set `String.prototype.trim` does not match, and
+// ASCII capitals.
+const NOT_NORMALIZED = /^\p{White_Space}|\p{White_Space}$|[A-Z]/u;
 
 /** The most subject ids {@link readHonourTallies} reads in one call. */
 export const MAX_HONOUR_TALLY_READ_IDS = 1000;
@@ -23,8 +27,7 @@ export const MAX_HONOUR_TALLY_READ_IDS = 1000;
  * The subject id the People chain keys scores by:
  * `blake2b-256("honour/subject/product:" ++ id)`. Fails with
  * {@link ReputationInputError} for an id that is not trimmed and in lower
- * case, because the host votes on the normalized id, so such an id would read
- * a score nobody votes on.
+ * case, since the host votes only on the normalized id.
  */
 export function honourSubjectId(subject: HonourSubject): Result<SubjectId, ReputationError> {
     try {
@@ -33,7 +36,7 @@ export function honourSubjectId(subject: HonourSubject): Result<SubjectId, Reput
             const unknown: never = tag;
             throw new ReputationInputError(`Unknown Honour subject kind: ${String(unknown)}`);
         }
-        if (value !== value.trim().toLowerCase()) {
+        if (NOT_NORMALIZED.test(value)) {
             throw new ReputationInputError(
                 `Honour subject ${JSON.stringify(value)} is not a normalized product id, such as chess.dot`,
             );

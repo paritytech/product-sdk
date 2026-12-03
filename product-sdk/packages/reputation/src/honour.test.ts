@@ -41,9 +41,8 @@ describe("honourSubjectId", () => {
         );
     });
 
-    // The host votes on the normalized id, so this one would read a score
-    // nobody votes on.
-    it.each(["Chess.dot", " chess.dot", "chess.dot\u3000"])(
+    // The host votes only on the normalized id.
+    it.each(["Chess.dot", " chess.dot", "chess.dot\u3000", "chess.dot\u0085"])(
         "rejects an id that is not normalized: %j",
         (name) => {
             const subject: HonourSubject = { tag: "Product", value: asProductId(name) };
