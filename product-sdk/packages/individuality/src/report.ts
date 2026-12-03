@@ -96,29 +96,21 @@ function toRawVote(vote: ReportVote): RawReportVote {
 if (import.meta.vitest) {
     const { describe, expect, test } = import.meta.vitest;
     const { decAnyMetadata, unifyMetadata } = await import("@polkadot-api/substrate-bindings");
-    const { getDynamicBuilder, getLookupFn } = await import("@polkadot-api/metadata-builders");
+    const { getChecksumBuilder, getDynamicBuilder, getLookupFn } = await import(
+        "@polkadot-api/metadata-builders"
+    );
     const { PINNED_PEOPLE_RUNTIMES } = await import("./metadata-harness.js");
 
     /**
      * The pinned People runtimes whose Game pallet has a `report` call, each
-     * with its call builder. Throws when none has it.
+     * with its call builder and a chain that encodes calls with it, the way
+     * PAPI would. Throws when none has the call.
      */
     const GAME_RUNTIMES = PINNED_PEOPLE_RUNTIMES.flatMap(({ network, metadata }) => {
-        const unified = unifyMetadata(decAnyMetadata(metadata));
-        const calls = unified.pallets.find((pallet) => pallet.name === "Game")?.calls;
-        const callNames = (calls && unified.lookup.find((entry) => entry.id === calls.type)?.def) as
-            | { tag: string; value: { name: string }[] }
-            | undefined;
-        return callNames?.tag === "variant" && callNames.value.some(({ name }) => name === "report")
-            ? [{ network, builder: getDynamicBuilder(getLookupFn(unified)) }]
-            : [];
-    });
-    if (GAME_RUNTIMES.length === 0) {
-        throw new Error("no pinned People runtime has a Game.report call");
-    }
-
-    /** A chain whose calls are encoded with `builder`, the way PAPI would. */
-    function encodingChain(builder: (typeof GAME_RUNTIMES)[number]["builder"]) {
+        const lookup = getLookupFn(unifyMetadata(decAnyMetadata(metadata)));
+        // null when the runtime has no Game pallet or no report call.
+        if (getChecksumBuilder(lookup).buildCall("Game", "report") === null) return [];
+        const builder = getDynamicBuilder(lookup);
         const encodeCall = (name: string, args: unknown) => {
             const { codec, location } = builder.buildCall("Game", name);
             return Uint8Array.from([...location, ...codec.enc(args)]);
@@ -133,7 +125,10 @@ if (import.meta.vitest) {
                 },
             },
         };
-        return chain;
+        return [{ network, builder, chain }];
+    });
+    if (GAME_RUNTIMES.length === 0) {
+        throw new Error("no pinned People runtime has a Game.report call");
     }
 
     function recordingChain() {
@@ -157,9 +152,9 @@ if (import.meta.vitest) {
     describe("reportTx", () => {
         test.each(GAME_RUNTIMES)(
             "encodes a two-round report that the $network runtime reads back as the same call",
-            ({ builder }) => {
+            ({ builder, chain }) => {
                 const { codec, location } = builder.buildCall("Game", "report");
-                const bytes = reportTx(encodingChain(builder), {
+                const bytes = reportTx(chain, {
                     fullReport: [["Person", "NotPerson"], ["NotPerson"]],
                 });
                 expect([
@@ -207,8 +202,8 @@ if (import.meta.vitest) {
     describe("offboardTx", () => {
         test.each(GAME_RUNTIMES)(
             "encodes to the bare call on the $network runtime, which takes no arguments",
-            ({ builder }) => {
-                expect(offboardTx(encodingChain(builder))).toEqual(
+            ({ builder, chain }) => {
+                expect(offboardTx(chain)).toEqual(
                     Uint8Array.from(builder.buildCall("Game", "offboard").location),
                 );
             },
