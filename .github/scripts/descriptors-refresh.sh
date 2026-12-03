@@ -69,7 +69,7 @@ stack_names=$(jq -rs 'map(select(.stack and .status == "drift") | "`\(.stack)`")
           end
     ' "$report"
     if [[ "$build_exit" != 0 ]]; then
-        echo "- The regenerated bindings fail to build ([log]($run_url)), so this runtime change needs code changes pushed to this branch."
+        echo "- The regenerated bindings fail to build ([log]($run_url)); when the log shows a chain pinned to another genesis than its stack copy, the two didn't move together, so run the workflow by hand once both have moved. Otherwise push the code changes the runtime needs to this branch."
     fi
     echo "- Before merging, go through the [refresh PR checklist]($checklist_url) in the descriptors README."
 } > "$body"
