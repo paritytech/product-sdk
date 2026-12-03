@@ -132,13 +132,10 @@ export interface PeopleChainIdentity {
  * use becomes an {@link IndividualityChainEntryError}, anything else goes
  * through `normalizeError`.
  */
-export function normalizeIndividualityError(
-    cause: unknown,
-    chain: PeopleChainIdentity = { network: null, chainName: null },
-): ProductIndividualityError {
+export function normalizeIndividualityError(cause: unknown): ProductIndividualityError {
     const failure = parseChainEntryError(cause);
     return failure
-        ? new IndividualityChainEntryError(failure, chain, { cause })
+        ? new IndividualityChainEntryError(failure, { network: null, chainName: null }, { cause })
         : normalizeError(cause, ProductIndividualityError);
 }
 
@@ -151,7 +148,8 @@ export async function normalizeChainError(
     cause: unknown,
     chain: object,
 ): Promise<ProductIndividualityError> {
-    if (!parseChainEntryError(cause)) return normalizeError(cause, ProductIndividualityError);
+    const failure = parseChainEntryError(cause);
+    if (!failure) return normalizeError(cause, ProductIndividualityError);
     const client = (chain as { raw?: { individuality?: unknown } }).raw?.individuality as
         | { getChainSpecData?: () => Promise<{ name: string; genesisHash: string }> }
         | undefined;
@@ -165,7 +163,7 @@ export async function normalizeChainError(
     } catch {
         // The network only adds to the message; the entry error is reported either way.
     }
-    return normalizeIndividualityError(cause, identity);
+    return new IndividualityChainEntryError(failure, identity, { cause });
 }
 
 if (import.meta.vitest) {
