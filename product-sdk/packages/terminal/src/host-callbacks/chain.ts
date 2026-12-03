@@ -29,9 +29,14 @@ interface ConnectionHooks {
     closing?(): void;
 }
 
+/** How long one endpoint may take to open before the next is tried. */
+const CONNECT_TIMEOUT_MS = 5_000;
+
 /**
  * Resolves once the socket is open, so an unreachable endpoint fails the
- * core's connect instead of swallowing its first requests.
+ * core's connect instead of swallowing its first requests. Rejects when the
+ * socket has not opened within 5 s: Node's WebSocket waits minutes on a server
+ * that accepts the connection and never answers the upgrade.
  */
 export function openJsonRpcConnection(
     endpoint: string,
@@ -46,7 +51,13 @@ export function openJsonRpcConnection(
     let closed = false;
 
     return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+            closed = true;
+            socket.close();
+            reject(new Error(`Could not connect to ${endpoint}: no answer within 5 s`));
+        }, CONNECT_TIMEOUT_MS);
         const finish = () => {
+            clearTimeout(timer);
             if (closed) return;
             closed = true;
             wake?.();
@@ -63,6 +74,7 @@ export function openJsonRpcConnection(
         socket.addEventListener("close", finish);
         socket.addEventListener("error", finish);
         socket.addEventListener("open", () => {
+            clearTimeout(timer);
             opened = true;
             resolve({
                 send(request) {
@@ -208,7 +220,7 @@ export function createChainProvider(
 }
 
 if (import.meta.vitest) {
-    const { describe, test, expect } = import.meta.vitest;
+    const { describe, test, expect, vi } = import.meta.vitest;
 
     function fakeSocket() {
         const listeners = new Map<string, ((event?: { data: unknown }) => void)[]>();
@@ -299,6 +311,27 @@ if (import.meta.vitest) {
                 "connected through socket 2",
                 "Could not connect to wss://a; Could not connect to wss://b",
             ]);
+        });
+
+        test("gives up on an endpoint that does not open within 5 s and connects through the next", async () => {
+            vi.useFakeTimers();
+            try {
+                const sockets = [fakeSocket(), fakeSocket()];
+                let next = 0;
+                const result = createChainProvider(
+                    new Map([["0xab", ["wss://silent", "wss://b"]]]),
+                    () => sockets[next++]!.socket as never,
+                )
+                    .provider.connect(new Uint8Array([0xab]))
+                    .then(() => `connected through socket ${next}`);
+                await vi.advanceTimersByTimeAsync(4_999);
+                const before = next;
+                await vi.advanceTimersByTimeAsync(1);
+                sockets[1]!.socket.emit("open");
+                expect([before, await result]).toEqual([1, "connected through socket 2"]);
+            } finally {
+                vi.useRealTimers();
+            }
         });
 
         // Logout waits on this, so the wallet's notice is not cut off by teardown.
