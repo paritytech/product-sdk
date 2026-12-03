@@ -6,6 +6,14 @@
     "type": "module",
     "sideEffects": false,
     "exports": {
+        "./stacks": {
+            "types": "./stacks/generated/index.d.ts",
+            "import": "./stacks/generated/index.js"
+        },
+        "./stacks/signed": {
+            "types": "./stacks/generated/signed.d.ts",
+            "import": "./stacks/generated/signed.js"
+        },
         "./devnet-asset-hub": {
             "types": "./chains/devnet-asset-hub/generated/dist/index.d.ts",
             "import": "./chains/devnet-asset-hub/generated/dist/index.js"
@@ -59,7 +67,7 @@
         "generate": "./scripts/generate.sh",
         "build": "./scripts/build.sh",
         "stacks:update": "trinity-stack update",
-        "clean": "rm -rf chains/*/generated/dist chains/*/generated/src chains/*/generated/generated.json"
+        "clean": "rm -rf chains/*/generated/dist chains/*/generated/src chains/*/generated/generated.json stacks/generated"
     },
     "dependencies": {
         "polkadot-api": "catalog:"
@@ -71,6 +79,7 @@
     "files": [
         "chains/*/generated/dist/**/*.js",
         "chains/*/generated/dist/**/*.d.ts",
-        "chains/*/.papi/**/*"
+        "chains/*/.papi/**/*",
+        "stacks/generated/*"
     ]
 }

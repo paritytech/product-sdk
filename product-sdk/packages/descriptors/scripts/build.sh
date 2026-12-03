@@ -6,6 +6,8 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+node scripts/stacks.mjs
+
 CHAINS="polkadot-asset-hub polkadot-bulletin polkadot-individuality paseo-asset-hub paseo-bulletin paseo-individuality previewnet-asset-hub previewnet-bulletin previewnet-individuality devnet-asset-hub devnet-bulletin devnet-individuality"
 
 for chain in $CHAINS; do
