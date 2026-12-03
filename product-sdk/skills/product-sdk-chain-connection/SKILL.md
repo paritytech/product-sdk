@@ -184,7 +184,7 @@ destroyAll();
 
 1. **Forgetting `await`** — `getChainAPI()` and `createChainClient()` return Promises.
 
-2. **Calling testnet-only individuality reads on polkadot** — the game, score and airdrop reads need pallets Polkadot People does not run; they do not compile against a `getChainAPI("polkadot")` client, and the zero-argument form, typed as paseo, fails at runtime with `IndividualityChainEntryError`.
+2. **Calling testnet-only individuality reads on polkadot** — the game, score and airdrop reads need pallets Polkadot People does not run; they do not compile against a `getChainAPI("polkadot")` client or the zero-argument form; pass `getChainAPI("paseo")`.
 
 3. **Not cleaning up** — Call `client.destroy()` when done to release the chains it holds; a chain closes once no other client holds it.
 

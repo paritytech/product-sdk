@@ -174,7 +174,7 @@ See [references/chains.md](references/chains.md) for full details.
 
 1. **Missing `polkadot-api`** — It's a peer dependency of `@parity/product-sdk-descriptors`. Always install it.
 2. **Barrel import of descriptors** — Use `@parity/product-sdk-descriptors/paseo-bulletin`, NOT `@parity/product-sdk-descriptors`.
-3. **Calling testnet-only individuality reads on polkadot** — the game, score and airdrop reads need pallets Polkadot People does not run; they do not compile against a `getChainAPI("polkadot")` client.
+3. **Calling testnet-only individuality reads on polkadot** — the game, score and airdrop reads need pallets Polkadot People does not run; they do not compile against a `getChainAPI("polkadot")` client or the zero-argument form; pass `getChainAPI("paseo")`.
 4. **Forgetting `await`** — `getChainAPI()` and `createChainClient()` return a Promise. Always `await` it.
 5. **Not cleaning up** — Call `client.destroy()` when done to give back its hold on each chain, or `destroyAll()` to close every chain.
 6. **Using `api.contracts`** — There is no `.contracts` property on chain clients. Create ContractRuntime yourself: `createContractRuntime(client.raw.assetHub, { atBest: true })`, or use `ContractManager.fromClient()` for convenience.
