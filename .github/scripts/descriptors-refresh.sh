@@ -8,7 +8,7 @@ set -euo pipefail
 report="$1"
 body="$2"
 run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-workflow_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/main/.github/workflows/product-sdk-descriptors-drift.yml"
+checklist_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/main/product-sdk/packages/descriptors/README.md#before-merging-a-refresh-pr"
 
 pnpm exec biome format --write packages/descriptors/chains/*/.papi/polkadot-api.json
 build_exit=0
@@ -59,11 +59,7 @@ drifted=$(jq -rs 'map(select(.status == "drift") | "`\(.chain)`") | join(", ")' 
     if [[ "$build_exit" != 0 ]]; then
         echo "- The regenerated bindings fail to build ([log]($run_url)), so this runtime change needs code changes pushed to this branch."
     fi
-    echo "- CI runs \`E2E Tests\` on this PR, but it isn't a required check, so confirm that \`E2E Tests\` and \`product-sdk: Build\`, including its Typecheck step, are green before merging."
-    echo "- When one of them is red, push the consumer fix to this branch, since drift can hide a break such as a renamed pallet."
-    echo "- The changeset is a patch, so bump it to minor, with \`@parity/product-sdk\` as minor too, if a runtime added pallets or changed a decode shape."
-    echo "- Scheduled runs of [the drift workflow]($workflow_url) leave this branch alone while this PR is open."
-    echo "- Running that workflow by hand rebuilds this branch from \`main\` and drops anything pushed to it."
+    echo "- Before merging, go through the [refresh PR checklist]($checklist_url) in the descriptors README."
 } > "$body"
 
 if [[ "$build_exit" != 0 ]]; then
