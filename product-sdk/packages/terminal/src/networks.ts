@@ -68,13 +68,15 @@ export type TerminalNetworkName = keyof typeof TerminalNetworks;
  * {@link TerminalNetwork}, or a stack's `polkadotapp://stack` link, its
  * descriptor URL or a `.json` descriptor file. The core runs only a signed
  * stack, so a descriptor URL or file must be signed by one of the known stacks.
+ * Any other string, such as a CLI flag, typechecks and fails at run time.
  */
 export type TerminalNetworkOption =
     | TerminalNetworkName
     | TerminalNetwork
     | `polkadotapp://${string}`
     | `https://${string}`
-    | `${string}.json`;
+    | `${string}.json`
+    | (string & {});
 
 const LINK_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//i;
 
@@ -302,9 +304,7 @@ if (import.meta.vitest) {
             try {
                 const file = join(dir, "polkadot.json");
                 await writeFile(file, TerminalNetworks.polkadot.stack.descriptor);
-                expect(await resolveNetwork(file as `${string}.json`)).toEqual(
-                    TerminalNetworks.polkadot,
-                );
+                expect(await resolveNetwork(file)).toEqual(TerminalNetworks.polkadot);
             } finally {
                 await rm(dir, { recursive: true, force: true });
             }
@@ -321,7 +321,7 @@ if (import.meta.vitest) {
                     file,
                     sign(new TextEncoder().encode(JSON.stringify(descriptor)), generateSecret()),
                 );
-                await expect(resolveNetwork(file as `${string}.json`)).rejects.toThrow(
+                await expect(resolveNetwork(file)).rejects.toThrow(
                     /is not signed by a known stack .* pass its polkadotapp:\/\/stack link/,
                 );
             } finally {
@@ -330,7 +330,7 @@ if (import.meta.vitest) {
         });
 
         test("an unknown name fails listing the known stacks and the stack of each SDK environment", async () => {
-            await expect(resolveNetwork("paseo" as TerminalNetworkOption)).rejects.toThrow(
+            await expect(resolveNetwork("paseo")).rejects.toThrow(
                 /^Unknown network "paseo": pass one of paseo-next-v2, previewnet, pcf-devnet, polkadot, .*paseo on paseo-next-v2/,
             );
         });
@@ -363,7 +363,7 @@ if (import.meta.vitest) {
         test("a link with an unknown key runs that stack, without Polkadot's reserved values", async () => {
             const { link, document } = fork();
             serve(document);
-            const network = await resolveNetwork(link as TerminalNetworkOption);
+            const network = await resolveNetwork(link);
             expect([
                 network.stack.pointer,
                 readNetworkChains(network).stack.allowsReservedValues,
@@ -380,9 +380,9 @@ if (import.meta.vitest) {
         test("a link without a key to a stack no known key signs is rejected", async () => {
             const { url, document } = fork();
             serve(document);
-            await expect(
-                resolveNetwork(encodeLink({ url }) as TerminalNetworkOption),
-            ).rejects.toThrow(/is not signed by a known stack/);
+            await expect(resolveNetwork(encodeLink({ url }))).rejects.toThrow(
+                /is not signed by a known stack/,
+            );
         });
 
         test("a known stack's link that serves a document the reader rejects starts on the shipped copy and warns", async () => {
@@ -390,11 +390,9 @@ if (import.meta.vitest) {
             const { configure } = await import("@parity/product-sdk-logger");
             const warnings: unknown[] = [];
             configure({ handler: (entry) => entry.level === "warn" && warnings.push(entry.data) });
-            expect(
-                await resolveNetwork(
-                    TerminalNetworks.polkadot.stack.pointer as TerminalNetworkOption,
-                ),
-            ).toEqual(TerminalNetworks.polkadot);
+            expect(await resolveNetwork(TerminalNetworks.polkadot.stack.pointer)).toEqual(
+                TerminalNetworks.polkadot,
+            );
             expect(warnings).toContainEqual(
                 expect.objectContaining({ status: "refused", refused: "not-json" }),
             );
@@ -418,11 +416,9 @@ if (import.meta.vitest) {
 
         test("a known stack's link whose fetch fails falls back to the shipped copy", async () => {
             serve();
-            expect(
-                await resolveNetwork(
-                    TerminalNetworks.polkadot.stack.pointer as TerminalNetworkOption,
-                ),
-            ).toEqual(TerminalNetworks.polkadot);
+            expect(await resolveNetwork(TerminalNetworks.polkadot.stack.pointer)).toEqual(
+                TerminalNetworks.polkadot,
+            );
         });
     });
 
