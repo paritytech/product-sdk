@@ -3,8 +3,12 @@
 /**
  * Known Cloud Storage networks.
  *
- * Each environment pairs its genesis hash with a per-environment PAPI descriptor.
+ * Each environment pairs the genesis hash its signed Trinity stack lists with a
+ * per-environment PAPI descriptor. The descriptors build fails when the two
+ * disagree.
  */
+import { STACK_GENESIS } from "@parity/product-sdk-descriptors/stacks";
+import { polkadot_bulletin as polkadotBulletinDescriptor } from "@parity/product-sdk-descriptors/polkadot-bulletin";
 import { paseo_bulletin as paseoBulletinDescriptor } from "@parity/product-sdk-descriptors/paseo-bulletin";
 import { previewnet_bulletin as previewnetBulletinDescriptor } from "@parity/product-sdk-descriptors/previewnet-bulletin";
 import { devnet_bulletin as devnetBulletinDescriptor } from "@parity/product-sdk-descriptors/devnet-bulletin";
@@ -25,12 +29,19 @@ export interface CloudStorageNetwork {
  * URL is configured per network.
  */
 export const CloudStorageNetworks = {
+    polkadot: {
+        genesisHash: STACK_GENESIS.polkadot.Bulletin,
+        // Polkadot Bulletin has the same TransactionStorage pallet as Paseo but no
+        // Sudo; the descriptor type is pinned to the canonical Paseo one so the
+        // network interface stays uniform across environments.
+        descriptor: polkadotBulletinDescriptor as typeof paseoBulletinDescriptor,
+    },
     paseo: {
-        genesisHash: paseoBulletinDescriptor.genesis as `0x${string}`,
+        genesisHash: STACK_GENESIS.paseo.Bulletin,
         descriptor: paseoBulletinDescriptor,
     },
     previewnet: {
-        genesisHash: previewnetBulletinDescriptor.genesis as `0x${string}`,
+        genesisHash: STACK_GENESIS.previewnet.Bulletin,
         // Previewnet Bulletin runs the same Bulletin runtime as Paseo but is a
         // separate deployment with its own genesis; the descriptor type is
         // pinned to the canonical Paseo one so the network interface stays
@@ -38,7 +49,7 @@ export const CloudStorageNetworks = {
         descriptor: previewnetBulletinDescriptor as typeof paseoBulletinDescriptor,
     },
     devnet: {
-        genesisHash: devnetBulletinDescriptor.genesis as `0x${string}`,
+        genesisHash: STACK_GENESIS.devnet.Bulletin,
         // Devnet Bulletin (public Paseo testnet) shares the Bulletin runtime
         // shape with Paseo; the descriptor type is pinned to the canonical
         // Paseo one so the network interface stays uniform across environments.
@@ -53,16 +64,12 @@ if (import.meta.vitest) {
     const { describe, test, expect } = import.meta.vitest;
 
     describe("CloudStorageNetworks", () => {
-        test("paseo has a valid genesis hash", () => {
-            expect(CloudStorageNetworks.paseo.genesisHash).toMatch(/^0x[a-f0-9]{64}$/);
-        });
-
-        test("previewnet has a valid genesis hash", () => {
-            expect(CloudStorageNetworks.previewnet.genesisHash).toMatch(/^0x[a-f0-9]{64}$/);
-        });
-
-        test("devnet has a valid genesis hash", () => {
-            expect(CloudStorageNetworks.devnet.genesisHash).toMatch(/^0x[a-f0-9]{64}$/);
+        // CloudStorageClient.create rejects a genesis hash its descriptor
+        // does not carry, so a preset that pairs them wrongly cannot be used.
+        test("each preset's genesis hash is its descriptor's", () => {
+            for (const network of Object.values(CloudStorageNetworks)) {
+                expect(network.genesisHash).toBe(network.descriptor.genesis);
+            }
         });
     });
 }
