@@ -373,6 +373,11 @@ if (import.meta.vitest) {
 
     const PASEO = blob("paseo_individuality");
     const DEVNET = blob("devnet_individuality");
+    // A frozen older People runtime (people-paseo 2004003) that declares only
+    // extension pipeline version 0.
+    const OLDER_PEOPLE = new Uint8Array(
+        readFileSync(new URL("../fixtures/people-paseo-2004003.scale", import.meta.url)),
+    );
     // Asset Hub has RestrictOrigins but no AsPerson, so it is a real negative
     // case rather than a synthesized one.
     const ASSET_HUB = blob("paseo_asset_hub");
@@ -393,9 +398,9 @@ if (import.meta.vitest) {
     describe("readExtensionPipeline", () => {
         test("reads the highest declared pipeline version, the one the hosts encode", () => {
             // Runtime 3004000 declares 0 (the plain pipeline a signed V4 rides)
-            // and 1 (the origin extensions); the devnet still declares only 0.
+            // and 1 (the origin extensions); the older runtime declares only 0.
             expect(readExtensionPipeline(PASEO).version).toBe(1);
-            expect(readExtensionPipeline(DEVNET).version).toBe(0);
+            expect(readExtensionPipeline(OLDER_PEOPLE).version).toBe(0);
         });
 
         test("the lower version on paseo carries no origin extension at all", () => {

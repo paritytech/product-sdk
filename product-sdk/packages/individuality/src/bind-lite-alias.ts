@@ -409,8 +409,11 @@ if (import.meta.vitest) {
     // The chain the two-transaction lite flow ran live on (spec 1000036).
     const PREVIEWNET = blob("previewnet_individuality");
     const PASEO = blob("paseo_individuality");
-    // Predates the RevisionIndex field on the proof variants: a real negative.
-    const DEVNET = blob("devnet_individuality");
+    // A frozen older People runtime (people-paseo 2004003) whose proof variants
+    // have no RevisionIndex field: a real negative case.
+    const OLDER_PEOPLE = new Uint8Array(
+        readFileSync(new URL("../fixtures/people-paseo-2004003.scale", import.meta.url)),
+    );
 
     const ACCOUNT = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY";
     const VALID_AT = 123456;
@@ -691,10 +694,10 @@ if (import.meta.vitest) {
         });
 
         test("rejects a chain whose PeopleLiteAuth predates the revision field", async () => {
-            // Devnet declares the proof variants without RevisionIndex. The
-            // round trip through the chain's own codec turns that into a loud
-            // error instead of a structurally plausible wrong encoding.
-            await expect(build(fakeChain(DEVNET).chain)).rejects.toThrow(AsPersonError);
+            // The older runtime declares the proof variants without RevisionIndex.
+            // The round trip through the chain's own codec turns that into a
+            // clear error instead of a wrong encoding that looks valid.
+            await expect(build(fakeChain(OLDER_PEOPLE).chain)).rejects.toThrow(AsPersonError);
         });
 
         test("aborting while the proof is in flight throws instead of encoding", async () => {
