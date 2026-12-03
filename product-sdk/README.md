@@ -95,7 +95,7 @@ pnpm bench:compare   # compare against a saved snapshot (CI uses this)
 
 ## Releasing
 
-Releases are driven by [changesets](https://github.com/changesets/changesets). See [`RELEASES.md`](./RELEASES.md) for the full workflow — including the `pending-changesets/` staging directory for changesets that aren't yet ready to publish.
+Releases are driven by [changesets](https://github.com/changesets/changesets). See [`RELEASES.md`](./RELEASES.md) for the full workflow, including the Version Packages PR that publishes each release.
 
 ## License
 
