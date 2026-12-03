@@ -7,6 +7,8 @@ name: "product-sdk: Release gate"
 # Pinned to one polkadot-pop-e2e commit, for the workflow and for the code it
 # checks out. GitHub validates a called workflow when the calling run starts, so
 # a change on their main could otherwise stop a release before any job runs.
+# product-sdk-prerelease.yml reads `gate_ref` below to select the packages that
+# commit's lockfile installs.
 
 on:
     workflow_call:

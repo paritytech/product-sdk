@@ -33,7 +33,7 @@ on:
                 description: Every published package as `name@version`, space-separated.
                 value: ${{ jobs.publish.outputs.packages }}
             gate_packages:
-                description: The published packages polkadot-pop-e2e's chain-tests on its main branch install, as `name@version`, the only ones its release gate accepts as npm specs.
+                description: The published packages polkadot-pop-e2e's chain-tests install at the commit product-sdk-release-gate.yml pins, as `name@version`, the only ones its release gate accepts as npm specs.
                 value: ${{ jobs.publish.outputs.gate_packages }}
 
 permissions:
@@ -210,8 +210,9 @@ jobs:
                   PACKAGES: ${{ steps.served.outputs.packages }}
               run: |
                   set -euo pipefail
+                  gate_ref=$(grep -oE 'gate_ref: [0-9a-f]{40}' ../.github/workflows/product-sdk-release-gate.yml | cut -d' ' -f2)
                   curl -fsSL --retry 3 -o "$RUNNER_TEMP/pop-e2e-lock.yaml" \
-                    https://raw.githubusercontent.com/paritytech/polkadot-pop-e2e/main/pnpm-lock.yaml
+                    "https://raw.githubusercontent.com/paritytech/polkadot-pop-e2e/$gate_ref/pnpm-lock.yaml"
                   selected=""
                   for spec in $PACKAGES; do
                     if grep -qF "${spec%@*}@" "$RUNNER_TEMP/pop-e2e-lock.yaml"; then
