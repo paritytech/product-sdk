@@ -55,10 +55,12 @@ type DevnetHasTheInstancesContract = Assert<DevnetClient extends NftsInstancesCh
 
 // The negative controls: a paseo client with the pallets or the runtime API
 // taken out. If a contract ever stopped requiring them, its line would fail.
-type ClientWithoutNftPallets = WithoutPallets<PaseoClient, "assetHub", "Scarcity" | "NftClaims">;
+type ClientWithoutScarcity = WithoutPallets<PaseoClient, "assetHub", "Scarcity">;
+type ClientWithoutNftClaims = WithoutPallets<PaseoClient, "assetHub", "NftClaims">;
 type ClientWithoutScarcityApi = WithoutPallets<PaseoClient, "assetHub", "ScarcityApi">;
-type RejectsClientWithoutNftPallets = Assert<
-    ClientWithoutNftPallets extends NftsChain ? false : true
+type RejectsClientWithoutScarcity = Assert<ClientWithoutScarcity extends NftsChain ? false : true>;
+type RejectsClientWithoutNftClaims = Assert<
+    ClientWithoutNftClaims extends NftsChain ? false : true
 >;
 type RejectsClientWithoutScarcityApi = Assert<
     ClientWithoutScarcityApi extends NftsInstancesChain ? false : true

@@ -26,9 +26,10 @@
  * demands a pallet the chain does not have, because the descriptor types do not
  * fully resolve through that package's dependency graph. Here, where both
  * `chain-client` and the individuality package are direct dependencies, it
- * correctly rejects a bogus contract. The negative control below keeps that
- * property honest: if `IndividualityChain` ever stopped constraining, the
- * `@ts-expect-error` would report as unused and this file would fail.
+ * correctly rejects a bogus contract. The negative controls below guard that
+ * property: if `IndividualityChain` ever stopped constraining,
+ * `RejectsBogusClient` and `RejectsClientWithoutScore` would become `false` and
+ * this file would fail to typecheck.
  */
 import type { AnyPresetClient, getChainAPI } from "@parity/product-sdk-chain-client";
 import type {
@@ -51,6 +52,7 @@ import type {
     GameSeatChain,
     IndividualityChain,
     LiteAliasBindChain,
+    LegacySuffixChain,
     LiteSignUpChain,
     PeopleAirdropsChain,
     PeopleAirdropsRegisterChain,
@@ -693,6 +695,11 @@ type RejectsClientWithoutScoreContext = Assert<
 type RejectsClientWithoutGame = Assert<ClientWithoutGame extends GameChain ? false : true>;
 type RejectsClientWithoutSuffixStorage = Assert<
     ClientWithoutNetworkSuffix extends NetworkSuffixChain ? false : true
+>;
+// No network has the suffix as a constant any more, so the legacy contract is
+// checked against the score-context contract, which has no `Score.Suffix`.
+type RejectsClientWithoutLegacySuffix = Assert<
+    ScoreContextChain extends LegacySuffixChain ? false : true
 >;
 type RejectsClientWithoutAirdrop = Assert<ClientWithoutAirdrop extends AirdropChain ? false : true>;
 type RejectsClientWithoutPeopleAirdrops = Assert<

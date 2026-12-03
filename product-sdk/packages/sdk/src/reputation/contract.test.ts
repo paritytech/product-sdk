@@ -11,7 +11,6 @@ type PaseoClient = Awaited<ReturnType<typeof getChainAPI<"paseo">>>;
 type PreviewnetClient = Awaited<ReturnType<typeof getChainAPI<"previewnet">>>;
 type PaseoHonour = Assert<PaseoClient extends HonourChain ? true : false>;
 type PreviewnetHonour = Assert<PreviewnetClient extends HonourChain ? true : false>;
-// Polkadot Asset Hub has no Honour pallet. Renaming it to individuality must not satisfy the contract.
 // The negative control: a paseo client with the Honour pallet taken out.
 type ClientWithoutHonour = WithoutPallets<PaseoClient, "individuality", "Honour">;
 type RejectMissingPallet = Assert<ClientWithoutHonour extends HonourChain ? false : true>;
