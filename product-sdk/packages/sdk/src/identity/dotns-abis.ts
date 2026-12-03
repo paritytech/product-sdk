@@ -5,9 +5,8 @@
  * calls, and nothing else. Sourced from `paritytech/dotns` (`contracts/registry`,
  * `contracts/resolvers`, `contracts/registrars`, `contracts/pop`).
  */
-import type { Environment } from "@parity/product-sdk-chain-client";
 import type { AbiEntry } from "@parity/product-sdk-contracts";
-import { STACK_DOTNS } from "@parity/product-sdk-descriptors/stacks";
+import { type Environment, STACK_DOTNS } from "@parity/product-sdk-descriptors/stacks";
 import type { DotNsAddresses } from "./dotns-addresses.js";
 
 /**
