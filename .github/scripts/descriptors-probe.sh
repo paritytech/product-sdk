@@ -6,6 +6,7 @@ set -euo pipefail
 
 report="$1"
 out="${GITHUB_OUTPUT:-/dev/stdout}"
+summary="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
 
 entry() { jq -r --arg key "$key" --arg field "$1" '.entries[$key][$field]' "$cfg"; }
 
@@ -63,19 +64,17 @@ jq -rs '
     "total=\(length)"
 ' "$report" >> "$out"
 
-if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-    {
-        echo "| Chain | Status | Pinned codeHash | Live codeHash |"
-        echo "|---|---|---|---|"
-        jq -r '
-            def short: if . == "" then "n/a" else .[0:14] + "..." end;
-            def detail:
-                if .kind != "" then "drift (\(.kind))"
-                elif .reason == "timeout" then "unreachable (timeout)"
-                elif .reason == "failed" then "unreachable (exit \(.probeExit))"
-                else .status
-                end;
-            "| \(.chain) | \(detail) | \(.pinnedCodeHash | short) | \(.liveCodeHash | short) |"
-        ' "$report"
-    } >> "$GITHUB_STEP_SUMMARY"
-fi
+{
+    echo "| Chain | Status | Pinned codeHash | Live codeHash |"
+    echo "|---|---|---|---|"
+    jq -r '
+        def short: if . == "" then "n/a" else .[0:14] + "..." end;
+        def detail:
+            if .kind != "" then "drift (\(.kind))"
+            elif .reason == "timeout" then "unreachable (timeout)"
+            elif .reason == "failed" then "unreachable (exit \(.probeExit))"
+            else .status
+            end;
+        "| \(.chain) | \(detail) | \(.pinnedCodeHash | short) | \(.liveCodeHash | short) |"
+    ' "$report"
+} >> "$summary"
