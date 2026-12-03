@@ -14,11 +14,10 @@ on:
 permissions:
   contents: read
 
-# Cancel in-flight runs on the same PR so a quick succession of pushes doesn't
-# queue a backlog of redundant CI runs. Every push to `main` runs to the end:
-# product-sdk-release.yml releases a release PR's merge from its CI run.
+# Cancel in-flight runs on the same PR / ref so a quick succession of pushes
+# doesn't queue a backlog of redundant CI runs.
 concurrency:
-  group: product-sdk-ci-${{ github.event.pull_request.number || github.sha }}
+  group: product-sdk-ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 defaults:
