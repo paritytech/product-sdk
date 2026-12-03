@@ -9,7 +9,9 @@
  */
 import { readFile } from "node:fs/promises";
 
+import { STACK_NAMES } from "@parity/product-sdk-descriptors/stacks";
 import { stacks } from "@parity/product-sdk-descriptors/stacks/signed";
+import { createLogger } from "@parity/product-sdk-logger";
 import {
     accept,
     decodeLink,
@@ -21,6 +23,8 @@ import {
     type Pointer,
 } from "@parity/trinity-stack";
 import { chain } from "@parity/trinity-stack/reader";
+
+const log = createLogger("terminal:networks");
 
 /** A Trinity stack: its link and the signed descriptor it names. */
 export interface TerminalStack {
@@ -53,10 +57,15 @@ export type TerminalNetworkName = keyof typeof TerminalNetworks;
 /**
  * The network to pair and sign over: a name from {@link TerminalNetworks}, a
  * {@link TerminalNetwork}, or a stack's `polkadotapp://stack` link, its
- * descriptor URL or a descriptor file. The core runs only a signed stack, so a
- * descriptor URL or file must be signed by one of the known stacks.
+ * descriptor URL or a `.json` descriptor file. The core runs only a signed
+ * stack, so a descriptor URL or file must be signed by one of the known stacks.
  */
-export type TerminalNetworkOption = TerminalNetworkName | TerminalNetwork | (string & {});
+export type TerminalNetworkOption =
+    | TerminalNetworkName
+    | TerminalNetwork
+    | `polkadotapp://${string}`
+    | `https://${string}`
+    | `${string}.json`;
 
 const KNOWN_POINTERS = Object.values(TerminalNetworks).map(({ stack }) =>
     decodeLink(stack.pointer),
@@ -75,16 +84,26 @@ export async function resolveNetwork(
     if (Object.hasOwn(TerminalNetworks, network)) {
         return TerminalNetworks[network as TerminalNetworkName];
     }
+    if (!LINK_PATTERN.test(network.trim()) && !network.trim().endsWith(".json")) {
+        throw new Error(
+            `Unknown network "${network}": pass one of ${Object.keys(TerminalNetworks).join(", ")}, a polkadotapp://stack link, a descriptor URL or a .json descriptor file. The SDK environments run on these stacks: ${Object.entries(
+                STACK_NAMES,
+            )
+                .map(([environment, stack]) => `${environment} on ${stack}`)
+                .join(", ")}.`,
+        );
+    }
     return { stack: await loadStack(network) };
 }
 
 const LINK_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//i;
 
 /**
- * The stack `source` names: a link, fetched and checked against its key; a
- * descriptor URL or file, which must verify under a known stack's key, whose
- * link it is then run under. A newer copy of a known stack replaces the shipped
- * one, and an older copy or an unreachable link falls back to it.
+ * The stack at `source`. A link is fetched and verified under its key; a
+ * descriptor URL or file must verify under a known stack's key and runs under
+ * that stack's link. A copy of a known stack newer than the shipped one replaces
+ * it; an older copy or a failed fetch leaves the shipped copy in use. Fails on an
+ * expired stack.
  */
 async function loadStack(source: string): Promise<TerminalStack> {
     const value = source.trim();
@@ -119,6 +138,15 @@ async function loadStack(source: string): Promise<TerminalStack> {
         );
         if (accepted.status === "refused") {
             throw new Error(`the descriptor breaks the rule ${accepted.refused}`);
+        }
+        if (accepted.expired) {
+            throw new Error(`the stack expired at ${accepted.descriptor.expiresAt}`);
+        }
+        if (accepted.status !== "updated" && accepted.status !== "unchanged") {
+            log.warn("running the shipped copy of the stack, not the one at its source", {
+                source: value,
+                status: accepted.status,
+            });
         }
         return {
             pointer: known?.pointer ?? encodeLink(pointer),
@@ -182,7 +210,7 @@ export function readNetworkChains(network: TerminalNetwork): NetworkChains {
 }
 
 if (import.meta.vitest) {
-    const { describe, test, expect } = import.meta.vitest;
+    const { afterEach, describe, expect, test, vi } = import.meta.vitest;
     const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
     const { tmpdir } = await import("node:os");
     const { join } = await import("node:path");
@@ -217,7 +245,9 @@ if (import.meta.vitest) {
             try {
                 const file = join(dir, "polkadot.json");
                 await writeFile(file, TerminalNetworks.polkadot.stack.descriptor);
-                expect(await resolveNetwork(file)).toEqual(TerminalNetworks.polkadot);
+                expect(await resolveNetwork(file as `${string}.json`)).toEqual(
+                    TerminalNetworks.polkadot,
+                );
             } finally {
                 await rm(dir, { recursive: true, force: true });
             }
@@ -234,7 +264,7 @@ if (import.meta.vitest) {
                     file,
                     sign(new TextEncoder().encode(JSON.stringify(descriptor)), generateSecret()),
                 );
-                await expect(resolveNetwork(file)).rejects.toThrow(
+                await expect(resolveNetwork(file as `${string}.json`)).rejects.toThrow(
                     /is not signed by a known stack .* pass its polkadotapp:\/\/stack link/,
                 );
             } finally {
@@ -242,10 +272,75 @@ if (import.meta.vitest) {
             }
         });
 
+        test("an unknown name fails listing the known stacks and the stack of each SDK environment", async () => {
+            await expect(resolveNetwork("paseo" as TerminalNetworkOption)).rejects.toThrow(
+                /^Unknown network "paseo": pass one of paseo-next-v2, previewnet, pcf-devnet, polkadot, .*paseo on paseo-next-v2/,
+            );
+        });
+
         test("a file that is not there fails naming it", async () => {
             await expect(resolveNetwork("./no-such-stack.json")).rejects.toThrow(
                 /failed to read stack '\.\/no-such-stack\.json'/,
             );
+        });
+    });
+
+    describe("resolveNetwork from a URL", () => {
+        afterEach(() => vi.unstubAllGlobals());
+
+        /** `fetch` answering every URL with `body`, or with a 404 when there is none. */
+        const serve = (body?: string) =>
+            vi.stubGlobal("fetch", async () =>
+                body === undefined ? new Response(null, { status: 404 }) : new Response(body),
+            );
+
+        const fork = () => {
+            const { descriptor } = parse(
+                new TextEncoder().encode(TerminalNetworks.polkadot.stack.descriptor),
+            );
+            const secret = generateSecret();
+            const url = "https://fork.example/.well-known/trinity-stack.json";
+            return {
+                link: encodeLink({ url, key: publicKey(secret) }),
+                url,
+                document: new TextDecoder().decode(
+                    sign(new TextEncoder().encode(JSON.stringify(descriptor)), secret),
+                ),
+            };
+        };
+
+        test("a link with an unknown key runs that stack, without Polkadot's reserved values", async () => {
+            const { link, document } = fork();
+            serve(document);
+            const network = await resolveNetwork(link as TerminalNetworkOption);
+            expect([
+                network.stack.pointer,
+                readNetworkChains(network).stack.allowsReservedValues,
+            ]).toEqual([link, false]);
+        });
+
+        test("a plain descriptor URL of a known stack runs under that stack's link", async () => {
+            serve(TerminalNetworks.polkadot.stack.descriptor);
+            expect(await resolveNetwork("https://mirror.example/polkadot.json")).toEqual(
+                TerminalNetworks.polkadot,
+            );
+        });
+
+        test("a link without a key to a stack no known key signs is refused", async () => {
+            const { url, document } = fork();
+            serve(document);
+            await expect(
+                resolveNetwork(encodeLink({ url }) as TerminalNetworkOption),
+            ).rejects.toThrow(/is not signed by a known stack/);
+        });
+
+        test("a known stack's link whose fetch fails falls back to the shipped copy", async () => {
+            serve();
+            expect(
+                await resolveNetwork(
+                    TerminalNetworks.polkadot.stack.pointer as TerminalNetworkOption,
+                ),
+            ).toEqual(TerminalNetworks.polkadot);
         });
     });
 
