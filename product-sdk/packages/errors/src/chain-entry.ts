@@ -19,7 +19,7 @@ export interface ChainEntryFailure {
 }
 
 /**
- * The failure an `Incompatible runtime entry Kind(Entry)` or `Runtime entry
+ * The failure an `Incompatible (runtime) entry Kind(Entry)` or `Runtime entry
  * Kind(Entry) not found` error reports, or `null` for any other value. Matched
  * on message text, because PAPI raises a bare `Error` without a code for both.
  */
@@ -27,12 +27,14 @@ export function parseChainEntryError(cause: unknown): ChainEntryFailure | null {
     if (!(cause instanceof Error)) return null;
     const { message } = cause;
     let reason: ChainEntryFailure["reason"];
-    if (message.startsWith("Incompatible runtime entry ")) reason = "incompatible";
+    if (/^Incompatible (runtime )?entry /.test(message)) reason = "incompatible";
     else if (message.startsWith("Runtime entry ") && message.endsWith(" not found"))
         reason = "absent";
     else return null;
     const entryMatch = /entry (\w+)\(([^)]+)\)/.exec(message);
-    return { kind: entryMatch?.[1] ?? null, entry: entryMatch?.[2] ?? null, reason };
+    // polkadot-api calls a constant `Const` in one message and `Constant` in the other.
+    const kind = entryMatch?.[1] === "Const" ? "Constant" : (entryMatch?.[1] ?? null);
+    return { kind, entry: entryMatch?.[2] ?? null, reason };
 }
 
 if (import.meta.vitest) {
@@ -66,6 +68,27 @@ if (import.meta.vitest) {
                 entry: null,
                 reason: "incompatible",
             });
+        });
+
+        // Verbatim from polkadot-api 3.2.1's `constants.js`, `const-from-ctx.js` and `runtime-call.js`.
+        test("reads constant and runtime API errors as polkadot-api words them", () => {
+            expect(
+                [
+                    "Incompatible entry Const(Game.DefaultPhaseDurations)",
+                    "Runtime entry Constant(Game.airdrop_event_id_base) not found",
+                    "Runtime entry RuntimeCall(NftCreditsApi_nft_claim_credit_roots) not found",
+                    "Incompatible runtime entry RuntimeCall(ReviveApi_call)",
+                ].map((message) => parseChainEntryError(new Error(message))),
+            ).toEqual([
+                { kind: "Constant", entry: "Game.DefaultPhaseDurations", reason: "incompatible" },
+                { kind: "Constant", entry: "Game.airdrop_event_id_base", reason: "absent" },
+                {
+                    kind: "RuntimeCall",
+                    entry: "NftCreditsApi_nft_claim_credit_roots",
+                    reason: "absent",
+                },
+                { kind: "RuntimeCall", entry: "ReviveApi_call", reason: "incompatible" },
+            ]);
         });
 
         test("an unrelated error and a non-Error are left alone", () => {
