@@ -11,8 +11,8 @@
             "import": "./stacks/generated/index.js"
         },
         "./stacks/signed": {
-            "types": "./stacks/generated/signed.d.ts",
-            "import": "./stacks/generated/signed.js"
+            "types": "./.trinity/index.d.ts",
+            "import": "./.trinity/index.js"
         },
         "./devnet-asset-hub": {
             "types": "./chains/devnet-asset-hub/generated/dist/index.d.ts",
@@ -80,6 +80,8 @@
         "chains/*/generated/dist/**/*.js",
         "chains/*/generated/dist/**/*.d.ts",
         "chains/*/.papi/**/*",
-        "stacks/generated/*"
+        "stacks/generated/*",
+        ".trinity/index.js",
+        ".trinity/index.d.ts"
     ]
 }

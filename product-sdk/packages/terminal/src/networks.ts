@@ -9,7 +9,7 @@
  */
 import { readFile } from "node:fs/promises";
 
-import { SIGNED_STACKS } from "@parity/product-sdk-descriptors/stacks/signed";
+import { stacks } from "@parity/product-sdk-descriptors/stacks/signed";
 import {
     accept,
     decodeLink,
@@ -35,9 +35,9 @@ export interface TerminalNetwork {
     stack: TerminalStack;
 }
 
-function knownNetwork(name: keyof typeof SIGNED_STACKS): TerminalNetwork {
-    const { link, document } = SIGNED_STACKS[name];
-    return { stack: { pointer: link, descriptor: document } };
+function knownNetwork(name: keyof typeof stacks): TerminalNetwork {
+    const { pointer, document } = stacks[name];
+    return { stack: { pointer: encodeLink(pointer), descriptor: document } };
 }
 
 /** The known stacks, as signed copies this package ships. */

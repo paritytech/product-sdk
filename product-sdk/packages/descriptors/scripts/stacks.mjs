@@ -1,13 +1,10 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Writes `stacks/generated/` from the signed stack copies in `.trinity/`, which
- * `trinity-stack add` and `trinity-stack update` manage:
- *
- * - `index.js`: per environment, each chain's genesis hash, the Bulletin RPCs,
- *   the TLD and the dotNS addresses, as plain values a browser bundle can carry.
- * - `signed.js`: each stack's link and signed document, for hosts that hand a
- *   stack to the truapi core.
+ * Writes `stacks/generated/index.js` from the signed stack copies in `.trinity/`,
+ * which `trinity-stack add` and `trinity-stack update` manage: per environment,
+ * each chain's genesis hash, the Bulletin RPCs, the TLD and the dotNS addresses,
+ * as plain values a browser bundle can carry.
  *
  * Fails when a copy does not verify under its link's key, is past `expiresAt`,
  * lacks a chain an environment uses, or when a chain's pinned `genesis` in
@@ -213,15 +210,6 @@ try {
         STACK_DOTNS: byEnvironment(values, "dotns"),
     };
     await writeModule("index", exports, ENVIRONMENT_OF_GENESIS);
-    const signed = Object.fromEntries(
-        Object.entries(stacks).map(([name, { link, document }]) => [name, { link, document }]),
-    );
-    const signedFields = Object.keys(signed).map(
-        (name) => `    readonly ${JSON.stringify(name)}: { readonly link: string; readonly document: string };\n`,
-    );
-    await writeModule("signed", {
-        SIGNED_STACKS: { value: signed, type: `{\n${signedFields.join("")}}` },
-    });
     console.log(`✓ stacks verified and written for ${Object.keys(values).join(", ")}`);
 } catch (error) {
     console.error(error instanceof Error ? error.message : error);

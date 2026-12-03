@@ -40,7 +40,7 @@ transport path in the SDK.
 `.trinity/` contains a signed copy of each network's [Trinity stack descriptor](https://github.com/paritytech/trinity-user-agents/blob/main/docs/rfcs/trinity-stack-descriptor.md): `polkadot`, `paseo-next-v2` (the `paseo-*` chains), `previewnet` and `pcf-devnet` (the `devnet-*` chains). `pnpm build` verifies each copy against the key in its link and writes two modules from them:
 
 - `@parity/product-sdk-descriptors/stacks` exports `ENVIRONMENTS` (`polkadot`, `paseo`, `previewnet`, `devnet`), the `Environment` type, `environmentOfGenesis(role, genesisHash)`, and, keyed by environment: `STACK_NAMES`, the name of its stack; `STACK_GENESIS`, the genesis hash of its `AssetHub`, `People` and `Bulletin` chains; `STACK_BULLETIN_RPCS`, its Bulletin RPC endpoints; `STACK_TLDS`, its dotNS TLD; and `STACK_DOTNS`, its dotNS contract addresses. These are plain values, so a bundle that imports them does not load a descriptor reader.
-- `@parity/product-sdk-descriptors/stacks/signed` exports `SIGNED_STACKS`: each stack's link and signed descriptor, for a host that runs a stack.
+- `@parity/product-sdk-descriptors/stacks/signed` exports `stacks`, the module `trinity-stack generate` writes: each stack's pointer and signed descriptor by stack name, for a host that runs a stack.
 
 The build fails when a chain's pinned `genesis` differs from its stack's: `chains/<environment>-<chain>/.papi/polkadot-api.json` is compared with the stack's `AssetHub` (`asset-hub`), `Bulletin` (`bulletin`) or `People` (`individuality`) chain.
 
