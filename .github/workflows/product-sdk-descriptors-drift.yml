@@ -33,6 +33,7 @@ jobs:
             pull-requests: read
         outputs:
             refresh: ${{ steps.decide.outputs.refresh }}
+            clean: ${{ steps.decide.outputs.clean }}
         steps:
             - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
               with:
@@ -78,6 +79,7 @@ jobs:
                   fi
                   if [[ "$DRIFT" == 0 ]]; then
                     echo "Every chain matches its pinned runtime."
+                    echo "clean=true" >> "$GITHUB_OUTPUT"
                     exit 0
                   fi
                   if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
@@ -89,6 +91,33 @@ jobs:
                     fi
                   fi
                   echo "refresh=true" >> "$GITHUB_OUTPUT"
+
+    # A refresh PR left open after main was re-pinned some other way would
+    # block every later scheduled refresh.
+    close-stale:
+        name: "Close stale descriptors refresh PR"
+        needs: detect
+        if: needs.detect.outputs.clean == 'true'
+        runs-on: parity-default
+        timeout-minutes: 5
+        permissions:
+            pull-requests: write
+        steps:
+            - name: Close open refresh PR
+              # No checkout here, so the default working directory does not exist.
+              working-directory: .
+              env:
+                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                  GH_REPO: ${{ github.repository }}
+              run: |
+                  set -euo pipefail
+                  open=$(gh pr list --head "$BRANCH" --state open --json url,isCrossRepository \
+                    --jq 'map(select(.isCrossRepository | not)) | .[0].url // empty')
+                  if [[ -z "$open" ]]; then
+                    echo "No refresh PR is open."
+                    exit 0
+                  fi
+                  gh pr close "$open" --comment "Every chain matches its pinned runtime on \`main\`, so this refresh is no longer needed."
 
     refresh:
         name: "Open descriptors refresh PR"

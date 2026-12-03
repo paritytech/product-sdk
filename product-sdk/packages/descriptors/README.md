@@ -121,4 +121,4 @@ When a chain drifts, the workflow opens a PR from the `auto/descriptors-refresh`
 3. Run `pnpm test:e2e` against the regenerated bindings. Drift can hide a consumer-side break, such as a renamed pallet.
 4. If a runtime added pallets or changed a decode shape, bump the changeset to `minor` and list `@parity/product-sdk` as `minor` too.
 
-Scheduled runs leave the branch alone while its PR is open, so fixes pushed to it stay. Merging or closing the PR resumes them. Running the workflow by hand rebuilds the branch from `main` and drops anything pushed to it.
+Scheduled runs leave the branch alone while its PR is open, so fixes pushed to it stay. Merging or closing the PR resumes them. Running the workflow by hand rebuilds the branch from `main` and drops anything pushed to it. A run that finds every chain matching its pinned runtime closes an open refresh PR, for example after `main` was re-pinned in another PR.
