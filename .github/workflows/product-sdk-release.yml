@@ -88,12 +88,14 @@ jobs:
             packages: artifact:prerelease-packages
 
     release:
-        needs: [plan, candidate, gate]
-        # To make the gate block the release, add an `advisory` input to
-        # product-sdk-release-gate.yml, pass `false` from the `gate` job above, and also
-        # require `needs.candidate.result == 'success' && needs.gate.result != 'failure'`:
-        # the gate is skipped when the candidate has nothing it tests.
-        if: ${{ !cancelled() && needs.plan.outputs.release == 'true' }}
+        needs: plan
+        # The gate only reports, so the release runs alongside it. To make the gate
+        # block the release, add an `advisory` input to product-sdk-release-gate.yml,
+        # pass `false` from the `gate` job above, add `candidate` and `gate` to `needs`,
+        # and require `!cancelled() && needs.candidate.result == 'success' &&
+        # needs.gate.result != 'failure'`: the gate is skipped when the candidate has
+        # nothing it tests.
+        if: needs.plan.outputs.release == 'true'
         runs-on: parity-default
         environment: main
         permissions:

@@ -204,16 +204,16 @@ When a cut publishes a package that polkadot-pop-e2e's chain-tests install, it t
 
 The release workflow:
 
-1. Publishes a release candidate: every package the changesets bump, as `<version>-rc.<run number>` under the `rc` npm tag.
-2. Runs polkadot-pop-e2e's release gate on the candidate, against the live previewnet and paseo-next-v2 runtimes. The gate only reports for now: the steps below run whatever it concludes.
-3. Runs `pnpm changeset version` — consumes every `.md` under
+1. Runs `pnpm changeset version` — consumes every `.md` under
    `.changeset/`, bumps versions in each affected `package.json`,
    appends entries to each `CHANGELOG.md`, deletes the consumed
    changeset files.
-4. Commits the version bumps as `chore: version packages`.
-5. Builds every publishable package (`pnpm build`).
-6. Creates per-package git tags (`@parity/product-sdk@0.5.0`, etc.).
-7. Hands off to `paritytech/npm_publish_automation` to publish to npm.
+2. Builds and packs every publishable package.
+3. Commits the version bumps as `chore: version packages`.
+4. Creates per-package git tags (`@parity/product-sdk@0.5.0`, etc.).
+5. Hands off to `paritytech/npm_publish_automation` to publish the packed packages to npm.
+
+Alongside those steps it publishes a release candidate, every package the changesets bump as `<version>-rc.<run number>` under the `rc` npm tag, and runs polkadot-pop-e2e's release gate on it against the live previewnet and paseo-next-v2 runtimes. The gate only reports for now, so the release doesn't wait for it.
 
 If `.changeset/` is empty (after `README.md` is excluded), nothing happens — no candidate, no version bumps, no tags, no publish.
 
