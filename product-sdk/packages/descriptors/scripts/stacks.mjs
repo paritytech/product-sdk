@@ -15,7 +15,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { accept } from "@parity/trinity-stack";
+import { accept, open } from "@parity/trinity-stack";
 import { chain } from "@parity/trinity-stack/reader";
 import { stacks as copies } from "../.trinity/index.js";
 
@@ -48,12 +48,10 @@ function readSignedStacks() {
     const problems = [];
     for (const [name, { pointer, document }] of Object.entries(copies)) {
         try {
-            const { descriptor, signed, expired } = accept(
-                pointer,
-                new TextEncoder().encode(document),
-                undefined,
-            );
+            const bytes = new TextEncoder().encode(document);
+            const { descriptor, signed } = open(bytes, pointer);
             if (!signed) throw new Error("the copy is not signed");
+            const { expired } = accept(pointer, bytes, undefined);
             if (expired) throw new Error(`the stack expired at ${descriptor.expiresAt}`);
             stacks[name] = { descriptor };
         } catch (error) {
