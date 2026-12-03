@@ -123,6 +123,8 @@ export function deriveSeat(facts: SeatFacts): Seat {
 export interface GameSeat extends Seat {
     /** `AlreadyRegistered`: this account is signed up for the running game. */
     registered: boolean;
+    /** `UnregisteredFromGame`: this account left the running game. */
+    unregisteredFromGame: boolean;
     /**
      * Registration is open: none of `NoGameRunning`, `NotInRegistration`,
      * `RegistrationEnded`, judged by the chain's clock at the best block, never
@@ -217,6 +219,7 @@ export async function readGameSeat(
         return ok({
             ...seat,
             registered: tags.includes("AlreadyRegistered"),
+            unregisteredFromGame: tags.includes("UnregisteredFromGame"),
             open: !tags.some((tag) => NOT_OPEN.has(tag)),
             required,
             requirement: requirement.value,

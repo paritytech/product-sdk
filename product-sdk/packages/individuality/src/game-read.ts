@@ -25,6 +25,7 @@ import type { AirdropRegistrant } from "./airdrop-types.js";
 import { normalizeChainError, ProductIndividualityError } from "./errors.js";
 import { readAt, readPinned, type PinnedChain, type ReadAt } from "./pinned.js";
 import { playerKey, type PlayerKey } from "./player-key.js";
+import { readPlayerRegistration, type GamePlayersChain, type RawPlayer } from "./players.js";
 import type { FinalizedSnapshot } from "./types.js";
 
 /**
@@ -67,31 +68,6 @@ export interface GameChain extends PinnedChain {
                 /** The governance override, absent unless one has been set. */
                 StoredPhaseDurations: {
                     getValue(options: ReadAt): Promise<RawPhaseDurations | undefined>;
-                };
-            };
-        };
-    };
-}
-
-/**
- * The registration entry, needed only when {@link ReadCurrentGameOptions.players}
- * is given. Kept out of {@link GameChain} so a caller that never asks about a
- * player, and every existing test double, keeps satisfying the narrower type.
- *
- * ```
- * Game.Players: StorageDescriptor<[Key: AccountOrPerson], { registered: boolean }, true, never>
- * ```
- */
-export interface GamePlayersChain {
-    individuality: {
-        query: {
-            Game: {
-                /** Absent for a player who has never signed up. */
-                Players: {
-                    getValue: (
-                        key: PlayerKey,
-                        options: ReadAt,
-                    ) => Promise<{ registered: boolean } | undefined>;
                 };
             };
         };
@@ -217,19 +193,16 @@ async function readRegistration(
     if (players === undefined) {
         return { tag: "Unchecked" };
     }
-    const entry = (chain as GameChain & GamePlayersChain).individuality.query.Game.Players;
+    const playersChain = chain as GameChain & GamePlayersChain;
     const reads = await Promise.allSettled(
-        players.map((player) => entry.getValue(playerKey(player), at)),
+        players.map((player) => readPlayerRegistration(playersChain, playerKey(player), at)),
     );
-    let failed = false;
-    for (const read of reads) {
-        if (read.status === "rejected") {
-            failed = true;
-        } else if (read.value?.registered === true) {
-            return { tag: "Registered" };
-        }
-    }
-    return failed ? { tag: "Unknown" } : { tag: "NotRegistered" };
+    const states = reads.map((read) => (read.status === "fulfilled" ? read.value : "Unknown"));
+    // A failed read could be the registered key, so it outranks `Unregistered`.
+    const tag = (["Registered", "Unknown", "Unregistered"] as const).find((candidate) =>
+        states.includes(candidate),
+    );
+    return { tag: tag ?? "NotRegistered" };
 }
 
 if (import.meta.vitest) {
@@ -284,7 +257,7 @@ if (import.meta.vitest) {
         schedules?: RawGameSchedule[];
         stored?: RawPhaseDurations;
         /** `Game.Players` rows by key; a key with a thrower fails that read only. */
-        players?: Record<string, { registered: boolean } | undefined | (() => never)>;
+        players?: Record<string, RawPlayer | undefined | (() => never)>;
         failOn?:
             | "GameIndex"
             | "Game"
@@ -350,13 +323,6 @@ if (import.meta.vitest) {
                                 return state.stored;
                             },
                         },
-                        Players: {
-                            getValue: async (key, options) => {
-                                record(`Players:${key.type}:${key.value}`, options);
-                                const row = state.players?.[`${key.type}:${key.value}`];
-                                return typeof row === "function" ? row() : row;
-                            },
-                        },
                     },
                 },
             },
@@ -367,6 +333,19 @@ if (import.meta.vitest) {
                         return BLOCK;
                     },
                     getBestBlocks: async () => [BLOCK],
+                    getUnsafeApi: () => ({
+                        query: {
+                            Game: {
+                                Players: {
+                                    getValue: async (key: PlayerKey, options: ReadAt) => {
+                                        record(`Players:${key.type}:${key.value}`, options);
+                                        const row = state.players?.[`${key.type}:${key.value}`];
+                                        return typeof row === "function" ? row() : row;
+                                    },
+                                },
+                            },
+                        },
+                    }),
                 },
             },
         };
@@ -487,6 +466,31 @@ if (import.meta.vitest) {
             const result = unwrapOk(await readCurrentGame(chain, { players }));
             if (result.tag !== "Running") throw new Error("expected Running");
             expect(result.registration).toEqual({ tag: "Registered" });
+        });
+
+        test.each([
+            ["no record", "Unregistered", undefined],
+            ["a registered record", "Registered", { registration: { type: "Registered" } }],
+            // The failed key could be the registered one.
+            [
+                "a failed read",
+                "Unknown",
+                () => {
+                    throw new Error("Players unreachable");
+                },
+            ],
+        ])("a key that left the game, beside %s, is %s", async (_, tag, other) => {
+            const { chain } = fakeChain({
+                game: rawGame(),
+                stored: STORED,
+                players: {
+                    [`Account:${ACCOUNT}`]: { registration: { type: "Unregistered" } },
+                    [`Person:${ALIAS}`]: other,
+                },
+            });
+            const result = unwrapOk(await readCurrentGame(chain, { players }));
+            if (result.tag !== "Running") throw new Error("expected Running");
+            expect(result.registration).toEqual({ tag });
         });
     });
 
