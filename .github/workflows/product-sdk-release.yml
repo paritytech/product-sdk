@@ -193,11 +193,13 @@ jobs:
                   done
                   git push origin --tags
 
+            # Named, because the gate of a run from the Actions tab uploads artifacts too,
+            # and without a name npm_publish_automation takes the newest one.
             - name: Publish via npm_publish_automation
               uses: octokit/request-action@02f5e7c637a73a3b12ed81015fa7fb5f11cc5d7d # v2.x
               with:
                   route: POST /repos/paritytech/npm_publish_automation/actions/workflows/publish.yml/dispatches
                   ref: main
-                  inputs: '${{ format(''{{ "repo": "{0}", "run_id": "{1}" }}'', github.repository, github.run_id) }}'
+                  inputs: '${{ format(''{{ "repo": "{0}", "run_id": "{1}", "artifact_name": "packages" }}'', github.repository, github.run_id) }}'
               env:
                   GITHUB_TOKEN: ${{ secrets.NPM_PUBLISH_AUTOMATION_TOKEN }}
