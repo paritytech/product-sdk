@@ -64,8 +64,10 @@ export type SignUpBlocker =
      * moves the phase runs in its own time, so this is reachable.
      */
     | { tag: "RegistrationEnded"; registrationEnds: number }
-    /** `Game.Players[who].registered` → `Game.AlreadyRegistered`. */
+    /** `Game.Players[who]` is `Registered` → `Game.AlreadyRegistered`. */
     | { tag: "AlreadyRegistered" }
+    /** `Game.Players[who]` is `Unregistered` → `Game.UnregisteredFromGame`, until the game ends. */
+    | { tag: "UnregisteredFromGame" }
     /**
      * Draws only. The account arm needs an account origin, the alias arm needs
      * recognition, so an unrecognized person satisfies neither. They can sign up.
@@ -170,6 +172,8 @@ export type LiteSignUpBlocker =
      * A `Game.Players` entry exists → `Game.UseInviteButAlreadyPlaying`. The
      * entry survives a finished game, so the lite call is right only on a
      * first sign-up and after an archive; otherwise use `signUpWithAccountTx`.
+     * A player in the running game gets `AlreadyRegistered` or
+     * `UnregisteredFromGame` instead.
      */
     | { tag: "AlreadyPlaying" }
     /**
