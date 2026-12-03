@@ -124,15 +124,15 @@ PAPI's bundled type bindings are a frozen snapshot of the metadata `papi update`
 
 The [`product-sdk: Descriptors drift`](../../../.github/workflows/product-sdk-descriptors-drift.yml) workflow catches this before E2E does. It runs daily, connects to each chain's RPC via `papi update --skip-codegen`, and compares the live `codeHash` and `genesis` against what's pinned in `chains/*/.papi/polkadot-api.json`.
 
-On drift it opens (or updates in place) a single tracking issue labeled `descriptors-drift`. On a fully-clean run it closes the issue.
+When a chain drifts, the workflow opens a PR from the `auto/descriptors-refresh` branch that re-pins every drifting chain, rebuilds the bindings and adds a patch changeset. The PR body lists each drifting chain with its old and new `genesis` or `codeHash`, the chains whose RPC did not respond, and the files that still hardcode a reset chain's old genesis.
 
-### What to do when the auto-issue fires
+When the package has signed stack copies under `.trinity/`, each run also refreshes them with `pnpm stacks:update`, so a stack change alone, such as a new RPC endpoint or rotated dotNS addresses, opens the same refresh PR. A stack that fails to update is listed like a chain whose RPC did not respond.
 
-1. `cd packages/descriptors`
-2. In each drifted chain directory, run `npx papi update <entry> --config .papi/polkadot-api.json --skip-codegen`. It fetches fresh metadata from the chain RPC and rewrites that chain config and its `.scale` blob. `pnpm generate` does not do this, because it reads the pinned `.scale`.
-3. `rm -rf chains/<chain>/generated/dist` for each refreshed chain, then `pnpm build`, which regenerates the TypeScript bindings under `chains/*/generated/dist/`
-4. `git diff packages/descriptors/` — verify nothing else changed unexpectedly
-5. `pnpm changeset` — add a `@parity/product-sdk-descriptors: patch` entry (or `minor` if the runtime added new pallets or changed decode shape)
-6. Open a PR. Run `pnpm test:e2e` against the regenerated bindings before merging — drift sometimes hides a real consumer-side break (e.g. a pallet rename)
+### Before merging a refresh PR
 
-The workflow will close the tracking issue automatically on the next scheduled run once every chain is clean.
+1. If the PR body reports that the bindings fail to build, the runtime change needs code changes: push them to the PR branch.
+2. Update the files the PR body lists for a reset chain's old genesis.
+3. CI runs `E2E Tests` on the PR, but it isn't a required check, so confirm that `E2E Tests` and `product-sdk: Build`, including its Typecheck step, are green before merging. When one of them is red, push the consumer fix to the PR branch, since drift can hide a break such as a renamed pallet.
+4. If a runtime added pallets or changed a decode shape, bump the changeset to `minor` and list `@parity/product-sdk` as `minor` too.
+
+Scheduled runs leave the branch alone while its PR is open, so fixes pushed to it stay. Merging or closing the PR resumes them. Running the workflow by hand rebuilds the branch from `main` and drops anything pushed to it. A run without drift closes an open refresh PR, for example after `main` was re-pinned in another PR, unless the PR changes a chain or stack copy that the run could not probe.
