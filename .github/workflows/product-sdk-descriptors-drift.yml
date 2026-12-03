@@ -34,6 +34,7 @@ jobs:
         outputs:
             refresh: ${{ steps.decide.outputs.refresh }}
             stale_pr: ${{ steps.decide.outputs.stale_pr }}
+            outage: ${{ steps.decide.outputs.outage }}
         steps:
             - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
               with:
@@ -98,10 +99,10 @@ jobs:
                     fi
                     echo "stale_pr=$stale_pr" >> "$GITHUB_OUTPUT"
                     if [[ "$UNREACHABLE" != 0 ]]; then
-                      echo "::error::$UNREACHABLE of $TOTAL chains and stacks could not be probed, see the run summary."
-                      exit 1
+                      echo "outage=$UNREACHABLE of $TOTAL" >> "$GITHUB_OUTPUT"
+                    else
+                      echo "Every chain matches its pinned runtime and every stack copy is current."
                     fi
-                    echo "Every chain matches its pinned runtime and every stack copy is current."
                     exit 0
                   fi
                   if [[ "$GITHUB_EVENT_NAME" == schedule && -n "$pr_url" ]]; then
@@ -110,13 +111,30 @@ jobs:
                   fi
                   echo "refresh=true" >> "$GITHUB_OUTPUT"
 
+    # Fails the run when some chains or stacks could not be probed and nothing
+    # drifted, so a dead RPC stays visible.
+    outage:
+        name: "Report unreachable chains"
+        needs: detect
+        if: needs.detect.outputs.outage != ''
+        runs-on: parity-default
+        timeout-minutes: 5
+        steps:
+            - name: Fail on unreachable chains
+              # This job doesn't check out the repo, so the default working directory doesn't exist.
+              working-directory: .
+              env:
+                  OUTAGE: ${{ needs.detect.outputs.outage }}
+              run: |
+                  echo "::error::$OUTAGE chains and stacks could not be probed, see the run summary."
+                  exit 1
+
     # A refresh PR left open after main was re-pinned some other way would
-    # block every later scheduled refresh. Runs after a failed detect too, which
-    # still reports a stale PR on a partial outage.
+    # block every later scheduled refresh.
     close-stale:
         name: "Close stale descriptors refresh PR"
         needs: detect
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.detect.outputs.stale_pr != '' }}
+        if: github.ref == 'refs/heads/main' && needs.detect.outputs.stale_pr != ''
         runs-on: parity-default
         timeout-minutes: 5
         permissions:
