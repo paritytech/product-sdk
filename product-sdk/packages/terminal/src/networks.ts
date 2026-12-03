@@ -71,14 +71,14 @@ export type TerminalNetworkOption =
 const LINK_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//i;
 
 /** Each known stack with its pointer, to find it by key. */
-const KNOWN = (Object.keys(TerminalNetworks) as TerminalNetworkName[]).map((name) => ({
+const KNOWN_STACKS = (Object.keys(TerminalNetworks) as TerminalNetworkName[]).map((name) => ({
     pointer: stacks[name].pointer,
     stack: TerminalNetworks[name].stack,
 }));
 
 /** The known stack signed with `pointer`'s key, as the core receives it. */
 function knownCopy(pointer: Pointer): TerminalStack | undefined {
-    return KNOWN.find((known) => known.pointer.key === pointer.key)?.stack;
+    return KNOWN_STACKS.find((known) => known.pointer.key === pointer.key)?.stack;
 }
 
 export async function resolveNetwork(
@@ -110,55 +110,55 @@ export async function resolveNetwork(
  * expired stack.
  */
 async function loadStack(value: string): Promise<TerminalStack> {
-    let linked: Pointer | undefined;
+    let linkPointer: Pointer | undefined;
     if (LINK_PATTERN.test(value)) {
-        linked = new URL(value).searchParams.has("url") ? decodeLink(value) : { url: value };
+        linkPointer = new URL(value).searchParams.has("url") ? decodeLink(value) : { url: value };
     }
     let document: Uint8Array | undefined;
     try {
-        document = linked ? await fetchDescriptor(linked.url) : await readFile(value);
+        document = linkPointer ? await fetchDescriptor(linkPointer.url) : await readFile(value);
     } catch (error) {
         throw new Error(`failed to read stack '${value}': ${messageOf(error)}`);
     }
-    if (linked && !document && !linked.key) {
+    if (linkPointer && !document && !linkPointer.key) {
         throw new Error(
-            `failed to read stack '${value}': ${linked.url} is unreachable: a network error, a non-2xx status, a redirect (not followed), a timeout or a body over ${MAX_DESCRIPTOR_BYTES} bytes`,
+            `failed to read stack '${value}': ${linkPointer.url} is unreachable: a network error, a non-2xx status, a redirect (not followed), a timeout or a body over ${MAX_DESCRIPTOR_BYTES} bytes`,
         );
     }
-    const pointer = linked?.key ? linked : signerOf(document!);
+    const pointer = linkPointer?.key ? linkPointer : findSigner(document!);
     if (!pointer?.key) {
         throw new Error(
             `stack '${value}' is not signed by a known stack (${Object.keys(TerminalNetworks).join(", ")}), and the core runs only a signed stack: pass its polkadotapp://stack link, which carries its key`,
         );
     }
     const known = knownCopy(pointer);
-    let accepted: Accepted;
+    let acceptance: Accepted;
     try {
-        accepted = accept(pointer, known && new TextEncoder().encode(known.descriptor), document);
+        acceptance = accept(pointer, known && new TextEncoder().encode(known.descriptor), document);
     } catch (error) {
         throw new Error(`stack '${value}' is unusable: ${messageOf(error)}`);
     }
-    if (accepted.expired) {
+    if (acceptance.expired) {
         throw new Error(
-            `stack '${value}' is unusable: the stack expired at ${accepted.descriptor.expiresAt}`,
+            `stack '${value}' is unusable: the stack expired at ${acceptance.descriptor.expiresAt}`,
         );
     }
-    if (accepted.status !== "updated" && accepted.status !== "unchanged") {
+    if (acceptance.status !== "updated" && acceptance.status !== "unchanged") {
         log.warn("running the shipped copy of the stack, not the one at its source", {
             source: value,
-            status: accepted.status,
-            ...(accepted.status === "refused" && { refused: accepted.refused }),
+            status: acceptance.status,
+            ...(acceptance.status === "refused" && { refused: acceptance.refused }),
         });
     }
     return {
         pointer: known?.pointer ?? encodeLink(pointer),
-        descriptor: new TextDecoder().decode(accepted.document),
+        descriptor: new TextDecoder().decode(acceptance.document),
     };
 }
 
 /** The known stack whose key signs `document`. */
-function signerOf(document: Uint8Array): Pointer | undefined {
-    return KNOWN.find(({ pointer }) => {
+function findSigner(document: Uint8Array): Pointer | undefined {
+    return KNOWN_STACKS.find(({ pointer }) => {
         try {
             return open(document, pointer).signed;
         } catch (error) {
@@ -194,7 +194,7 @@ export function readNetworkChains(network: TerminalNetwork): NetworkChains {
         );
     }
     const descriptor = new TextEncoder().encode(network.stack.descriptor);
-    const opened = open(descriptor, pointer).descriptor;
+    const stackDescriptor = open(descriptor, pointer).descriptor;
     return {
         stack: {
             pointer: network.stack.pointer,
@@ -202,7 +202,7 @@ export function readNetworkChains(network: TerminalNetwork): NetworkChains {
             allowsReservedValues: knownCopy(pointer) !== undefined,
         },
         chains: ["People", "Bulletin", "AssetHub"].map((role) => {
-            const { genesisHash, rpc } = chain(opened, role);
+            const { genesisHash, rpc } = chain(stackDescriptor, role);
             return { genesisHash, rpc };
         }),
     };

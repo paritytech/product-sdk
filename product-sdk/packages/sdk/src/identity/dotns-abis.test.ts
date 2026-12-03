@@ -23,8 +23,10 @@ describe("DOTNS_ADDRESSES", () => {
         // A stack listing one contract under two roles would still answer every
         // call, so only the decode would look odd.
         for (const [network, addresses] of networks) {
-            const lowered = Object.values(addresses).map((address) => address.toLowerCase());
-            expect(new Set(lowered).size, network).toBe(lowered.length);
+            const lowercaseAddresses = Object.values(addresses).map((address) =>
+                address.toLowerCase(),
+            );
+            expect(new Set(lowercaseAddresses).size, network).toBe(lowercaseAddresses.length);
         }
     });
 

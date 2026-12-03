@@ -62,7 +62,7 @@ function readSignedStacks() {
     return stacks;
 }
 
-function environmentValues(stacks) {
+function readEnvironmentValues(stacks) {
     const problems = [];
     const values = {};
     for (const [environment, name] of Object.entries(ENVIRONMENT_STACKS)) {
@@ -118,11 +118,11 @@ async function checkPinnedGenesis(values) {
             continue;
         }
         const role = CHAIN_ROLES[suffix];
-        const expected = stack.genesis[role];
+        const stackGenesis = stack.genesis[role];
         for (const [key, entry] of entries) {
-            if (entry.genesis?.toLowerCase() !== expected.toLowerCase()) {
+            if (entry.genesis?.toLowerCase() !== stackGenesis.toLowerCase()) {
                 problems.push(
-                    `chains/${dir} (${key}) pins genesis ${entry.genesis}, but the ${stack.stack} stack's ${role} is ${expected}; re-pin the chain with papi update, or refresh the stack with pnpm stacks:update`,
+                    `chains/${dir} (${key}) pins genesis ${entry.genesis}, but the ${stack.stack} stack's ${role} is ${stackGenesis}; re-pin the chain with papi update, or refresh the stack with pnpm stacks:update`,
                 );
             }
         }
@@ -135,14 +135,14 @@ function failOn(kind, problems) {
 }
 
 /** A TypeScript type that spells out `value`, readonly at every level. */
-function literalType(value, indent = "") {
+function formatLiteralType(value, indent = "") {
     if (Array.isArray(value)) {
-        return `readonly [${value.map((item) => literalType(item, indent)).join(", ")}]`;
+        return `readonly [${value.map((item) => formatLiteralType(item, indent)).join(", ")}]`;
     }
     if (value !== null && typeof value === "object") {
         const inner = `${indent}    `;
         const fields = Object.entries(value).map(
-            ([key, field]) => `${inner}readonly ${JSON.stringify(key)}: ${literalType(field, inner)};\n`,
+            ([key, field]) => `${inner}readonly ${JSON.stringify(key)}: ${formatLiteralType(field, inner)};\n`,
         );
         return `{\n${fields.join("")}${indent}}`;
     }
@@ -167,26 +167,26 @@ async function writeValues(exports) {
 }
 
 /** `{ value, type }` for the `field` of every environment, keyed by environment. */
-function byEnvironment(values, field) {
+function collectByEnvironment(values, field) {
     const value = Object.fromEntries(Object.entries(values).map(([env, v]) => [env, v[field]]));
-    return { value, type: literalType(value) };
+    return { value, type: formatLiteralType(value) };
 }
 
 try {
     const stacks = readSignedStacks();
-    const values = environmentValues(stacks);
+    const values = readEnvironmentValues(stacks);
     await checkPinnedGenesis(values);
 
     await mkdir(OUT_DIR, { recursive: true });
     // One export per kind of value, so a bundle carries only the kinds it imports.
     const environments = Object.keys(values);
     const exports = {
-        ENVIRONMENTS: { value: environments, type: literalType(environments) },
-        STACK_NAMES: byEnvironment(values, "stack"),
-        STACK_GENESIS: byEnvironment(values, "genesis"),
-        STACK_BULLETIN_RPCS: byEnvironment(values, "bulletinRpcs"),
-        STACK_TLDS: byEnvironment(values, "tld"),
-        STACK_DOTNS: byEnvironment(values, "dotns"),
+        ENVIRONMENTS: { value: environments, type: formatLiteralType(environments) },
+        STACK_NAMES: collectByEnvironment(values, "stack"),
+        STACK_GENESIS: collectByEnvironment(values, "genesis"),
+        STACK_BULLETIN_RPCS: collectByEnvironment(values, "bulletinRpcs"),
+        STACK_TLDS: collectByEnvironment(values, "tld"),
+        STACK_DOTNS: collectByEnvironment(values, "dotns"),
     };
     await writeValues(exports);
     console.log(`✓ stacks verified and written for ${Object.keys(values).join(", ")}`);

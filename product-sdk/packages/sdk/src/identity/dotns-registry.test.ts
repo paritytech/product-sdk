@@ -55,7 +55,7 @@ const opts = { runtime: {} as ContractRuntime, tld: DOT_TLD };
 const DOTNS_ADDRESSES = PINNED_BY_NETWORK.paseo;
 
 /** Paseo's Asset Hub genesis, so the pinned source picks {@link DOTNS_ADDRESSES}. */
-const ON_PASEO = STACK_GENESIS.paseo.AssetHub;
+const PASEO_ASSET_HUB_GENESIS = STACK_GENESIS.paseo.AssetHub;
 
 /** Any SS58 account. The writes only need one to dry-run against. */
 const SIGNER = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY" as const;
@@ -98,7 +98,7 @@ const holderQuote = (status: number) => ({
 /** A runtime whose view calls answer from `answers`, keyed by function name. */
 function runtimeWith(answers: Record<string, unknown>) {
     return createFakeContractRuntime({
-        genesisHash: ON_PASEO,
+        genesisHash: PASEO_ASSET_HUB_GENESIS,
         abi: ALL_ABIS,
         onQuery: ({ functionName }) =>
             functionName && functionName in answers ? answers[functionName] : undefined,
@@ -593,7 +593,7 @@ describe("prepareDotNsRegistration", () => {
     test("the register value is re-quoted, not the stale prepare-time price", async () => {
         let current = 1000n;
         const runtime = createFakeContractRuntime({
-            genesisHash: ON_PASEO,
+            genesisHash: PASEO_ASSET_HUB_GENESIS,
             abi: ALL_ABIS,
             onQuery: ({ functionName }) => {
                 if (functionName === "makeCommitment") return `0x${"ab".repeat(32)}`;
@@ -868,7 +868,7 @@ describe("resolveTld", () => {
     /** A runtime whose protocol registry answers `tld()` / `tldNode()` as told. */
     function registryRuntime(answers: { tld?: unknown; tldNode?: unknown }) {
         return createFakeContractRuntime({
-            genesisHash: ON_PASEO,
+            genesisHash: PASEO_ASSET_HUB_GENESIS,
             abi: [...ALL_ABIS, ...DOTNS_PROTOCOL_REGISTRY_ABI],
             onQuery: ({ functionName }) => {
                 if (functionName === "tld") return answers.tld;
@@ -983,7 +983,7 @@ describe("resolveTld", () => {
     test("a failed read is not cached, so the next call retries", async () => {
         let firstCall = true;
         const runtime = createFakeContractRuntime({
-            genesisHash: ON_PASEO,
+            genesisHash: PASEO_ASSET_HUB_GENESIS,
             abi: [...ALL_ABIS, ...DOTNS_PROTOCOL_REGISTRY_ABI],
             onQuery: ({ functionName }) => {
                 if (functionName === "tldNode") return PASEO.node;
@@ -1041,7 +1041,7 @@ describe("the deployment's TLD reaches every entry point", () => {
     /** A deployment whose protocol registry reports `.paseo`. */
     function paseoRuntime(answers: Record<string, unknown> = {}) {
         return createFakeContractRuntime({
-            genesisHash: ON_PASEO,
+            genesisHash: PASEO_ASSET_HUB_GENESIS,
             abi: [...ALL_ABIS, ...DOTNS_PROTOCOL_REGISTRY_ABI],
             onQuery: ({ functionName }) => {
                 if (functionName === "tld") return ".paseo";
@@ -1161,7 +1161,7 @@ describe("the deployment's TLD reaches every entry point", () => {
     test("a legacy deployment with no tld() getter still resolves .dot names", async () => {
         // Guards the pre-b4096968 shape. Kept: nothing proves the shape is extinct.
         const runtime = createFakeContractRuntime({
-            genesisHash: ON_PASEO,
+            genesisHash: PASEO_ASSET_HUB_GENESIS,
             abi: [...ALL_ABIS, ...DOTNS_PROTOCOL_REGISTRY_ABI],
             onQuery: ({ functionName }) => {
                 if (functionName === "tld" || functionName === "tldNode") {
@@ -1194,7 +1194,7 @@ describe("the resolver pointer is an allowlist, not a denylist", () => {
     /** A runtime where the node is owned and points at `resolverAddr`. */
     const ownedPointingAt = (resolverAddr: string) =>
         createFakeContractRuntime({
-            genesisHash: ON_PASEO,
+            genesisHash: PASEO_ASSET_HUB_GENESIS,
             abi: ALL_ABIS,
             onQuery: ({ functionName }) => {
                 if (functionName === "owner") return OWNER;
@@ -1226,7 +1226,7 @@ describe("the resolver pointer is an allowlist, not a denylist", () => {
 
     test("the forward resolver is still asked, and still answers", async () => {
         const runtime = createFakeContractRuntime({
-            genesisHash: ON_PASEO,
+            genesisHash: PASEO_ASSET_HUB_GENESIS,
             abi: ALL_ABIS,
             onQuery: ({ functionName }) => {
                 if (functionName === "owner") return OWNER;
@@ -1245,7 +1245,7 @@ describe("the resolver pointer is an allowlist, not a denylist", () => {
         // override silently turns every name into "no forward record".
         const custom = "0x5555555555555555555555555555555555555555";
         const runtime = createFakeContractRuntime({
-            genesisHash: ON_PASEO,
+            genesisHash: PASEO_ASSET_HUB_GENESIS,
             abi: ALL_ABIS,
             onQuery: ({ functionName }) => {
                 if (functionName === "owner") return OWNER;
@@ -1294,7 +1294,7 @@ describe("the discovered addresses reach every entry point", () => {
      */
     function discoveringRuntime(answers: Record<string, unknown> = {}) {
         return createFakeContractRuntime({
-            genesisHash: ON_PASEO,
+            genesisHash: PASEO_ASSET_HUB_GENESIS,
             abi: [
                 ...ALL_ABIS,
                 ...DOTNS_PROTOCOL_REGISTRY_ABI,

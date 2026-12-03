@@ -34,8 +34,8 @@ export function parseChainEntryError(cause: unknown): ChainEntryFailure | null {
     else if (message.startsWith("Runtime entry ") && message.endsWith(" not found"))
         reason = "absent";
     else return null;
-    const named = /entry (\w+)\(([^)]+)\)/.exec(message);
-    return { kind: named?.[1] ?? null, entry: named?.[2] ?? null, reason };
+    const entryMatch = /entry (\w+)\(([^)]+)\)/.exec(message);
+    return { kind: entryMatch?.[1] ?? null, entry: entryMatch?.[2] ?? null, reason };
 }
 
 if (import.meta.vitest) {

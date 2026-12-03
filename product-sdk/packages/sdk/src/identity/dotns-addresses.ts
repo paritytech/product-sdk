@@ -177,9 +177,9 @@ export async function resolveDotNsAddresses(
     if (opts.addressSource !== "discovered") {
         // A caller that passes every address needs no network, so a chain that is
         // no known network's, such as a fork, still works.
-        const overridden = withOverrides({} as DotNsAddresses, opts);
-        if (Object.values(overridden).every((address) => address !== undefined)) {
-            return ok(overridden);
+        const overrideAddresses = withOverrides({} as DotNsAddresses, opts);
+        if (Object.values(overrideAddresses).every((address) => address !== undefined)) {
+            return ok(overrideAddresses);
         }
         const network = await cachedPerRuntime(networkCache, opts.runtime, NETWORK_KEY, () =>
             readNetwork(opts.runtime),
@@ -354,9 +354,9 @@ export async function verifyDotNsAddresses(
     // walk depending on the source, with the caller's overrides on top either
     // way. A discovered client can still drift, through an override that
     // disagrees with the chain; it is only the pinned base that cannot apply.
-    const resolved = await resolveDotNsAddresses(opts);
-    if (!resolved.ok) return resolved;
-    const inUse = resolved.value;
+    const resolution = await resolveDotNsAddresses(opts);
+    if (!resolution.ok) return resolution;
+    const inUse = resolution.value;
     const drift = (Object.keys(inUse) as (keyof DotNsAddresses)[])
         .filter((role) => !sameAddress(inUse[role], discovered.value[role]))
         .map((role) => `${role}: using ${inUse[role]}, chain says ${discovered.value[role]}`);
