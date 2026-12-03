@@ -69,11 +69,11 @@ jobs:
               run: |
                   set -euo pipefail
                   if [[ "$UNREACHABLE" == "$TOTAL" ]]; then
-                    echo "::warning::all $TOTAL chains unreachable, so this run changes nothing."
+                    echo "::warning::None of the $TOTAL chains could be probed, so this run doesn't change anything."
                     exit 0
                   fi
                   if [[ "$DRIFT" == 0 ]]; then
-                    echo "No chain drifted."
+                    echo "Every chain matches its pinned runtime."
                     exit 0
                   fi
                   if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
