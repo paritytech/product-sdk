@@ -16,9 +16,9 @@
  *
  * Ported from jollity-next `packages/protocol/src/seat.ts`.
  */
-import { err, normalizeError, ok, type Result } from "@parity/result";
+import { err, ok, type Result } from "@parity/result";
 
-import { ProductIndividualityError } from "./errors.js";
+import { normalizeChainError, type ProductIndividualityError } from "./errors.js";
 import type { GameChain } from "./game-read.js";
 import type { ReadAt } from "./pinned.js";
 import type { ScoreContextChain } from "./rings.js";
@@ -223,7 +223,7 @@ export async function readGameSeat(
             funds,
         });
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 

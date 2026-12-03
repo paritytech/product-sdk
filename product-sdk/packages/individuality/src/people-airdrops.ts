@@ -54,7 +54,7 @@
  * }
  * ```
  */
-import { err, normalizeError, ok, type Result } from "@parity/result";
+import { err, ok, type Result } from "@parity/result";
 import { blake2b256, bytesToHex, hexToBytes } from "@parity/product-sdk-utils";
 import {
     toAirdropEvent,
@@ -68,7 +68,11 @@ import {
     peopleAirdropsEventId,
 } from "./airdrop-ids.js";
 import type { AirdropEvent } from "./airdrop-types.js";
-import { IndividualityDecodeError, ProductIndividualityError } from "./errors.js";
+import {
+    IndividualityDecodeError,
+    normalizeChainError,
+    ProductIndividualityError,
+} from "./errors.js";
 import { readAt, readPinned, type PinnedChain, type ReadAt } from "./pinned.js";
 import { ringCollectionId } from "./rings.js";
 import type { BlockAt, BlockSnapshot } from "./types.js";
@@ -239,7 +243,7 @@ export async function readPeopleAirdropsStanding(
     try {
         return ok(await runStandingRead(chain, options));
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 
@@ -356,7 +360,7 @@ export async function readPeopleAirdropsSigning(
     try {
         return ok(await runSigningRead(chain, options));
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 
@@ -449,7 +453,7 @@ export async function peopleAirdropsRegisterCalls<Tx>(
         }
         return ok(calls);
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 

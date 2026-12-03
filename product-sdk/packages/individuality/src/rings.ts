@@ -26,10 +26,14 @@
  * proof leg — the chain would reject it as `InvalidTransaction::Call` with
  * nothing local to read.
  */
-import { err, normalizeError, ok, type Result } from "@parity/result";
+import { err, ok, type Result } from "@parity/result";
 import { bytesToHex, hexToBytes, utf8ToBytes } from "@parity/product-sdk-utils";
 import { PERSONHOOD_PRODUCT_NAME, personhoodContext } from "./contexts.js";
-import { IndividualityDecodeError, ProductIndividualityError } from "./errors.js";
+import {
+    IndividualityDecodeError,
+    normalizeChainError,
+    ProductIndividualityError,
+} from "./errors.js";
 import { readAt, readPinned, type PinnedChain, type ReadAt } from "./pinned.js";
 import type { FinalizedSnapshot } from "./types.js";
 
@@ -238,7 +242,7 @@ export async function readScoreContext(
     try {
         return ok(await runScoreContextRead(chain, options));
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 

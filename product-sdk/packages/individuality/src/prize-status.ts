@@ -14,11 +14,11 @@
  * cleaned-up draw from one never scheduled, and a short answer reads as "you won
  * nothing".
  */
-import { err, normalizeError, ok, type Result } from "@parity/result";
+import { err, ok, type Result } from "@parity/result";
 import { runDrawRead, type AirdropChain } from "./airdrop-read.js";
 import { gameAirdropEventIds } from "./airdrop-ids.js";
 import type { AirdropDraw, AirdropRegistrant } from "./airdrop-types.js";
-import { ProductIndividualityError } from "./errors.js";
+import { normalizeChainError, ProductIndividualityError } from "./errors.js";
 import { runGameRead, type GameChain } from "./game-read.js";
 import type { CurrentGame, GameSchedulePreview } from "./game-types.js";
 import { readPinned } from "./pinned.js";
@@ -105,7 +105,7 @@ export async function readPrizeStatus(
     try {
         return ok(await runPrizeStatusRead(chain, options));
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 

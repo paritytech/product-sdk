@@ -45,10 +45,10 @@ import {
     TxTimeoutError,
     TxValidityError,
 } from "@parity/product-sdk-tx";
-import { err, normalizeError, ok, type Result } from "@parity/result";
+import { err, ok, type Result } from "@parity/result";
 import { AccountId } from "polkadot-api";
 
-import { ProductIndividualityError } from "./errors.js";
+import { normalizeIndividualityError, ProductIndividualityError } from "./errors.js";
 import { GAME_ACCOUNT_INDEX, gameProductId } from "./game-account.js";
 import { errorName, isTrackingStopped } from "./register-game-errors.js";
 import type {
@@ -249,7 +249,7 @@ export async function hostGameRegistrationCapabilities(
             personhood: hostPersonhoodProver(accounts),
         });
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(normalizeIndividualityError(cause));
     }
 }
 

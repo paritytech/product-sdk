@@ -13,7 +13,7 @@
  * event's whole prefix — unbounded client-side, and no business in a polled status.
  */
 import { AccountId } from "polkadot-api";
-import { err, normalizeError, ok, type Result } from "@parity/result";
+import { err, ok, type Result } from "@parity/result";
 import {
     toAirdropEvent,
     toRawRegistrationEntry,
@@ -27,7 +27,7 @@ import type {
     AirdropOutcome,
     AirdropRegistrant,
 } from "./airdrop-types.js";
-import { ProductIndividualityError } from "./errors.js";
+import { normalizeChainError, ProductIndividualityError } from "./errors.js";
 import { readAt, readPinned, type PinnedChain, type ReadAt } from "./pinned.js";
 import type { BlockAt, FinalizedSnapshot } from "./types.js";
 
@@ -129,9 +129,9 @@ export async function readAirdropDraw(
     try {
         return ok(await runDrawRead(chain, options, options.at));
     } catch (cause) {
-        // normalizeError passes an existing package error through unchanged, so
+        // normalizeChainError passes an existing package error through unchanged, so
         // callers can still narrow with isErrorOf.
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 
@@ -217,7 +217,7 @@ export async function readDrawRegistration(
     try {
         return ok(await runDrawRegistrationRead(chain, options));
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 
@@ -324,7 +324,7 @@ export async function readGameAirdropEventIds(
             }),
         );
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 

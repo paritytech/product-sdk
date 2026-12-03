@@ -51,11 +51,11 @@
  * guards — and {@link readRegistrationEligibility} reports such a participant
  * as not ready rather than offering a call that would fail.
  */
-import { err, normalizeError, ok, type Result } from "@parity/result";
+import { err, ok, type Result } from "@parity/result";
 import { AccountId, type SS58String } from "polkadot-api";
 import { bytesToHex, utf8ToBytes } from "@parity/product-sdk-utils";
 import { toPersonhoodParticipant, type RawParticipant } from "./decode.js";
-import { ProductIndividualityError } from "./errors.js";
+import { normalizeChainError, ProductIndividualityError } from "./errors.js";
 import { readAt, readPinned, type PinnedChain, type ReadAt } from "./pinned.js";
 import { playerKey, type PlayerKey } from "./player-key.js";
 import type { AirdropRegistrant } from "./airdrop-types.js";
@@ -276,7 +276,7 @@ export async function readRegistrationEligibility(
     try {
         return ok(await runRegistrationEligibilityRead(chain, options));
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 

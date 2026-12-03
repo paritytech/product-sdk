@@ -70,7 +70,7 @@
  * `sign_up_with_account` only: `sign_up_with_alias` needs a statement-account
  * signature this package does not produce.
  */
-import { err, normalizeError, ok, type Result } from "@parity/result";
+import { err, ok, type Result } from "@parity/result";
 import { bytesToHex, concatBytes, hexToBytes } from "@parity/product-sdk-utils";
 import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
 import { AccountId } from "polkadot-api";
@@ -80,7 +80,11 @@ import type { AirdropRegistrant } from "./airdrop-types.js";
 import type { BlockAt, FinalizedSnapshot, PersonhoodParticipant } from "./types.js";
 import { productContext } from "./contexts.js";
 import { toPersonhoodParticipant, type RawParticipant } from "./decode.js";
-import { ProductIndividualityError } from "./errors.js";
+import {
+    normalizeChainError,
+    normalizeIndividualityError,
+    ProductIndividualityError,
+} from "./errors.js";
 import { runGameRead, type GameChain } from "./game-read.js";
 import { readAt, readPinned, type PinnedChain, type ReadAt } from "./pinned.js";
 import { playerKey, type PlayerKey } from "./player-key.js";
@@ -191,7 +195,7 @@ export async function readGameSignUpRequirement(
     try {
         return ok((await runSignUpRequirementRead(chain, options, options.at)).requirement);
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 
@@ -386,7 +390,7 @@ export async function mintAccountAirdropVrfs(
         }
         return ok(signatures);
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(normalizeIndividualityError(cause));
     }
 }
 
@@ -566,7 +570,7 @@ export async function mintAliasAirdropVrfs(
 
         return ok({ proofs, ringIndex: ring?.ringIndex ?? 0, revision: ring?.revision ?? 0 });
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(normalizeIndividualityError(cause));
     }
 }
 
@@ -840,7 +844,7 @@ export async function readSignUpFunds(
     try {
         return ok(await runSignUpFundsRead(chain, options));
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 
