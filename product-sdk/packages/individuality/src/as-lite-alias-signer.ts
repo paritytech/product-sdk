@@ -207,7 +207,7 @@ export function withLiteAlias(
 
 if (import.meta.vitest) {
     const { describe, expect, test, vi } = import.meta.vitest;
-    const { signTx, spyCreator } = await import("./creator-harness.js");
+    const { pipelineHelpers, signTx, spyCreator } = await import("./creator-harness.js");
     const { readExtensionPipeline } = await import("./as-person-codec.js");
     const { CHECK_NONCE } = await import("./origin-extension.js");
     const { peopleRuntimesDeclaring } = await import("./metadata-harness.js");
@@ -232,28 +232,6 @@ if (import.meta.vitest) {
         ringRevision: 5,
     };
 
-    /**
-     * The map PAPI hands to `signTx`: every declared slot except
-     * `VerifyMultiSignature`, which PAPI drops whenever the host is to sign.
-     * Values are positional so a wrong slot is readable in a failure.
-     */
-    function papiExtensionsOf(pipeline: ExtensionPipeline, nonce = 7): PapiSignedExtensions {
-        const nonceBytes = pipeline.codec(pipeline.slot(CHECK_NONCE).type)[0](nonce);
-        return Object.fromEntries(
-            pipeline.extensions
-                .filter((slot) => slot.identifier !== VERIFY_SIGNATURE)
-                .map((slot, index) => [
-                    slot.identifier,
-                    {
-                        identifier: slot.identifier,
-                        value:
-                            slot.identifier === CHECK_NONCE ? nonceBytes : Uint8Array.from([index]),
-                        additionalSigned: Uint8Array.from([100 + index]),
-                    },
-                ]),
-        ) as PapiSignedExtensions;
-    }
-
     /** An inner signer that records exactly what it was handed. */
     function spySigner() {
         return spyCreator(
@@ -264,19 +242,10 @@ if (import.meta.vitest) {
 
     describe.each(peopleRuntimesDeclaring(PEOPLE_LITE_AUTH))(
         "withLiteAlias on $network",
-        ({ metadata }) => {
-            const METADATA = metadata;
-            const PIPELINE = readExtensionPipeline(metadata);
-            const papiExtensions = (nonce = 7) => papiExtensionsOf(PIPELINE, nonce);
-            /** `identifier`'s value in `extensions`, read back with the chain's own codec. */
-            const decodeSlot = (extensions: PapiSignedExtensions, identifier: string) =>
-                PIPELINE.codec(PIPELINE.slot(identifier).type)[1](extensions[identifier].value);
-
-            /** `extensions` with RestrictOrigins set to true, when the chain declares it. */
-            const withRestrictOrigins = (extensions: PapiSignedExtensions) =>
-                PIPELINE.extensions.some((slot) => slot.identifier === RESTRICT_ORIGINS)
-                    ? withSlot(PIPELINE, extensions, RESTRICT_ORIGINS, Uint8Array.from([0x01]))
-                    : extensions;
+        ({ metadata: METADATA }) => {
+            const PIPELINE = readExtensionPipeline(METADATA);
+            const { papiExtensions, decodeSlot, restrictOriginsTrue, withRestrictOrigins } =
+                pipelineHelpers(PIPELINE);
 
             const sign = async (info: LiteAliasInfo, extensions = papiExtensions()) => {
                 const { signer, calls } = spySigner();
@@ -294,21 +263,13 @@ if (import.meta.vitest) {
                     // Both lite origins are restricted entities, and PAPI's default of
                     // false is an immediate rejection for them.
                     return sign({ tag: "AliasWithAccount" }).then(({ seen }) => {
-                        const declared = PIPELINE.extensions.some(
-                            (slot) => slot.identifier === RESTRICT_ORIGINS,
-                        );
-                        expect(seen[RESTRICT_ORIGINS]?.value).toEqual(
-                            declared
-                                ? PIPELINE.codec(PIPELINE.slot(RESTRICT_ORIGINS).type)[0](true)
-                                : undefined,
-                        );
+                        expect(seen[RESTRICT_ORIGINS]?.value).toEqual(restrictOriginsTrue);
                     });
                 });
 
-                test("hashes the slice after PeopleLiteAuth, not the AsPerson one", async () => {
-                    // The identifier is load-bearing: PeopleLiteAuth sits after AsPerson,
-                    // so a proof taken over the AsPerson implication is a bad proof with
-                    // nothing local to read.
+                test("hashes the slice after PeopleLiteAuth", async () => {
+                    // The identifier is load-bearing: a proof taken over another origin
+                    // extension's implication is a bad proof with nothing local to read.
                     let seenMessage: Uint8Array | undefined;
                     await sign({
                         tag: "AliasWithProof",

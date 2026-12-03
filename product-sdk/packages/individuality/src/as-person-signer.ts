@@ -199,7 +199,7 @@ export function withAsPerson(
 
 if (import.meta.vitest) {
     const { describe, expect, test, vi } = import.meta.vitest;
-    const { signTx, spyCreator } = await import("./creator-harness.js");
+    const { pipelineHelpers, signTx, spyCreator } = await import("./creator-harness.js");
     const { OLDER_PEOPLE_RUNTIME, peopleRuntimesDeclaring, copyPipeline } = await import(
         "./metadata-harness.js"
     );
@@ -224,28 +224,6 @@ if (import.meta.vitest) {
         ringRevision: 5,
     };
 
-    /**
-     * The map PAPI hands to `signTx`: every declared slot except
-     * `VerifyMultiSignature`, which PAPI drops whenever the host is to sign.
-     * Values are positional so a wrong slot is readable in a failure.
-     */
-    function papiExtensions(pipeline: ExtensionPipeline, nonce = 7): PapiSignedExtensions {
-        const nonceBytes = pipeline.codec(pipeline.slot(CHECK_NONCE).type)[0](nonce);
-        return Object.fromEntries(
-            pipeline.extensions
-                .filter((slot) => slot.identifier !== VERIFY_SIGNATURE)
-                .map((slot, index) => [
-                    slot.identifier,
-                    {
-                        identifier: slot.identifier,
-                        value:
-                            slot.identifier === CHECK_NONCE ? nonceBytes : Uint8Array.from([index]),
-                        additionalSigned: Uint8Array.from([100 + index]),
-                    },
-                ]),
-        ) as PapiSignedExtensions;
-    }
-
     /** An inner signer that records exactly what it was handed. */
     function spySigner() {
         return spyCreator(
@@ -256,21 +234,12 @@ if (import.meta.vitest) {
 
     describe.each(peopleRuntimesDeclaring(AS_PERSON))(
         "withAsPerson on $network",
-        ({ metadata }) => {
-            const METADATA = metadata;
-            const PIPELINE = readExtensionPipeline(metadata);
-            const extensionsFor = (nonce = 7) => papiExtensions(PIPELINE, nonce);
-            /** `identifier`'s value in `extensions`, read back with the chain's own codec. */
-            const decodeSlot = (extensions: PapiSignedExtensions, identifier: string) =>
-                PIPELINE.codec(PIPELINE.slot(identifier).type)[1](extensions[identifier].value);
+        ({ metadata: METADATA }) => {
+            const PIPELINE = readExtensionPipeline(METADATA);
+            const { papiExtensions, decodeSlot, restrictOriginsTrue, withRestrictOrigins } =
+                pipelineHelpers(PIPELINE);
 
-            /** `extensions` with RestrictOrigins set to true, when the chain declares it. */
-            const withRestrictOrigins = (extensions: PapiSignedExtensions) =>
-                PIPELINE.extensions.some((slot) => slot.identifier === RESTRICT_ORIGINS)
-                    ? withSlot(PIPELINE, extensions, RESTRICT_ORIGINS, Uint8Array.from([0x01]))
-                    : extensions;
-
-            const sign = async (info: AsPersonInfo, extensions = extensionsFor()) => {
+            const sign = async (info: AsPersonInfo, extensions = papiExtensions()) => {
                 const { signer, calls } = spySigner();
                 const result = await signTx(
                     withAsPerson(signer, info),
@@ -286,14 +255,7 @@ if (import.meta.vitest) {
                     // False is an immediate InvalidTransaction::Call for a person origin,
                     // and PAPI's default is false.
                     return sign({ tag: "AliasWithAccount" }).then(({ seen }) => {
-                        const declared = PIPELINE.extensions.some(
-                            (slot) => slot.identifier === RESTRICT_ORIGINS,
-                        );
-                        expect(seen[RESTRICT_ORIGINS]?.value).toEqual(
-                            declared
-                                ? PIPELINE.codec(PIPELINE.slot(RESTRICT_ORIGINS).type)[0](true)
-                                : undefined,
-                        );
+                        expect(seen[RESTRICT_ORIGINS]?.value).toEqual(restrictOriginsTrue);
                     });
                 });
 
@@ -312,7 +274,7 @@ if (import.meta.vitest) {
 
                     const patched = withSlot(
                         PIPELINE,
-                        withRestrictOrigins(extensionsFor()),
+                        withRestrictOrigins(papiExtensions()),
                         VERIFY_SIGNATURE,
                         Uint8Array.from([0x00]),
                     );
@@ -357,7 +319,7 @@ if (import.meta.vitest) {
                     await signTx(
                         withAsPerson(signer, { tag: "AliasWithAccount" }),
                         CALL_DATA,
-                        extensionsFor(),
+                        papiExtensions(),
                         METADATA,
                     );
                     expect(calls[0].callData).toEqual(CALL_DATA);
@@ -390,7 +352,7 @@ if (import.meta.vitest) {
 
             describe("AliasWithAccount", () => {
                 test("encodes variant 0 with the nonce PAPI already put in CheckNonce", async () => {
-                    const { seen } = await sign({ tag: "AliasWithAccount" }, extensionsFor(7));
+                    const { seen } = await sign({ tag: "AliasWithAccount" }, papiExtensions(7));
                     // Taking the nonce from the slot PAPI filled is what makes the two
                     // impossible to disagree.
                     expect(decodeSlot(seen, AS_PERSON)).toEqual({
@@ -400,7 +362,7 @@ if (import.meta.vitest) {
                 });
 
                 test("tracks the nonce rather than assuming one", async () => {
-                    const { seen } = await sign({ tag: "AliasWithAccount" }, extensionsFor(300));
+                    const { seen } = await sign({ tag: "AliasWithAccount" }, papiExtensions(300));
                     expect(decodeSlot(seen, AS_PERSON).value).toBe(300);
                 });
 
@@ -415,7 +377,7 @@ if (import.meta.vitest) {
                     // The PAPI 3 nonce enhancer runs inside the wrapper, so the value is
                     // built from the nonce it filled, here the one the caller passed.
                     const extensions = Object.fromEntries(
-                        Object.entries(extensionsFor()).filter(([key]) => key !== CHECK_NONCE),
+                        Object.entries(papiExtensions()).filter(([key]) => key !== CHECK_NONCE),
                     ) as PapiSignedExtensions;
                     const { signer, calls } = spySigner();
                     await signTx(
@@ -496,7 +458,7 @@ if (import.meta.vitest) {
                             createProof: (async () => undefined) as unknown as CreateRingVRFProof,
                         }),
                         CALL_DATA,
-                        extensionsFor(),
+                        papiExtensions(),
                         METADATA,
                     ).catch(() => {});
                     expect(calls).toHaveLength(0);
@@ -549,7 +511,7 @@ if (import.meta.vitest) {
                             },
                         }),
                         CALL_DATA,
-                        extensionsFor(),
+                        papiExtensions(),
                         METADATA,
                     ).catch(() => {});
                     expect(calls).toHaveLength(0);
@@ -581,7 +543,7 @@ if (import.meta.vitest) {
                 });
 
                 test("encodes the revised variant with the nonce first", async () => {
-                    const { seen } = await sign(info(), extensionsFor(9));
+                    const { seen } = await sign(info(), papiExtensions(9));
                     expect(decodeSlot(seen, AS_PERSON)).toEqual({
                         type: "AsPersonalAliasWithAccountRevised",
                         value: [9, PROOF_BYTES, 4, 5, hex(CONTEXT)],
@@ -595,10 +557,10 @@ if (import.meta.vitest) {
                             seenMessage = message;
                             return RING_PROOF;
                         }),
-                        extensionsFor(9),
+                        papiExtensions(9),
                     );
 
-                    const patched = withRestrictOrigins(extensionsFor(9));
+                    const patched = withRestrictOrigins(papiExtensions(9));
                     const implication = buildImplication(PIPELINE, CALL_DATA, patched, AS_PERSON);
                     expect(seenMessage).toEqual(reviseMessage(implication, PUBLIC_KEY, 9));
                     // The distinction that matters: it is not the plain message.
@@ -614,9 +576,9 @@ if (import.meta.vitest) {
                             seenMessage = message;
                             return RING_PROOF;
                         }),
-                        extensionsFor(9),
+                        papiExtensions(9),
                     );
-                    const patched = withRestrictOrigins(extensionsFor(9));
+                    const patched = withRestrictOrigins(papiExtensions(9));
                     const wrongAccount = Uint8Array.from({ length: 32 }, () => 0x07);
                     expect(seenMessage).not.toEqual(
                         reviseMessage(
@@ -637,7 +599,7 @@ if (import.meta.vitest) {
 
     describe("withAsPerson", () => {
         const METADATA = OLDER_PEOPLE_RUNTIME;
-        const PIPELINE = readExtensionPipeline(METADATA);
+        const { papiExtensions } = pipelineHelpers(readExtensionPipeline(METADATA));
 
         test("passes publicKey and signBytes straight through", async () => {
             const { signer } = spySigner();
@@ -654,11 +616,11 @@ if (import.meta.vitest) {
             const wrapped = withAsPerson(signer, { tag: "AliasWithAccount" });
 
             const first = process.hrtime.bigint();
-            await signTx(wrapped, CALL_DATA, papiExtensions(PIPELINE), METADATA);
+            await signTx(wrapped, CALL_DATA, papiExtensions(), METADATA);
             const firstMs = Number(process.hrtime.bigint() - first) / 1e6;
 
             const second = process.hrtime.bigint();
-            await signTx(wrapped, CALL_DATA, papiExtensions(PIPELINE), METADATA);
+            await signTx(wrapped, CALL_DATA, papiExtensions(), METADATA);
             const secondMs = Number(process.hrtime.bigint() - second) / 1e6;
 
             // Generous ratio so this is not a flaky timing test: the point is that
@@ -673,8 +635,8 @@ if (import.meta.vitest) {
             const { signer, calls } = spySigner();
             const wrapped = withAsPerson(signer, { tag: "AliasWithAccount" });
             const other = copyPipeline(METADATA, 3);
-            await signTx(wrapped, CALL_DATA, papiExtensions(PIPELINE), METADATA);
-            await signTx(wrapped, CALL_DATA, papiExtensions(PIPELINE), other);
+            await signTx(wrapped, CALL_DATA, papiExtensions(), METADATA);
+            await signTx(wrapped, CALL_DATA, papiExtensions(), other);
             expect(calls.map((call) => call.txExtVersion)).toEqual([0, 3]);
         });
     });

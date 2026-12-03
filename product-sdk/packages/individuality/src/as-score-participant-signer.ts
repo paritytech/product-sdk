@@ -76,7 +76,7 @@ export function withScoreParticipant(signer: CommonSignerTxCreator): CommonSigne
 
 if (import.meta.vitest) {
     const { describe, expect, test, vi } = import.meta.vitest;
-    const { signTx, spyCreator } = await import("./creator-harness.js");
+    const { pipelineHelpers, signTx, spyCreator } = await import("./creator-harness.js");
     const { readExtensionPipeline } = await import("./as-person-codec.js");
     const { CHECK_NONCE, VERIFY_SIGNATURE } = await import("./origin-extension.js");
     const { AsPersonError } = await import("./errors.js");
@@ -92,24 +92,6 @@ if (import.meta.vitest) {
     const PUBLIC_KEY = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
     const CALL_DATA = Uint8Array.from([0x33, 0x01, 0xaa]);
 
-    /** Every declared slot except VerifyMultiSignature, as PAPI hands the map over. */
-    function papiExtensions(pipeline: ExtensionPipeline, nonce = 7): PapiSignedExtensions {
-        const nonceBytes = pipeline.codec(pipeline.slot(CHECK_NONCE).type)[0](nonce);
-        return Object.fromEntries(
-            pipeline.extensions
-                .filter((slot) => slot.identifier !== VERIFY_SIGNATURE)
-                .map((slot, index) => [
-                    slot.identifier,
-                    {
-                        identifier: slot.identifier,
-                        value:
-                            slot.identifier === CHECK_NONCE ? nonceBytes : Uint8Array.from([index]),
-                        additionalSigned: Uint8Array.from([100 + index]),
-                    },
-                ]),
-        ) as PapiSignedExtensions;
-    }
-
     /** An inner signer that records exactly what it was handed. */
     function spySigner() {
         return spyCreator(
@@ -122,11 +104,9 @@ if (import.meta.vitest) {
         "withScoreParticipant on $network",
         ({ metadata }) => {
             const pipeline = readExtensionPipeline(metadata);
-            /** `identifier`'s value in `extensions`, read back with the chain's own codec. */
-            const decodeSlot = (extensions: PapiSignedExtensions, identifier: string) =>
-                pipeline.codec(pipeline.slot(identifier).type)[1](extensions[identifier].value);
+            const { papiExtensions, decodeSlot, restrictOriginsTrue } = pipelineHelpers(pipeline);
 
-            const sign = async (extensions = papiExtensions(pipeline)) => {
+            const sign = async (extensions = papiExtensions()) => {
                 const { signer, calls } = spySigner();
                 const result = await signTx(
                     withScoreParticipant(signer),
@@ -140,12 +120,12 @@ if (import.meta.vitest) {
             test("puts the nonce PAPI already put in CheckNonce into ScoreAsParticipant", async () => {
                 // Taking the nonce from the slot PAPI filled is what makes the two
                 // impossible to disagree; the chain checks them against each other.
-                const { seen } = await sign(papiExtensions(pipeline, 7));
+                const { seen } = await sign(papiExtensions(7));
                 expect(decodeSlot(seen, SCORE_AS_PARTICIPANT)).toBe(7);
             });
 
             test("tracks the nonce rather than assuming one", async () => {
-                const { seen } = await sign(papiExtensions(pipeline, 300));
+                const { seen } = await sign(papiExtensions(300));
                 expect(decodeSlot(seen, SCORE_AS_PARTICIPANT)).toBe(300);
             });
 
@@ -153,14 +133,7 @@ if (import.meta.vitest) {
                 // The participant origin is a restricted entity, and PAPI's default
                 // of false is an immediate rejection for it.
                 const { seen } = await sign();
-                const declared = pipeline.extensions.some(
-                    (slot) => slot.identifier === "RestrictOrigins",
-                );
-                expect(seen.RestrictOrigins?.value).toEqual(
-                    declared
-                        ? pipeline.codec(pipeline.slot("RestrictOrigins").type)[0](true)
-                        : undefined,
-                );
+                expect(seen.RestrictOrigins?.value).toEqual(restrictOriginsTrue);
             });
 
             test("leaves VerifyMultiSignature absent so the host signs", async () => {
@@ -182,7 +155,7 @@ if (import.meta.vitest) {
                 // The PAPI 3 nonce enhancer runs inside the wrapper, so the value is
                 // built from the nonce it filled, here the one the caller passed.
                 const extensions = Object.fromEntries(
-                    Object.entries(papiExtensions(pipeline)).filter(([key]) => key !== CHECK_NONCE),
+                    Object.entries(papiExtensions()).filter(([key]) => key !== CHECK_NONCE),
                 ) as PapiSignedExtensions;
                 const { signer, calls } = spySigner();
                 await signTx(withScoreParticipant(signer), CALL_DATA, extensions, metadata, {
@@ -220,7 +193,7 @@ if (import.meta.vitest) {
                 signTx(
                     withScoreParticipant(signer),
                     CALL_DATA,
-                    papiExtensions(readExtensionPipeline(metadata)),
+                    pipelineHelpers(readExtensionPipeline(metadata)).papiExtensions(),
                     metadata,
                 ),
             ).rejects.toThrow(AsPersonError);
