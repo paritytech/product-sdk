@@ -1,95 +1,285 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 /**
- * The chains a terminal pairs and signs over: People (pairing and the
- * statement store), Bulletin (preimages) and Asset Hub (dotNS identity).
- * Presets match `truapi-host-cli`'s `--network` values, so the CLI signing
- * host pairs with a terminal on the same preset.
+ * The network a terminal pairs and signs over: a signed Trinity stack, whose
+ * People (pairing and the statement store), Bulletin (preimages) and Asset Hub
+ * (dotNS identity) chains the core uses. Presets are the known stacks, by the
+ * names `trinity-stack known` and `truapi-host-cli`'s `--network` use, so the
+ * CLI signing host pairs with a terminal on the same stack.
  */
+import { readFile } from "node:fs/promises";
 
-import { PASEO_NEXT_V2_STACK } from "./stacks.js";
+import { SIGNED_STACKS } from "@parity/product-sdk-descriptors/stacks/signed";
+import {
+    accept,
+    decodeLink,
+    encodeLink,
+    fetchDescriptor,
+    isTrinityStackError,
+    MAX_DESCRIPTOR_BYTES,
+    open,
+    type Pointer,
+} from "@parity/trinity-stack";
+import { chain } from "@parity/trinity-stack/reader";
 
-export interface TerminalChain {
-    genesisHash: `0x${string}`;
-    endpoint: string;
-}
-
-/** A Trinity stack: its pointer and the signed descriptor it names. */
+/** A Trinity stack: its link and the signed descriptor it names. */
 export interface TerminalStack {
     /** The stack's link, `polkadotapp://stack?key=0x…&url=…`. */
     pointer: string;
-    /** The signed descriptor as served, which the core checks against the pointer's key. */
+    /** The signed descriptor as served, which the core checks against the link's key. */
     descriptor: string;
 }
 
 export interface TerminalNetwork {
-    /** The stack the core takes its chains and network from. Its chains must be the ones below. */
+    /** The stack the core takes its chains, its network and its TLD from. */
     stack: TerminalStack;
-    people: TerminalChain;
-    bulletin: TerminalChain;
-    assetHub: TerminalChain;
 }
 
+function knownNetwork(name: keyof typeof SIGNED_STACKS): TerminalNetwork {
+    const { link, document } = SIGNED_STACKS[name];
+    return { stack: { pointer: link, descriptor: document } };
+}
+
+/** The known stacks, as signed copies this package ships. */
 export const TerminalNetworks = {
-    "paseo-next-v2": {
-        stack: PASEO_NEXT_V2_STACK,
-        people: {
-            genesisHash: "0x4a2b5b737de1da59e209b0000a876ec2fa20035dc34fd292a848da32d255ad48",
-            endpoint: "wss://paseo-people-next-system-rpc.polkadot.io",
-        },
-        bulletin: {
-            genesisHash: "0x8cfe6717dc4becfda2e13c488a1e2061ff2dfee96e7d031157f72d36716c0a22",
-            endpoint: "wss://paseo-bulletin-next-rpc.polkadot.io",
-        },
-        assetHub: {
-            genesisHash: "0x4349b00e54897e21196fd331015fc5be0f14e118beb0375ed2bb1793737bb57a",
-            endpoint: "wss://paseo-asset-hub-next-rpc.polkadot.io",
-        },
-    },
+    "paseo-next-v2": knownNetwork("paseo-next-v2"),
+    previewnet: knownNetwork("previewnet"),
+    "pcf-devnet": knownNetwork("pcf-devnet"),
+    polkadot: knownNetwork("polkadot"),
 } as const satisfies Record<string, TerminalNetwork>;
 
 export type TerminalNetworkName = keyof typeof TerminalNetworks;
 
-export function resolveNetwork(
-    network: TerminalNetworkName | TerminalNetwork = "paseo-next-v2",
-): TerminalNetwork {
+/**
+ * The network to pair and sign over: a name from {@link TerminalNetworks}, a
+ * {@link TerminalNetwork}, or a stack's `polkadotapp://stack` link, its
+ * descriptor URL or a descriptor file. The core runs only a signed stack, so a
+ * descriptor URL or file must be signed by one of the known stacks.
+ */
+export type TerminalNetworkOption = TerminalNetworkName | TerminalNetwork | (string & {});
+
+const KNOWN_POINTERS = Object.values(TerminalNetworks).map(({ stack }) =>
+    decodeLink(stack.pointer),
+);
+
+/** The known stack signed with `pointer`'s key, as the core receives it. */
+function knownCopy(pointer: Pointer): TerminalStack | undefined {
+    const index = KNOWN_POINTERS.findIndex((known) => known.key === pointer.key);
+    return index === -1 ? undefined : Object.values(TerminalNetworks)[index]!.stack;
+}
+
+export async function resolveNetwork(
+    network: TerminalNetworkOption = "paseo-next-v2",
+): Promise<TerminalNetwork> {
     if (typeof network !== "string") return network;
-    const preset: TerminalNetwork | undefined = TerminalNetworks[network];
-    if (!preset) throw new Error(`Unknown network "${network}"`);
-    return preset;
+    if (Object.hasOwn(TerminalNetworks, network)) {
+        return TerminalNetworks[network as TerminalNetworkName];
+    }
+    return { stack: await loadStack(network) };
+}
+
+const LINK_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//i;
+
+/**
+ * The stack `source` names: a link, fetched and checked against its key; a
+ * descriptor URL or file, which must verify under a known stack's key, whose
+ * link it is then run under. A newer copy of a known stack replaces the shipped
+ * one, and an older copy or an unreachable link falls back to it.
+ */
+async function loadStack(source: string): Promise<TerminalStack> {
+    const value = source.trim();
+    const linked = LINK_PATTERN.test(value)
+        ? new URL(value).searchParams.has("url")
+            ? decodeLink(value)
+            : { url: value }
+        : undefined;
+    let document: Uint8Array | undefined;
+    try {
+        document = linked ? await fetchDescriptor(linked.url) : await readFile(value);
+    } catch (error) {
+        throw new Error(`failed to read stack '${value}': ${messageOf(error)}`);
+    }
+    if (linked && !document && !linked.key) {
+        throw new Error(
+            `failed to read stack '${value}': ${linked.url} is unreachable: a network error, a non-2xx status, a redirect (not followed), a timeout or a body over ${MAX_DESCRIPTOR_BYTES} bytes`,
+        );
+    }
+    const pointer = linked?.key ? linked : signerOf(document!);
+    if (!pointer?.key) {
+        throw new Error(
+            `stack '${value}' is not signed by a known stack (${Object.keys(TerminalNetworks).join(", ")}), and the core runs only a signed stack: pass its polkadotapp://stack link, which carries its key`,
+        );
+    }
+    const known = knownCopy(pointer);
+    try {
+        const accepted = accept(
+            pointer,
+            known && new TextEncoder().encode(known.descriptor),
+            document,
+        );
+        if (accepted.status === "refused") {
+            throw new Error(`the descriptor breaks the rule ${accepted.refused}`);
+        }
+        return {
+            pointer: known?.pointer ?? encodeLink(pointer),
+            descriptor: new TextDecoder().decode(accepted.document),
+        };
+    } catch (error) {
+        throw new Error(`stack '${value}' is unusable: ${messageOf(error)}`);
+    }
+}
+
+/** The known stack whose key signs `document`. */
+function signerOf(document: Uint8Array): Pointer | undefined {
+    return KNOWN_POINTERS.find((pointer) => {
+        try {
+            return open(document, pointer).signed;
+        } catch (error) {
+            if (isTrinityStackError(error)) return false;
+            throw error;
+        }
+    });
+}
+
+function messageOf(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+}
+
+/** What the adapter runs a network with. */
+export interface NetworkChains {
+    /** The stack as the core takes it. */
+    stack: { pointer: string; descriptor: Uint8Array; allowsReservedValues: boolean };
+    /** Each chain's genesis hash and its RPC endpoints, most preferred first. */
+    chains: { genesisHash: string; rpc: string[] }[];
+}
+
+/**
+ * The People, Bulletin and Asset Hub chains of `network`'s stack, checked
+ * against its link's key. Fails when the stack is unsigned, its signature does
+ * not verify, or it lacks one of those chains. A known stack may use Polkadot's
+ * genesis hashes or the `dot` TLD; any other stack may not.
+ */
+export function readNetworkChains(network: TerminalNetwork): NetworkChains {
+    const pointer = decodeLink(network.stack.pointer);
+    if (!pointer.key) {
+        throw new Error(
+            `stack ${network.stack.pointer} is unsigned: the core runs only a signed stack, whose link carries its key`,
+        );
+    }
+    const descriptor = new TextEncoder().encode(network.stack.descriptor);
+    const opened = open(descriptor, pointer).descriptor;
+    return {
+        stack: {
+            pointer: network.stack.pointer,
+            descriptor,
+            allowsReservedValues: knownCopy(pointer) !== undefined,
+        },
+        chains: ["People", "Bulletin", "AssetHub"].map((role) => {
+            const { genesisHash, rpc } = chain(opened, role);
+            return { genesisHash, rpc };
+        }),
+    };
 }
 
 if (import.meta.vitest) {
     const { describe, test, expect } = import.meta.vitest;
+    const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { generateSecret, parse, publicKey, sign } = await import("@parity/trinity-stack");
 
     describe("TerminalNetworks", () => {
         // The core routes every chain call by genesis hash, so two chains
         // sharing one would silently talk to the wrong chain.
-        test("every preset names three distinct chains with wss endpoints", () => {
+        test("every preset is a signed stack of three distinct chains with wss endpoints", () => {
             for (const network of Object.values(TerminalNetworks)) {
-                const chains = [network.people, network.bulletin, network.assetHub];
+                const { chains } = readNetworkChains(network);
                 expect(new Set(chains.map((chain) => chain.genesisHash)).size).toBe(3);
                 for (const chain of chains) {
-                    expect(chain.genesisHash).toMatch(/^0x[0-9a-f]{64}$/);
-                    expect(chain.endpoint).toMatch(/^wss:\/\//);
+                    expect(chain.rpc.length).toBeGreaterThan(0);
+                    for (const endpoint of chain.rpc) expect(endpoint).toMatch(/^wss:\/\//);
                 }
             }
         });
     });
 
     describe("resolveNetwork", () => {
-        test("defaults to paseo-next-v2, passes a custom network through, and refuses unknown names", () => {
-            const custom = {
-                ...TerminalNetworks["paseo-next-v2"],
-                people: { ...TerminalNetworks["paseo-next-v2"].people, endpoint: "wss://custom" },
-            };
-            expect([resolveNetwork(), resolveNetwork(custom)]).toEqual([
+        test("defaults to paseo-next-v2 and passes a network through", async () => {
+            const custom = { stack: { ...TerminalNetworks.polkadot.stack } };
+            expect([await resolveNetwork(), await resolveNetwork(custom)]).toEqual([
                 TerminalNetworks["paseo-next-v2"],
                 custom,
             ]);
-            expect(() => resolveNetwork("nope" as TerminalNetworkName)).toThrow(
-                /Unknown network "nope"/,
+        });
+
+        test("runs a known stack's descriptor file under that stack's link", async () => {
+            const dir = await mkdtemp(join(tmpdir(), "terminal-stack-"));
+            try {
+                const file = join(dir, "polkadot.json");
+                await writeFile(file, TerminalNetworks.polkadot.stack.descriptor);
+                expect(await resolveNetwork(file)).toEqual(TerminalNetworks.polkadot);
+            } finally {
+                await rm(dir, { recursive: true, force: true });
+            }
+        });
+
+        test("rejects a descriptor file no known stack signs", async () => {
+            const { descriptor } = parse(
+                new TextEncoder().encode(TerminalNetworks.polkadot.stack.descriptor),
             );
+            const dir = await mkdtemp(join(tmpdir(), "terminal-stack-"));
+            try {
+                const file = join(dir, "other.json");
+                await writeFile(
+                    file,
+                    sign(new TextEncoder().encode(JSON.stringify(descriptor)), generateSecret()),
+                );
+                await expect(resolveNetwork(file)).rejects.toThrow(
+                    /is not signed by a known stack .* pass its polkadotapp:\/\/stack link/,
+                );
+            } finally {
+                await rm(dir, { recursive: true, force: true });
+            }
+        });
+
+        test("a file that is not there fails naming it", async () => {
+            await expect(resolveNetwork("./no-such-stack.json")).rejects.toThrow(
+                /failed to read stack '\.\/no-such-stack\.json'/,
+            );
+        });
+    });
+
+    describe("readNetworkChains", () => {
+        test("rejects an unsigned stack and a descriptor its key did not sign", () => {
+            const { pointer, descriptor } = TerminalNetworks.polkadot.stack;
+            const url = decodeLink(pointer).url;
+            expect(() =>
+                readNetworkChains({ stack: { pointer: encodeLink({ url }), descriptor } }),
+            ).toThrow(/is unsigned/);
+            const otherKey = encodeLink({ url, key: publicKey(generateSecret()) });
+            expect(() => readNetworkChains({ stack: { pointer: otherKey, descriptor } })).toThrow();
+        });
+
+        test("only a known stack may use Polkadot's reserved values", () => {
+            const { descriptor } = parse(
+                new TextEncoder().encode(TerminalNetworks.polkadot.stack.descriptor),
+            );
+            const secret = generateSecret();
+            const fork = {
+                stack: {
+                    pointer: encodeLink({
+                        url: "https://fork.invalid/stack.json",
+                        key: publicKey(secret),
+                    }),
+                    descriptor: new TextDecoder().decode(
+                        sign(new TextEncoder().encode(JSON.stringify(descriptor)), secret),
+                    ),
+                },
+            };
+            expect([
+                readNetworkChains(TerminalNetworks.polkadot).stack.allowsReservedValues,
+                readNetworkChains(fork).stack.allowsReservedValues,
+            ]).toEqual([true, false]);
         });
     });
 }

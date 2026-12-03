@@ -29,6 +29,7 @@
         "@parity/product-sdk-keys": "workspace:*",
         "@parity/product-sdk-logger": "workspace:*",
         "@parity/product-sdk-signer": "workspace:*",
+        "@parity/trinity-stack": "catalog:",
         "@parity/truapi": "catalog:",
         "@parity/truapi-host": "catalog:",
         "@polkadot-api/signers-common": "catalog:",
@@ -38,6 +39,7 @@
         "qrcode": "^1.5.4"
     },
     "devDependencies": {
+        "@parity/product-sdk-descriptors": "workspace:*",
         "@types/qrcode": "^1.5.5",
         "polkadot-api": "catalog:",
         "tsup": "catalog:",
@@ -46,6 +48,6 @@
     },
     "license": "Apache-2.0",
     "engines": {
-        "node": ">=22"
+        "node": ">=22.3"
     }
 }

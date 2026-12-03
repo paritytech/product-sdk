@@ -16,9 +16,9 @@ export { approveAll } from "./host-callbacks/approvals.js";
 export type { TerminalApprovalRequest, TerminalApprovals } from "./host-callbacks/approvals.js";
 export { TerminalNetworks } from "./networks.js";
 export type {
-    TerminalChain,
     TerminalNetwork,
     TerminalNetworkName,
+    TerminalNetworkOption,
     TerminalStack,
 } from "./networks.js";
 export {

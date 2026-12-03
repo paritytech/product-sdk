@@ -116,13 +116,16 @@ function requestId(message: string): unknown {
     }
 }
 
-/** Connect each chain the core asks for to the endpoint its genesis hash names, in any case. */
+/**
+ * Connect each chain the core asks for to the first endpoint of its genesis
+ * hash, in any case, that opens, trying them in order.
+ */
 export function createChainProvider(
-    endpointByGenesis: ReadonlyMap<string, string>,
+    endpointsByGenesis: ReadonlyMap<string, readonly string[]>,
     openSocket?: (url: string) => SocketLike,
 ): TerminalChains {
     const endpoints = new Map(
-        [...endpointByGenesis].map(([hash, endpoint]) => [hash.toLowerCase(), endpoint]),
+        [...endpointsByGenesis].map(([hash, urls]) => [hash.toLowerCase(), urls]),
     );
     const sockets = new Set<SocketLike>();
     /** Each waiter's notify, with its signers' public keys in hex without `0x`. */
@@ -166,9 +169,18 @@ export function createChainProvider(
             async connect(genesisHash) {
                 if (closedAll) throw new Error("The terminal adapter is destroyed");
                 const hex = toHex(genesisHash);
-                const endpoint = endpoints.get(hex);
-                if (!endpoint) throw new Error(`No RPC endpoint configured for chain ${hex}`);
-                return openJsonRpcConnection(endpoint, openSocket, connectionHooks());
+                const urls = endpoints.get(hex);
+                if (!urls?.length) throw new Error(`No RPC endpoint configured for chain ${hex}`);
+                const failures: string[] = [];
+                for (const url of urls) {
+                    if (closedAll) break;
+                    try {
+                        return await openJsonRpcConnection(url, openSocket, connectionHooks());
+                    } catch (error) {
+                        failures.push(error instanceof Error ? error.message : String(error));
+                    }
+                }
+                throw new Error(failures.join("; ") || "The terminal adapter is destroyed");
             },
         },
         nextStatementSubmit(signers, timeoutMs) {
@@ -253,7 +265,7 @@ if (import.meta.vitest) {
         // A custom network may spell its genesis hashes in upper case.
         test("matches a genesis hash configured in upper case", async () => {
             await expect(
-                createChainProvider(new Map([["0xAB", "ws://127.0.0.1:9"]])).provider.connect(
+                createChainProvider(new Map([["0xAB", ["ws://127.0.0.1:9"]]])).provider.connect(
                     new Uint8Array([0xab]),
                 ),
             ).rejects.toThrow("Could not connect to ws://127.0.0.1:9");
@@ -267,7 +279,7 @@ if (import.meta.vitest) {
         test("reports a statement_submit once it is answered, and times out without one", async () => {
             const { socket, sent } = fakeSocket();
             const chains = createChainProvider(
-                new Map([["0xab", "wss://x"]]),
+                new Map([["0xab", ["wss://x"]]]),
                 () => socket as never,
             );
             const connecting = chains.provider.connect(new Uint8Array([0xab]));
@@ -293,7 +305,7 @@ if (import.meta.vitest) {
             const sockets: ReturnType<typeof fakeSocket>[] = [fakeSocket(), fakeSocket()];
             let next = 0;
             const chains = createChainProvider(
-                new Map([["0xab", "wss://x"]]),
+                new Map([["0xab", ["wss://x"]]]),
                 () => sockets[next++]!.socket as never,
             );
             const other = chains.provider.connect(new Uint8Array([0xab]));
@@ -314,7 +326,7 @@ if (import.meta.vitest) {
         test("ignores a statement another key signed", async () => {
             const { socket } = fakeSocket();
             const chains = createChainProvider(
-                new Map([["0xab", "wss://x"]]),
+                new Map([["0xab", ["wss://x"]]]),
                 () => socket as never,
             );
             const connecting = chains.provider.connect(new Uint8Array([0xab]));
@@ -336,7 +348,7 @@ if (import.meta.vitest) {
         test("closeAll closes a socket still connecting and refuses new connections", async () => {
             const { socket } = fakeSocket();
             const chains = createChainProvider(
-                new Map([["0xab", "wss://x"]]),
+                new Map([["0xab", ["wss://x"]]]),
                 () => socket as never,
             );
             const connecting = chains.provider.connect(new Uint8Array([0xab]));

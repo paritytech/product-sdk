@@ -29,7 +29,7 @@ import {
 } from "./host-callbacks/approvals.js";
 import { createChainProvider } from "./host-callbacks/chain.js";
 import { createFileCoreStorage, createFileProductStorage } from "./host-callbacks/storage.js";
-import { resolveNetwork, type TerminalNetwork, type TerminalNetworkName } from "./networks.js";
+import { readNetworkChains, resolveNetwork, type TerminalNetworkOption } from "./networks.js";
 
 const log = createLogger("terminal");
 
@@ -48,8 +48,12 @@ export interface TerminalAdapterOptions {
      * `.testnet`, e.g. `"my-cli.dot"`, or `localhost`. Scopes accounts and storage.
      */
     appId: string;
-    /** Chains to pair and sign over. Defaults to `"paseo-next-v2"`. */
-    network?: TerminalNetworkName | TerminalNetwork;
+    /**
+     * The stack to pair and sign over: a name from `TerminalNetworks`, a
+     * `TerminalNetwork`, or a stack's link, descriptor URL or descriptor file.
+     * Defaults to `"paseo-next-v2"`.
+     */
+    network?: TerminalNetworkOption;
     /**
      * This app's own directory, holding the session (`core/`) and the product's
      * storage (`product/`). Defaults to `~/.polkadot-apps/<appId>`.
@@ -141,16 +145,10 @@ function statementPublicKeys(secret: Uint8Array): Uint8Array[] {
 export async function createTerminalAdapter(
     options: TerminalAdapterOptions,
 ): Promise<TerminalAdapter> {
-    const network = resolveNetwork(options.network);
+    const { stack, chains } = readNetworkChains(await resolveNetwork(options.network));
     const storageDir = options.storageDir ?? defaultStorageDir(options.appId);
-    const chains = {
-        People: network.people,
-        Bulletin: network.bulletin,
-        AssetHub: network.assetHub,
-    };
-
     const chainConnections = createChainProvider(
-        new Map(Object.values(chains).map((chain) => [chain.genesisHash, chain.endpoint])),
+        new Map(chains.map((chain) => [chain.genesisHash, chain.rpc])),
     );
 
     let authState: AuthState = { tag: "Disconnected" };
@@ -179,7 +177,7 @@ export async function createTerminalAdapter(
                     }
                 },
             },
-            servedChains: Object.values(chains).map((chain) => chain.genesisHash),
+            servedChains: chains.map((chain) => chain.genesisHash),
             ...createApprovalCallbacks(options.approvals ?? approveAll),
         }),
         {
@@ -191,10 +189,7 @@ export async function createTerminalAdapter(
                     platform: "Cli",
                 },
                 platform: { type: process.platform, version: process.version },
-                stack: {
-                    pointer: network.stack.pointer,
-                    descriptor: new TextEncoder().encode(network.stack.descriptor),
-                },
+                stack,
                 pairing: { deeplinkScheme: "polkadotapp" },
             },
             logLevel: options.logLevel,
@@ -348,13 +343,37 @@ if (import.meta.vitest) {
     const { mkdtemp, readdir, rm } = await import("node:fs/promises");
     const { tmpdir } = await import("node:os");
     const { TerminalNetworks } = await import("./networks.js");
+    const { encodeLink, generateSecret, parse, publicKey, sign } = await import(
+        "@parity/trinity-stack"
+    );
 
-    // Real core, no network: every chain endpoint is a closed local port.
-    const offline: TerminalNetwork = {
-        ...TerminalNetworks["paseo-next-v2"],
-        people: { ...TerminalNetworks["paseo-next-v2"].people, endpoint: "ws://127.0.0.1:9" },
-        bulletin: { ...TerminalNetworks["paseo-next-v2"].bulletin, endpoint: "ws://127.0.0.1:9" },
-        assetHub: { ...TerminalNetworks["paseo-next-v2"].assetHub, endpoint: "ws://127.0.0.1:9" },
+    // Real core, no network: a stack signed here whose every chain endpoint is a
+    // closed local port.
+    const { descriptor } = parse(
+        new TextEncoder().encode(TerminalNetworks["paseo-next-v2"].stack.descriptor),
+    );
+    const secret = generateSecret();
+    const offline = {
+        stack: {
+            pointer: encodeLink({
+                url: "https://stack.invalid/stack.json",
+                key: publicKey(secret),
+            }),
+            descriptor: new TextDecoder().decode(
+                sign(
+                    new TextEncoder().encode(
+                        JSON.stringify({
+                            ...descriptor,
+                            chains: descriptor.chains.map((chain) => ({
+                                ...chain,
+                                rpc: ["ws://127.0.0.1:9"],
+                            })),
+                        }),
+                    ),
+                    secret,
+                ),
+            ),
+        },
     };
 
     describe("statementPublicKeys", () => {
