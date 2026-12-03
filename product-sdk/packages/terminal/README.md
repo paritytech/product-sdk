@@ -101,7 +101,7 @@ The directory an adapter uses when no `storageDir` is passed: `~/.polkadot-apps/
 
 ### `prepareDefaultStorageDir(appId, network): Promise<string>`
 
-`defaultStorageDir`, after moving a session that an earlier release stored in `~/.polkadot-apps/<appId>/core` and `product/` into the `paseo-next-v2` folder, when that folder does not exist yet. The adapter calls it when no `storageDir` is passed, so a terminal paired on paseo-next-v2 stays paired after the upgrade.
+`defaultStorageDir`, after moving a session that an earlier release stored in `~/.polkadot-apps/<appId>/core` and `product/` into the `paseo-next-v2` folder, unless that folder already has a `core/`. A move that fails is completed on the next start. The adapter calls it when no `storageDir` is passed, so a terminal paired on paseo-next-v2 stays paired after the upgrade.
 
 ### `renderQrCode(data, options?): Promise<string>`
 

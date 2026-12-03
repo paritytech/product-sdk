@@ -137,14 +137,18 @@ export async function prepareDefaultStorageDir(
     return storageDir;
 }
 
-/** Moves `core/` and `product/` from `appDir` into `storageDir` when only the former exists. */
+/**
+ * Moves `product/`, then `core/`, from `appDir` into `storageDir`, each unless
+ * its target exists. `core/` goes last, so a move that fails is completed on
+ * the next start.
+ */
 async function moveUnscopedSession(appDir: string, storageDir: string): Promise<void> {
-    if ((await exists(storageDir)) || !(await exists(join(appDir, "core")))) return;
+    if ((await exists(join(storageDir, "core"))) || !(await exists(join(appDir, "core")))) return;
     await mkdir(storageDir, { recursive: true });
-    for (const folder of ["core", "product"]) {
-        if (await exists(join(appDir, folder))) {
-            await rename(join(appDir, folder), join(storageDir, folder));
-        }
+    for (const folder of ["product", "core"]) {
+        const from = join(appDir, folder);
+        const to = join(storageDir, folder);
+        if ((await exists(from)) && !(await exists(to))) await rename(from, to);
     }
 }
 
@@ -389,7 +393,7 @@ export async function createTerminalAdapter(
 
 if (import.meta.vitest) {
     const { describe, test, expect } = import.meta.vitest;
-    const { mkdtemp, readdir, rm, writeFile } = await import("node:fs/promises");
+    const { chmod, mkdtemp, readdir, rm, writeFile } = await import("node:fs/promises");
     const { tmpdir } = await import("node:os");
     const { TerminalNetworks } = await import("./networks.js");
     const { encodeLink, generateSecret, parse, publicKey, sign } = await import(
@@ -492,6 +496,33 @@ if (import.meta.vitest) {
                     ["core", "product"],
                 ]);
             } finally {
+                await rm(appDir, { recursive: true, force: true });
+            }
+        });
+
+        test("completes a move that failed on the next call", async () => {
+            const appDir = await mkdtemp(join(tmpdir(), "terminal-app-"));
+            const storageDir = join(appDir, "paseo-next-v2");
+            try {
+                for (const folder of ["core", "product"]) {
+                    await mkdir(join(appDir, folder));
+                    await writeFile(join(appDir, folder, "f"), folder);
+                }
+                // A target folder without write access makes the first rename fail.
+                await mkdir(storageDir, { mode: 0o555 });
+                const failure = await moveUnscopedSession(appDir, storageDir).then(
+                    () => "moved",
+                    (error: NodeJS.ErrnoException) => error.code,
+                );
+                await chmod(storageDir, 0o755);
+                await moveUnscopedSession(appDir, storageDir);
+                expect([
+                    failure,
+                    (await readdir(appDir)).sort(),
+                    (await readdir(storageDir)).sort(),
+                ]).toEqual(["EACCES", ["paseo-next-v2"], ["core", "product"]]);
+            } finally {
+                await chmod(storageDir, 0o755).catch(() => {});
                 await rm(appDir, { recursive: true, force: true });
             }
         });
