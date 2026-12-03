@@ -303,9 +303,9 @@ function addressesOf(dotns: (typeof STACK_DOTNS)[Environment]): DotNsAddresses {
 
 /**
  * The deployed DotNS addresses of each network, as its signed Trinity stack
- * lists them. Deployments differ between networks, and so does the TLD
- * (`dot` on Polkadot and devnet, `paseo` on Paseo Next v2, `testnet` on
- * previewnet). The pinned address source uses the set of the network whose
+ * lists them. Polkadot and devnet each have their own deployment; Paseo Next v2
+ * and previewnet share the same addresses. The TLD differs per network (`dot` on
+ * Polkadot and devnet, `paseo` on Paseo Next v2, `testnet` on previewnet). The pinned address source uses the set of the network whose
  * Asset Hub genesis is the one the runtime is connected to.
  *
  * Five answer `DotnsProtocolRegistry.get(bytes32)` under the keys in

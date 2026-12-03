@@ -21,7 +21,7 @@ export type DotNsErrorReason =
     | "UnknownNetwork" // the pinned addresses were requested on a chain that is not a known network's Asset Hub
     | "AddressDiscovery" // the gateway walk could not locate the deployment
     | "AddressMismatch" // a discovered address disagrees with the one in use
-    | "RegistryCall" // the on-chain contract call failed
+    | "RegistryCall" // an on-chain read or contract call failed
     | "Decode"; // the contract returned something we couldn't decode
 
 export class DotNsError extends Error implements SdkError {

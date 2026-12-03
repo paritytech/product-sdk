@@ -155,7 +155,8 @@ async function readNetwork(runtime: ContractRuntime): Promise<Result<Environment
         if (typeof blockHash !== "function")
             return unknown("the runtime cannot read System.BlockHash");
         const genesis = asHex(await blockHash(0));
-        const network = genesis && environmentOfGenesis("AssetHub", genesis);
+        if (!genesis) return unknown("System.BlockHash(0) returned no hash");
+        const network = environmentOfGenesis("AssetHub", genesis);
         return network ? ok(network) : unknown(`no known network has genesis ${genesis}`);
     } catch (cause) {
         return err(

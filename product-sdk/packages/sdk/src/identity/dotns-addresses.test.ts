@@ -319,6 +319,19 @@ describe("resolveDotNsAddresses", () => {
         });
     });
 
+    test("a genesis read that returns no hash has no pinned set", async () => {
+        const fake = createFakeContractRuntime();
+        const System = { BlockHash: { getValue: async () => undefined } };
+        const runtime = { ...fake, api: { ...fake.api, query: { ...fake.api.query, System } } };
+        const r = await resolveDotNsAddresses({ runtime });
+        expect(r.ok).toBe(false);
+        if (r.ok) return;
+        expect([r.error.reason, r.error.message]).toEqual([
+            "UnknownNetwork",
+            'DotNS has no pinned addresses for this chain: System.BlockHash(0) returned no hash. Pass the addresses, or addressSource: "discovered"',
+        ]);
+    });
+
     test("a runtime that cannot read its genesis has no pinned set", async () => {
         const r = await resolveDotNsAddresses({ runtime: createFakeContractRuntime() });
         expect(r.ok).toBe(false);
