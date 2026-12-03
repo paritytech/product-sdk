@@ -385,6 +385,7 @@ export async function buildLiteAliasBindTx(
 if (import.meta.vitest) {
     const { describe, expect, test, vi } = import.meta.vitest;
     const { blake2b256 } = await import("@parity/product-sdk-utils");
+    const { extrinsicFormat } = await import("@polkadot-api/substrate-bindings");
     const { OLDER_PEOPLE_RUNTIME, peopleRuntimesDeclaring } = await import("./metadata-harness.js");
 
     /** Local hex helpers, deliberately not the ones the code under test uses. */
@@ -530,7 +531,10 @@ if (import.meta.vitest) {
         const length = compactNumber.dec(transaction);
         let offset = compactNumber.enc(length).length;
         expect(transaction.length - offset).toBe(length);
-        expect(transaction[offset]).toBe(0x45);
+        expect(extrinsicFormat.dec(transaction.slice(offset))).toEqual({
+            version: 5,
+            type: "general",
+        });
         const version = transaction[offset + 1];
         offset += 2;
         const slots = pipeline.extensions.map(({ identifier, type }) => {

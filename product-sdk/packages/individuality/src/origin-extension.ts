@@ -357,9 +357,9 @@ if (import.meta.vitest) {
     const PIPELINE = readExtensionPipeline(OLDER_PEOPLE_RUNTIME);
 
     /** Every declared slot except VerifyMultiSignature, as PAPI hands the map over. */
-    function papiExtensions(pipeline: ExtensionPipeline = PIPELINE): PapiSignedExtensions {
+    function papiExtensions(): PapiSignedExtensions {
         return Object.fromEntries(
-            pipeline.extensions
+            PIPELINE.extensions
                 .filter((slot) => slot.identifier !== VERIFY_SIGNATURE)
                 .map((slot, index) => [
                     slot.identifier,
@@ -441,30 +441,30 @@ if (import.meta.vitest) {
     describe.each(peopleRuntimesDeclaring(AS_PERSON))(
         "withOriginExtension on $network",
         ({ metadata }) => {
-            const PIPELINE = readExtensionPipeline(metadata);
+            const pipeline = readExtensionPipeline(metadata);
             const METADATA_HEX = toHex(metadata);
             /** `extra` read back with the chain's own codec for `identifier`. */
             const decodeExtra = (identifier: string, extra: string) =>
-                PIPELINE.codec(PIPELINE.slot(identifier).type)[1](fromHex(extra));
+                pipeline.codec(pipeline.slot(identifier).type)[1](fromHex(extra));
 
             /**
              * A payload holding CheckNonce and CheckMortality, the two slots whose
              * PAPI enhancers read the chain, because the test passes no chain
-             * bindings.
-             * The wrapper and the enhancers fill every other slot.
+             * bindings. The wrapper and the enhancers fill every other slot.
              */
             const payload = (): TxPayloadV1 => ({
                 version: 1,
                 signer: null,
                 callData: "0x3301aa",
-                extensions: PIPELINE.extensions
+                extensions: pipeline.extensions
                     .filter(
                         ({ identifier }) =>
                             identifier === CHECK_NONCE || identifier === "CheckMortality",
                     )
-                    .map(({ identifier }, index) => ({
+                    .map(({ identifier }) => ({
                         id: identifier,
-                        extra: identifier === CHECK_NONCE ? "0x1c" : toHex(Uint8Array.of(index)),
+                        // Nonce 7, and an immortal era.
+                        extra: identifier === CHECK_NONCE ? "0x1c" : "0x00",
                         additionalSigned: "0x",
                     })),
                 txExtVersion: null,
@@ -497,7 +497,7 @@ if (import.meta.vitest) {
                 const { signer, inner } = spySigner();
                 await withOriginExtension(signer, spec(false))(payload(), {}, {} as never, false);
                 const handed = inner.mock.calls[0][0];
-                expect(handed.txExtVersion).toBe(PIPELINE.version);
+                expect(handed.txExtVersion).toBe(pipeline.version);
             });
 
             test("hands over every slot of that pipeline, the person ones filled", async () => {
@@ -506,7 +506,7 @@ if (import.meta.vitest) {
                 const handed = inner.mock.calls[0][0];
                 const byId = Object.fromEntries(handed.extensions.map((e) => [e.id, e]));
                 expect(handed.extensions.map((e) => e.id)).toEqual(
-                    PIPELINE.extensions
+                    pipeline.extensions
                         .map((slot) => slot.identifier)
                         .filter((identifier) => identifier !== VERIFY_SIGNATURE),
                 );
@@ -543,8 +543,8 @@ if (import.meta.vitest) {
                     Uint8Array,
                     PapiSignedExtensions,
                 ];
-                const afterAsPerson = PIPELINE.extensions
-                    .slice(PIPELINE.indexOf(AS_PERSON) + 1)
+                const afterAsPerson = pipeline.extensions
+                    .slice(pipeline.indexOf(AS_PERSON) + 1)
                     .map((slot) => slot.identifier);
                 expect(Object.keys(seen[2])).toEqual(expect.arrayContaining(afterAsPerson));
                 expect(seen[1]).toEqual(Uint8Array.of(0x33, 0x01, 0xaa));
