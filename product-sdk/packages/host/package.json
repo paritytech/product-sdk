@@ -41,6 +41,7 @@
         "polkadot-api": "catalog:"
     },
     "devDependencies": {
+        "@parity/product-sdk-descriptors": "workspace:*",
         "tsup": "catalog:",
         "typescript": "^5.7.0",
         "vitest": "^3.0.0"
