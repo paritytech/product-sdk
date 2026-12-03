@@ -222,7 +222,7 @@ function pipelineExtensions(
 if (import.meta.vitest) {
     const { describe, expect, test, vi } = import.meta.vitest;
     const { fromHex, toHex } = await import("./truapi.js");
-    const { FROZEN_EXTENSIONS, PLAIN_EXTENSIONS, buildRuntimeWithPipelines } = await import(
+    const { FIXTURE_EXTENSIONS, PLAIN_EXTENSIONS, buildRuntimeWithPipelines } = await import(
         "./metadata-harness.js"
     );
     const { Blake2256, compactNumber, extrinsicFormat } = await import(
@@ -231,7 +231,7 @@ if (import.meta.vitest) {
 
     // A runtime whose version 0 declares the plain account extensions and whose
     // version 1 adds VerifyMultiSignature and the origin ones.
-    const PEOPLE = toHex(buildRuntimeWithPipelines({ 0: PLAIN_EXTENSIONS, 1: FROZEN_EXTENSIONS }));
+    const PEOPLE = toHex(buildRuntimeWithPipelines({ 0: PLAIN_EXTENSIONS, 1: FIXTURE_EXTENSIONS }));
     const pipelines = unifyMetadata(decAnyMetadata(PEOPLE)).extrinsic.extensionsByVersion;
     const filledOn = (version: number) =>
         pipelines[version]
@@ -265,11 +265,11 @@ if (import.meta.vitest) {
 
     // A runtime whose version 1 adds one Option-typed extension to the plain
     // pipeline, the way Asset Hub's adds AsPgas.
-    const versionOneOnly = { id: "GameAsInvited", extra: "0x01ab", additionalSigned: "0x" };
+    const versionOneExtension = { id: "GameAsInvited", extra: "0x01ab", additionalSigned: "0x" };
     const VERSION_ONE_EXTENSION_RUNTIME = toHex(
         buildRuntimeWithPipelines({
             0: PLAIN_EXTENSIONS,
-            1: [...PLAIN_EXTENSIONS, versionOneOnly.id],
+            1: [...PLAIN_EXTENSIONS, versionOneExtension.id],
         }),
     );
 
@@ -302,7 +302,7 @@ if (import.meta.vitest) {
             await creator(
                 payloadAt(
                     null,
-                    [...plainExtensions, versionOneOnly],
+                    [...plainExtensions, versionOneExtension],
                     VERSION_ONE_EXTENSION_RUNTIME,
                 ),
                 {},
@@ -310,21 +310,23 @@ if (import.meta.vitest) {
                 false,
             );
             expect(requests[0].txExtVersion).toBe(1);
-            expect(requests[0].extensions).toContainEqual(versionOneOnly);
+            expect(requests[0].extensions).toContainEqual(versionOneExtension);
         });
 
         test("an extension passed as PAPI customSignedExtensions counts as supplied", async () => {
             const { creator, requests } = hostSpy();
             await creator(
                 payloadAt(null, plainExtensions, VERSION_ONE_EXTENSION_RUNTIME),
-                { customSignedExtensions: { [versionOneOnly.id]: { value: undefined } } } as never,
+                {
+                    customSignedExtensions: { [versionOneExtension.id]: { value: undefined } },
+                } as never,
                 noBindings,
                 false,
             );
             expect(requests[0].txExtVersion).toBe(1);
-            expect(requests[0].extensions.find(({ id }) => id === versionOneOnly.id)?.extra).toBe(
-                "0x00",
-            );
+            expect(
+                requests[0].extensions.find(({ id }) => id === versionOneExtension.id)?.extra,
+            ).toBe("0x00");
         });
 
         test("slots the enhancers fill with a default do not lift the version", async () => {
@@ -338,7 +340,9 @@ if (import.meta.vitest) {
                 false,
             );
             expect(requests[0].txExtVersion).toBe(0);
-            expect(requests[0].extensions.map(({ id }) => id)).not.toContain(versionOneOnly.id);
+            expect(requests[0].extensions.map(({ id }) => id)).not.toContain(
+                versionOneExtension.id,
+            );
         });
 
         test("the preferred version is kept when its pipeline carries every supplied extension", async () => {
@@ -448,7 +452,7 @@ if (import.meta.vitest) {
         test("a fee estimate on a pipeline without VerifyMultiSignature is priced as a plain account transaction", async () => {
             const withoutVerify = buildRuntimeWithPipelines({
                 0: PLAIN_EXTENSIONS,
-                1: FROZEN_EXTENSIONS.filter((identifier) => identifier !== "VerifyMultiSignature"),
+                1: FIXTURE_EXTENSIONS.filter((identifier) => identifier !== "VerifyMultiSignature"),
             });
             const payload = payloadAt(1);
             const { creator, requests } = hostSpy();

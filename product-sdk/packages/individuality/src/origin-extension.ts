@@ -347,7 +347,7 @@ if (import.meta.vitest) {
     const { describe, expect, test, vi } = import.meta.vitest;
     const {
         OLDER_PEOPLE_RUNTIME,
-        PINNED_PEOPLE_RUNTIMES,
+        DESCRIPTOR_PEOPLE_RUNTIMES,
         findPeopleRuntimesDeclaring,
         removeExtension,
     } = await import("./metadata-harness.js");
@@ -378,17 +378,17 @@ if (import.meta.vitest) {
          * promise to use there. A network may gain more; losing one fails here,
          * by name.
          */
-        const PROMISED = {
+        const NETWORK_PROMISES = {
             AsPerson: ["paseo", "previewnet", "devnet", "polkadot"],
             PeopleLiteAuth: ["paseo", "previewnet", "devnet", "polkadot"],
             ScoreAsParticipant: ["paseo", "previewnet", "devnet"],
         };
 
-        test.each(Object.entries(PROMISED))(
+        test.each(Object.entries(NETWORK_PROMISES))(
             "still have %s in the pipeline the SDK encodes with",
             (identifier, networks) => {
                 const lacking = networks.filter((network) => {
-                    const runtime = PINNED_PEOPLE_RUNTIMES.find(
+                    const runtime = DESCRIPTOR_PEOPLE_RUNTIMES.find(
                         (pinned) => pinned.network === network,
                     );
                     if (!runtime) return true;

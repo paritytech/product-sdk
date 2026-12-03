@@ -10,18 +10,18 @@ import { readFileSync } from "node:fs";
 import { ENVIRONMENTS } from "@parity/product-sdk-descriptors/stacks";
 import { decAnyMetadata, metadata, unifyMetadata } from "@polkadot-api/substrate-bindings";
 
-const PINNED_METADATA = new URL("../../descriptors/.papi/metadata/", import.meta.url);
+const DESCRIPTOR_METADATA_DIRECTORY = new URL("../../descriptors/.papi/metadata/", import.meta.url);
 
-interface PinnedRuntime {
+interface DescriptorRuntime {
     network: string;
     metadata: Uint8Array;
 }
 
 /** The pinned People runtime of every environment the SDK supports. */
-export const PINNED_PEOPLE_RUNTIMES: PinnedRuntime[] = ENVIRONMENTS.map((network) => ({
+export const DESCRIPTOR_PEOPLE_RUNTIMES: DescriptorRuntime[] = ENVIRONMENTS.map((network) => ({
     network,
     metadata: new Uint8Array(
-        readFileSync(new URL(`${network}_individuality.scale`, PINNED_METADATA)),
+        readFileSync(new URL(`${network}_individuality.scale`, DESCRIPTOR_METADATA_DIRECTORY)),
     ),
 }));
 
@@ -31,8 +31,8 @@ export const PINNED_PEOPLE_RUNTIMES: PinnedRuntime[] = ENVIRONMENTS.map((network
  * stays in, so the tests on it fail. Throws when the pinned runtimes do not
  * declare it, because the SDK then does not have a runtime to sign it on.
  */
-export function findPeopleRuntimesDeclaring(identifier: string): PinnedRuntime[] {
-    const runtimes = PINNED_PEOPLE_RUNTIMES.filter(({ metadata }) =>
+export function findPeopleRuntimesDeclaring(identifier: string): DescriptorRuntime[] {
+    const runtimes = DESCRIPTOR_PEOPLE_RUNTIMES.filter(({ metadata }) =>
         Object.values(unifyMetadata(decAnyMetadata(metadata)).extrinsic.extensionsByVersion).some(
             (pipeline) => pipeline.some((entry) => entry.identifier === identifier),
         ),
@@ -56,19 +56,19 @@ type V16Extrinsic = Extract<
 >["value"]["extrinsic"];
 
 function rewriteExtrinsic(source: Uint8Array, edit: (extrinsic: V16Extrinsic) => void): Uint8Array {
-    const decoded = metadata.dec(source);
-    if (decoded.metadata.tag !== "v16") throw new Error("expected v16 metadata");
-    edit(decoded.metadata.value.extrinsic);
-    return metadata.enc(decoded);
+    const runtimeMetadata = metadata.dec(source);
+    if (runtimeMetadata.metadata.tag !== "v16") throw new Error("expected v16 metadata");
+    edit(runtimeMetadata.metadata.value.extrinsic);
+    return metadata.enc(runtimeMetadata);
 }
 
 export function removeExtension(source: Uint8Array, identifier: string): Uint8Array {
     return rewriteExtrinsic(source, (extrinsic) => {
-        const removed = extrinsic.signedExtensions.findIndex(
+        const removalIndex = extrinsic.signedExtensions.findIndex(
             (entry) => entry.identifier === identifier,
         );
         extrinsic.signedExtensionsByVersion = extrinsic.signedExtensionsByVersion.map(
-            ([version, indices]) => [version, indices.filter((index) => index !== removed)],
+            ([version, indices]) => [version, indices.filter((index) => index !== removalIndex)],
         );
     });
 }

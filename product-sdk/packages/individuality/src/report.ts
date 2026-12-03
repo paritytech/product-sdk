@@ -99,14 +99,14 @@ if (import.meta.vitest) {
     const { getChecksumBuilder, getDynamicBuilder, getLookupFn } = await import(
         "@polkadot-api/metadata-builders"
     );
-    const { PINNED_PEOPLE_RUNTIMES } = await import("./metadata-harness.js");
+    const { DESCRIPTOR_PEOPLE_RUNTIMES } = await import("./metadata-harness.js");
 
     /**
      * The pinned People runtimes whose Game pallet has a `report` call, each
      * with its call builder and a chain that encodes calls with it, the way
      * PAPI would. Throws when none has the call.
      */
-    const GAME_RUNTIMES = PINNED_PEOPLE_RUNTIMES.flatMap(({ network, metadata }) => {
+    const GAME_RUNTIMES = DESCRIPTOR_PEOPLE_RUNTIMES.flatMap(({ network, metadata }) => {
         const lookup = getLookupFn(unifyMetadata(decAnyMetadata(metadata)));
         // null when the runtime has no Game pallet or no report call.
         if (getChecksumBuilder(lookup).buildCall("Game", "report") === null) return [];

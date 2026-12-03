@@ -12,7 +12,7 @@ import { readFileSync } from "node:fs";
 import { decAnyMetadata, metadata, unifyMetadata } from "@polkadot-api/substrate-bindings";
 
 /** The frozen People runtime people-paseo 2004003, kept by the individuality package. */
-const FROZEN_PEOPLE = new Uint8Array(
+const FIXTURE_RUNTIME = new Uint8Array(
     readFileSync(
         new URL("../../individuality/fixtures/people-paseo-2004003.scale", import.meta.url),
     ),
@@ -34,8 +34,8 @@ export const PLAIN_EXTENSIONS = [
 ] as const;
 
 /** Every extension the frozen runtime declares, in its encoding order. */
-export const FROZEN_EXTENSIONS = unifyMetadata(
-    decAnyMetadata(FROZEN_PEOPLE),
+export const FIXTURE_EXTENSIONS = unifyMetadata(
+    decAnyMetadata(FIXTURE_RUNTIME),
 ).extrinsic.extensionsByVersion[0]!.map(({ identifier }) => identifier);
 
 /**
@@ -45,9 +45,9 @@ export const FROZEN_EXTENSIONS = unifyMetadata(
 export function buildRuntimeWithPipelines(
     pipelines: Record<number, readonly string[]>,
 ): Uint8Array {
-    const decoded = metadata.dec(FROZEN_PEOPLE);
-    if (decoded.metadata.tag !== "v16") throw new Error("expected v16 metadata");
-    const extrinsic = decoded.metadata.value.extrinsic;
+    const runtimeMetadata = metadata.dec(FIXTURE_RUNTIME);
+    if (runtimeMetadata.metadata.tag !== "v16") throw new Error("expected v16 metadata");
+    const extrinsic = runtimeMetadata.metadata.value.extrinsic;
     const indexOf = (identifier: string) => {
         const index = extrinsic.signedExtensions.findIndex(
             (entry) => entry.identifier === identifier,
@@ -59,5 +59,5 @@ export function buildRuntimeWithPipelines(
     extrinsic.signedExtensionsByVersion = Object.entries(pipelines).map(
         ([version, identifiers]) => [Number(version), identifiers.map(indexOf)],
     );
-    return metadata.enc(decoded);
+    return metadata.enc(runtimeMetadata);
 }

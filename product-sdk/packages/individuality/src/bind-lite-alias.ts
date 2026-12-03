@@ -497,7 +497,7 @@ if (import.meta.vitest) {
      * the chain's own codec reads it back. A slot not listed carries None or
      * unit.
      */
-    const EXPECTED_EXTRAS: Record<string, unknown> = {
+    const EXTRA_BY_SLOT: Record<string, unknown> = {
         // Disabled leaves the origin None for PeopleLiteAuth to change.
         VerifyMultiSignature: { type: "Disabled", value: undefined },
         PeopleLiteAuth: {
@@ -514,7 +514,7 @@ if (import.meta.vitest) {
     };
 
     /** The implicit each slot signs, by identifier; a slot not listed here does not sign anything. */
-    const EXPECTED_IMPLICITS: Record<string, Uint8Array> = {
+    const IMPLICIT_BY_SLOT: Record<string, Uint8Array> = {
         CheckSpecVersion: u32le(SPEC_VERSION),
         CheckTxVersion: u32le(TX_VERSION),
         CheckGenesis: bytes(GENESIS),
@@ -542,9 +542,9 @@ if (import.meta.vitest) {
         const slots = pipeline.extensions.map(({ identifier, type }) => {
             const [encode, decode] = pipeline.codec(type);
             const value = decode(transaction.slice(offset));
-            const encoded = encode(value);
-            offset += encoded.length;
-            return { identifier, value, encoded };
+            const slotBytes = encode(value);
+            offset += slotBytes.length;
+            return { identifier, value, slotBytes };
         });
         return { version, slots, callData: transaction.slice(offset) };
     }
@@ -566,7 +566,7 @@ if (import.meta.vitest) {
                     Object.fromEntries(
                         pipeline.extensions.map(({ identifier }) => [
                             identifier,
-                            EXPECTED_EXTRAS[identifier],
+                            EXTRA_BY_SLOT[identifier],
                         ]),
                     ),
                 );
@@ -592,10 +592,10 @@ if (import.meta.vitest) {
                             concatBytes(
                                 Uint8Array.of(pipeline.version),
                                 CALL_DATA,
-                                ...after.map(({ encoded }) => encoded),
+                                ...after.map(({ slotBytes }) => slotBytes),
                                 ...after.map(
                                     ({ identifier }) =>
-                                        EXPECTED_IMPLICITS[identifier] ?? new Uint8Array(),
+                                        IMPLICIT_BY_SLOT[identifier] ?? new Uint8Array(),
                                 ),
                             ),
                         ),

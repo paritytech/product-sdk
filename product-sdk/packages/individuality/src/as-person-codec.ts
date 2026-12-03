@@ -358,7 +358,7 @@ if (import.meta.vitest) {
     const { describe, expect, test } = import.meta.vitest;
     const {
         OLDER_PEOPLE_RUNTIME,
-        PINNED_PEOPLE_RUNTIMES,
+        DESCRIPTOR_PEOPLE_RUNTIMES,
         findPeopleRuntimesDeclaring,
         removeExtension,
     } = await import("./metadata-harness.js");
@@ -376,32 +376,39 @@ if (import.meta.vitest) {
     const CONTEXT_HEX = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20";
     const PROOF = Uint8Array.from([0xaa, 0xbb, 0xcc]);
 
-    describe.each(PINNED_PEOPLE_RUNTIMES)("readExtensionPipeline on $network", ({ metadata }) => {
-        const declared = unifyMetadata(decAnyMetadata(metadata)).extrinsic.extensionsByVersion;
-        const pipeline = readExtensionPipeline(metadata);
+    describe.each(DESCRIPTOR_PEOPLE_RUNTIMES)(
+        "readExtensionPipeline on $network",
+        ({ metadata }) => {
+            const pipelinesByVersion = unifyMetadata(decAnyMetadata(metadata)).extrinsic
+                .extensionsByVersion;
+            const pipeline = readExtensionPipeline(metadata);
 
-        test("reads the highest pipeline version the chain declares", () => {
-            expect(pipeline.version).toBe(Math.max(...Object.keys(declared).map(Number)));
-        });
-
-        test("lists that version's extensions in the order the chain declares them", () => {
-            expect(pipeline.extensions).toEqual(
-                declared[pipeline.version].map((entry) => ({
-                    identifier: entry.identifier,
-                    type: entry.type,
-                    implicit: entry.additionalSigned,
-                })),
-            );
-        });
-
-        test("finds each extension at its own position", () => {
-            for (const [index, slot] of pipeline.extensions.entries()) {
-                expect([pipeline.indexOf(slot.identifier), pipeline.slot(slot.identifier)]).toEqual(
-                    [index, slot],
+            test("reads the highest pipeline version the chain declares", () => {
+                expect(pipeline.version).toBe(
+                    Math.max(...Object.keys(pipelinesByVersion).map(Number)),
                 );
-            }
-        });
-    });
+            });
+
+            test("lists that version's extensions in the order the chain declares them", () => {
+                expect(pipeline.extensions).toEqual(
+                    pipelinesByVersion[pipeline.version].map((entry) => ({
+                        identifier: entry.identifier,
+                        type: entry.type,
+                        implicit: entry.additionalSigned,
+                    })),
+                );
+            });
+
+            test("finds each extension at its own position", () => {
+                for (const [index, slot] of pipeline.extensions.entries()) {
+                    expect([
+                        pipeline.indexOf(slot.identifier),
+                        pipeline.slot(slot.identifier),
+                    ]).toEqual([index, slot]);
+                }
+            });
+        },
+    );
 
     describe("readExtensionPipeline", () => {
         test("reads version 0 from a runtime that declares only that version", () => {
@@ -572,7 +579,7 @@ if (import.meta.vitest) {
         },
     );
 
-    describe.each(PINNED_PEOPLE_RUNTIMES)("decodeCheckNonce on $network", ({ metadata }) => {
+    describe.each(DESCRIPTOR_PEOPLE_RUNTIMES)("decodeCheckNonce on $network", ({ metadata }) => {
         const pipeline = readExtensionPipeline(metadata);
         const encodeNonce = (nonce: number) =>
             pipeline.codec(pipeline.slot("CheckNonce").type)[0](nonce);
