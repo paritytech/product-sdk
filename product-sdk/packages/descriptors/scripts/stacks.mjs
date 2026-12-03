@@ -1,7 +1,7 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Writes `stacks/generated/index.js` from the signed stack copies in `.trinity/`,
+ * Writes `stacks/generated/values.js` from the signed stack copies in `.trinity/`,
  * which `trinity-stack add` and `trinity-stack update` manage, as the module
  * `trinity-stack generate` bundles them in: per environment,
  * each chain's genesis hash, the Bulletin RPCs, the TLD and the dotNS addresses,
@@ -151,42 +151,22 @@ function literalType(value, indent = "") {
     return JSON.stringify(value);
 }
 
-/**
- * Writes `<file>.js` and `<file>.d.ts`: one `const` export for each entry of
- * `exports`, then the code and declarations in `extra`.
- */
-async function writeModule(file, exports, extra = { js: "", dts: "" }) {
+/** Writes `values.js` and `values.d.ts`, one `const` export for each entry of `exports`. */
+async function writeValues(exports) {
     const entries = Object.entries(exports);
     await writeFile(
-        join(OUT_DIR, `${file}.js`),
+        join(OUT_DIR, "values.js"),
         HEADER +
             entries
                 .map(([name, { value }]) => `export const ${name} = ${JSON.stringify(value, null, 4)};\n`)
-                .join("") +
-            extra.js,
+                .join(""),
     );
     await writeFile(
-        join(OUT_DIR, `${file}.d.ts`),
+        join(OUT_DIR, "values.d.ts"),
         HEADER +
-            entries.map(([name, { type }]) => `export declare const ${name}: ${type};\n`).join("") +
-            extra.dts,
+            entries.map(([name, { type }]) => `export declare const ${name}: ${type};\n`).join(""),
     );
 }
-
-const ENVIRONMENT_OF_GENESIS = {
-    js: `
-/** The environment whose stack lists \`genesisHash\` for \`role\`, in any letter case. */
-export function environmentOfGenesis(role, genesisHash) {
-    const hash = genesisHash.toLowerCase();
-    return ENVIRONMENTS.find((environment) => STACK_GENESIS[environment][role] === hash);
-}
-`,
-    dts: `export type Environment = (typeof ENVIRONMENTS)[number];
-export type StackRole = keyof (typeof STACK_GENESIS)[Environment];
-/** The environment whose stack lists \`genesisHash\` for \`role\`, in any letter case. */
-export declare function environmentOfGenesis(role: StackRole, genesisHash: string): Environment | undefined;
-`,
-};
 
 /** `{ value, type }` for the `field` of every environment, keyed by environment. */
 function byEnvironment(values, field) {
@@ -210,7 +190,7 @@ try {
         STACK_TLDS: byEnvironment(values, "tld"),
         STACK_DOTNS: byEnvironment(values, "dotns"),
     };
-    await writeModule("index", exports, ENVIRONMENT_OF_GENESIS);
+    await writeValues(exports);
     console.log(`✓ stacks verified and written for ${Object.keys(values).join(", ")}`);
 } catch (error) {
     console.error(error instanceof Error ? error.message : error);

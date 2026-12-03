@@ -7,8 +7,8 @@
     "sideEffects": false,
     "exports": {
         "./stacks": {
-            "types": "./stacks/generated/index.d.ts",
-            "import": "./stacks/generated/index.js"
+            "types": "./stacks/index.d.ts",
+            "import": "./stacks/index.js"
         },
         "./stacks/signed": {
             "types": "./.trinity/index.d.ts",
@@ -80,6 +80,8 @@
         "chains/*/generated/dist/**/*.js",
         "chains/*/generated/dist/**/*.d.ts",
         "chains/*/.papi/**/*",
+        "stacks/index.js",
+        "stacks/index.d.ts",
         "stacks/generated/*",
         ".trinity/index.js",
         ".trinity/index.d.ts"
