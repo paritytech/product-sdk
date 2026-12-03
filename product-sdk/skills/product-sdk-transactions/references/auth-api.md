@@ -21,7 +21,7 @@ interface AuthConfig {
   dappId: string;          // the CLI's own id; names its storage dir ~/.polkadot-apps/<dappId>
   productId: string;       // dotNS id, e.g. "my-cli.dot"; derives the product account (//product//{productId}/{index})
   derivationIndex: number; // 0 = default product account
-  network?: TerminalNetworkOption; // default "paseo-next-v2"; a TerminalNetworks name, a TerminalNetwork, or a stack link, descriptor URL or file
+  network?: TerminalNetworkOption; // default "paseo-next-v2"; a TerminalNetworks name, a TerminalNetwork, or a polkadotapp:// stack link, https:// descriptor URL or file
   storageDir?: string;     // default ~/.polkadot-apps/<dappId>; the session lives in its core/ and product/
   approvals?: TerminalApprovals; // answers the core's approval prompts; default approves them
 }
