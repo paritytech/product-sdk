@@ -1,10 +1,16 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 import type { getChainAPI } from "@parity/product-sdk-chain-client";
-import type { HonourChain } from "@parity/product-sdk-reputation";
+import type { HonourChain, HonourTalliesChain } from "@parity/product-sdk-reputation";
 import { expect, test } from "vitest";
 import type { WithoutPallets } from "../contract-harness.js";
-import { createAttestationClient, readHonourTally } from "./index.js";
+import {
+    createAttestationClient,
+    honourSubjectId,
+    MAX_HONOUR_TALLY_READ_IDS,
+    readHonourTallies,
+    readHonourTally,
+} from "./index.js";
 
 type Assert<T extends true> = T;
 type PaseoClient = Awaited<ReturnType<typeof getChainAPI<"paseo">>>;
@@ -14,6 +20,9 @@ type PreviewnetHonour = Assert<PreviewnetClient extends HonourChain ? true : fal
 // The negative control: a paseo client with the Honour pallet taken out.
 type ClientWithoutHonour = WithoutPallets<PaseoClient, "individuality", "Honour">;
 type RejectMissingPallet = Assert<ClientWithoutHonour extends HonourChain ? false : true>;
+type PaseoHonourTallies = Assert<PaseoClient extends HonourTalliesChain ? true : false>;
+type PreviewnetHonourTallies = Assert<PreviewnetClient extends HonourTalliesChain ? true : false>;
+type RejectMissingTallies = Assert<ClientWithoutHonour extends HonourTalliesChain ? false : true>;
 type TallyValue = Awaited<
     ReturnType<PaseoClient["individuality"]["query"]["Honour"]["Tally"]["getValue"]>
 >;
@@ -28,4 +37,7 @@ type TallyIsOptionalNumber = Assert<
 test("the reputation subpath exports the client and read functions", () => {
     expect(createAttestationClient).toBeTypeOf("function");
     expect(readHonourTally).toBeTypeOf("function");
+    expect(readHonourTallies).toBeTypeOf("function");
+    expect(honourSubjectId).toBeTypeOf("function");
+    expect(MAX_HONOUR_TALLY_READ_IDS).toBe(1000);
 });
