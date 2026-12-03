@@ -257,7 +257,7 @@ const authClient = createAuthClient({
   dappId: "playground",              // the CLI's id; the session lives in ~/.polkadot-apps/playground/{core,product}
   productId: "playground.dot",       // dotNS id the CLI acts as; derives the product account
   derivationIndex: 0,                // 0 = default product account
-  network: "paseo-next-v2",          // optional; the default. Or a TerminalNetworks entry / custom network
+  network: "paseo-next-v2",          // optional; the default. Or another TerminalNetworks name, a stack link, descriptor URL or file
 });
 
 // 2. Get a transaction creator: the dev SURI if provided, else the persisted QR session.

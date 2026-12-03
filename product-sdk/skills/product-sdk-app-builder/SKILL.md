@@ -143,7 +143,7 @@ node dist/index.js # Run the app
 
 | | `getChainAPI` (Preset) | `createChainClient` (BYOD) |
 |---|---|---|
-| **When** | Known environments (paseo, polkadot, kusama) | Custom chains or a subset of chains |
+| **When** | Known environments (polkadot, paseo, previewnet, devnet) | Custom chains or a subset of chains |
 | **Descriptors** | Built-in, lazy-loaded | You import and provide them |
 | **Chains** | Always assetHub + bulletin + individuality | Any combination you choose |
 | **Bundle size** | Slightly larger (all 3 chains loaded) | Minimal (only what you import) |
@@ -161,19 +161,20 @@ Both return the same `ChainClient` type with `.raw` access for advanced use (e.g
 
 See [references/chains.md](references/chains.md) for full details.
 
-> **WARNING:** Only the `"paseo"` environment is currently available. Using `"polkadot"` or `"kusama"` will throw an error.
-
 | Environment | Asset Hub | Bulletin | Individuality |
 |-------------|-----------|----------|---------------|
-| **paseo** (testnet) | Yes | Yes | Yes |
-| polkadot (mainnet) | Planned | Planned | Planned |
-| kusama (canary) | Planned | Planned | Planned |
+| **polkadot** (mainnet) | Yes | Yes | Yes, without the testnet-only pallets |
+| **paseo** (Paseo Next v2) | Yes | Yes | Yes |
+| **previewnet** (a step ahead of paseo) | Yes | Yes | Yes |
+| **devnet** (public Paseo testnet) | Yes | Yes | Yes |
+
+> **Polkadot People runs no `Game`, `Score`, `Airdrop`, `PeopleAirdrops` or `ProofOfInk` pallet.** `getChainAPI("polkadot")` is typed from Polkadot's own descriptors, so an individuality read that needs one of them does not compile against it, and at runtime such a read fails with `IndividualityChainEntryError`, naming the entry and the network.
 
 ## Common Mistakes
 
 1. **Missing `polkadot-api`** — It's a peer dependency of `@parity/product-sdk-descriptors`. Always install it.
 2. **Barrel import of descriptors** — Use `@parity/product-sdk-descriptors/paseo-bulletin`, NOT `@parity/product-sdk-descriptors`.
-3. **Using unavailable environments** — Only `"paseo"` works. `"polkadot"` and `"kusama"` throw.
+3. **Calling testnet-only individuality reads on polkadot** — the game, score and airdrop reads need pallets Polkadot People does not run; they do not compile against a `getChainAPI("polkadot")` client.
 4. **Forgetting `await`** — `getChainAPI()` and `createChainClient()` return a Promise. Always `await` it.
 5. **Not cleaning up** — Call `client.destroy()` when done to give back its hold on each chain, or `destroyAll()` to close every chain.
 6. **Using `api.contracts`** — There is no `.contracts` property on chain clients. Create ContractRuntime yourself: `createContractRuntime(client.raw.assetHub, { atBest: true })`, or use `ContractManager.fromClient()` for convenience.

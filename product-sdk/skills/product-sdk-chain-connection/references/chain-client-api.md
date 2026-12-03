@@ -14,7 +14,7 @@ async function getChainAPI<E extends Environment>(env: E): Promise<ChainClient<P
 ```
 
 **Parameters:**
-- `env` - Environment name: `"paseo"`, `"devnet"`, `"polkadot"`, or `"kusama"`. Omit it to
+- `env` - Environment name: `"polkadot"`, `"paseo"`, `"previewnet"` or `"devnet"`. Omit it to
   derive the environment from the host, by matching the host's asset hub genesis hash
   against the bundled descriptors. The zero-arg form is the recommended path inside a
   container; it is typed with the `"paseo"` shape, while the descriptors loaded at
@@ -23,7 +23,6 @@ async function getChainAPI<E extends Environment>(env: E): Promise<ChainClient<P
 **Returns:** A `ChainClient` with typed APIs for all chains in the environment.
 
 **Throws:**
-- If the environment is not yet available (`"paseo"` and `"devnet"` are live today).
 - `EnvironmentMismatchError` if the explicit environment is not the one the host runs.
 - `GenesisMismatchError` if a bundled descriptor's genesis hash disagrees with the host,
   for example after a testnet reset with a stale descriptor bundle.
@@ -205,7 +204,7 @@ const existentialDeposit = client.assetHub.constants.Balances.ExistentialDeposit
 ### Environment
 
 ```typescript
-type Environment = "polkadot" | "kusama" | "paseo" | "devnet";
+type Environment = "polkadot" | "paseo" | "previewnet" | "devnet";
 ```
 
 ### ChainMap

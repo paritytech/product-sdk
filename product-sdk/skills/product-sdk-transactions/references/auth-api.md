@@ -21,14 +21,18 @@ interface AuthConfig {
   dappId: string;          // the CLI's own id; names its storage dir ~/.polkadot-apps/<dappId>
   productId: string;       // dotNS id, e.g. "my-cli.dot"; derives the product account (//product//{productId}/{index})
   derivationIndex: number; // 0 = default product account
-  network?: TerminalNetworkName | TerminalNetwork; // default "paseo-next-v2", or an entry of TerminalNetworks
+  network?: TerminalNetworkOption; // default "paseo-next-v2"; a TerminalNetworks name, a TerminalNetwork, or a stack link, descriptor URL or file
   storageDir?: string;     // default ~/.polkadot-apps/<dappId>; the session lives in its core/ and product/
   approvals?: TerminalApprovals; // answers the core's approval prompts; default approves them
 }
 ```
 
 `productId` must be a dotNS id (ending in `.dot`, `.paseo` or `.testnet`) or `localhost`;
-the core refuses any other id. `TerminalNetworks`, `TerminalNetwork`, `TerminalNetworkName`
+the core refuses any other id. `TerminalNetworks` offers the known signed stacks
+`paseo-next-v2`, `previewnet`, `pcf-devnet` and `polkadot`. A `TerminalNetwork` is
+`{ stack: { pointer, descriptor } }`, a signed Trinity stack; the core runs only signed
+stacks, so a descriptor URL or file must be signed by one of the known stacks.
+`TerminalNetworks`, `TerminalNetwork`, `TerminalNetworkName`, `TerminalNetworkOption`
 and `TerminalApprovals` come from `@parity/product-sdk-terminal`.
 
 ### `AuthClient`

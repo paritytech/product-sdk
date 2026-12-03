@@ -167,19 +167,19 @@ Container-only -- same semantics as `queryBytes`.
 ### `CloudStorageEnvironment`
 
 ```ts
-type CloudStorageEnvironment = "paseo" | "devnet"   // keyof typeof CloudStorageNetworks
+type CloudStorageEnvironment = "polkadot" | "paseo" | "previewnet" | "devnet"   // keyof typeof CloudStorageNetworks
 ```
 
-The `environment` shorthand accepted by `create(...)`. `"paseo"` (Paseo Next v2) and `"devnet"` (public Paseo testnet) are both currently available.
+The `environment` shorthand accepted by `create(...)`: `"polkadot"`, `"paseo"` (Paseo Next v2), `"previewnet"` and `"devnet"` (public Paseo testnet).
 
 ### `Environment`
 
 ```ts
 // re-exported from @parity/product-sdk-chain-client
-type Environment = "polkadot" | "kusama" | "paseo" | "devnet"
+type Environment = "polkadot" | "paseo" | "previewnet" | "devnet"
 ```
 
-Broader chain-client union; `getChainAPI("polkadot" | "kusama")` currently throws "not yet available".
+The chain-client environments; `CloudStorageEnvironment` has the same members.
 
 ### `CreateCloudStorageClientOptions`
 
