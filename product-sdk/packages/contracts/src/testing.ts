@@ -125,6 +125,12 @@ export interface CreateFakeContractRuntimeOptions {
     onQuery?: (call: DecodedContractCall) => unknown;
     /** Called with the extrinsic `.tx()` / `.prepare()` builds. */
     onCall?: (call: BuiltContractCall) => void;
+    /**
+     * The genesis hash `api.query.System.BlockHash.getValue(0)` answers, as a
+     * real chain's API does, so code that tells networks apart by genesis can
+     * run against the fake. Omitted, the fake has no `System` storage.
+     */
+    genesisHash?: string;
 }
 
 /**
@@ -200,7 +206,12 @@ export function createFakeContractRuntime(
                 map_account: () => ({}) as unknown as SubmittableTransaction,
             },
         },
-        query: { Revive: { OriginalAccount: { getValue: async () => undefined } } },
+        query: {
+            Revive: { OriginalAccount: { getValue: async () => undefined } },
+            ...(options?.genesisHash !== undefined && {
+                System: { BlockHash: { getValue: async () => options.genesisHash } },
+            }),
+        } as ReviveTypedApi["query"],
         apis: {
             ReviveApi: {
                 // Same signature as dryRunCall (it ignores the 7th `options` arg).
@@ -277,6 +288,20 @@ if (import.meta.vitest) {
             expect(res.success).toBe(true);
             if (res.success) expect(res.value).toBe(1000n);
             expect(runtime.calls[0]?.functionName).toBe("balanceOf");
+        });
+
+        test("answers System.BlockHash(0) with the genesis hash it was given, and has no System without one", async () => {
+            const genesisHash = `0x${"ab".repeat(32)}`;
+            type GenesisApi = {
+                query: { System?: { BlockHash: { getValue(block: number): Promise<string> } } };
+            };
+            const withGenesis = createFakeContractRuntime({ genesisHash })
+                .api as unknown as GenesisApi;
+            const without = createFakeContractRuntime().api as unknown as GenesisApi;
+            expect([
+                await withGenesis.query.System?.BlockHash.getValue(0),
+                without.query.System,
+            ]).toEqual([genesisHash, undefined]);
         });
 
         test("query surfaces a revert as success:false", async () => {
