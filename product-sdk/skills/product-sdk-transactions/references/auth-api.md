@@ -27,13 +27,7 @@ interface AuthConfig {
 }
 ```
 
-`productId` must be a dotNS id (ending in `.dot`, `.paseo` or `.testnet`) or `localhost`;
-the core refuses any other id. `TerminalNetworks` offers the known signed stacks
-`paseo-next-v2`, `previewnet`, `pcf-devnet` and `polkadot`. A `TerminalNetwork` is
-`{ stack: { pointer, descriptor } }`, a signed Trinity stack; the core runs only signed
-stacks, so a descriptor URL or file must be signed by one of the known stacks.
-`TerminalNetworks`, `TerminalNetwork`, `TerminalNetworkName`, `TerminalNetworkOption`
-and `TerminalApprovals` come from `@parity/product-sdk-terminal`.
+`productId` must be a dotNS id (ending in `.dot`, `.paseo` or `.testnet`) or `localhost`; the core rejects any other id. `TerminalNetworks` offers the known signed stacks `paseo-next-v2`, `previewnet`, `pcf-devnet` and `polkadot`. A `TerminalNetwork` is `{ stack: { pointer, descriptor } }`, a signed Trinity stack; the core runs only signed stacks, so a descriptor URL or file must be signed by one of the known stacks. `TerminalNetworks`, `TerminalNetwork`, `TerminalNetworkName`, `TerminalNetworkOption` and `TerminalApprovals` come from `@parity/product-sdk-terminal`.
 
 ### `AuthClient`
 
