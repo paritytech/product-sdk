@@ -1,6 +1,6 @@
 {
     "name": "@parity/product-sdk-errors",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "description": "The SdkError marker and the runtime entry error parser shared across the @parity/product-sdk family",
     "type": "module",
     "sideEffects": false,
