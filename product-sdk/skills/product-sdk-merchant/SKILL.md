@@ -16,8 +16,10 @@ description: >
 1. `generatePaymentKeypair()` makes a fresh X25519 keypair for this payment. Keep the private key until the payment arrives. Never reuse a keypair.
 2. `buildPaymentLink({ id, amount, publicKey, name? })` returns the link to show as a QR code. `id` is letters and digits only. `amount` goes through `parseAmount`.
 3. Subscribe to `paymentTopic(id)` on the Statement Store, with `@parity/product-sdk-statement-store` in a product or a node RPC on a server.
-4. For each statement, call `decryptPayment({ privateKey, data })`. Skip statements that throw `PaymentFormatError` or `PaymentDecryptError`: anyone who saw the link can publish to the topic.
-5. Accept the payment only when `payment.id === id` and `payment.amount` equals the link's amount exactly. Then collect `payment.coins` (64-byte sr25519 coin secrets), for example with the host's `paymentTopUp` from Coins.
+4. For each statement, call `decryptPayment({ privateKey, data })`. Skip statements that throw `PaymentFormatError` or `PaymentDecryptError`: anyone who saw the link can publish to the topic. Decoding is bounded and strict, and refuses more than `MAX_COINS_PER_PAYMENT` (128) coins unless you pass `maxCoins`.
+5. Accept the payment only when `payment.id === id` and `payment.amount` equals the link's amount exactly, and refuse duplicate or zero coins. Then collect `payment.coins` (64-byte sr25519 coin secrets), for example with the host's `paymentTopUp` from Coins.
+
+If you store only a payment's private key, `paymentPublicKey(privateKey)` rebuilds its public key for the link.
 
 ```ts
 import {

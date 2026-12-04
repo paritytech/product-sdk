@@ -12,6 +12,7 @@ import { describe, expect, it } from "vitest";
 import { AmountError, parseAmount } from "./amount.js";
 import { encodePaymentDataV1, PaymentFormatError } from "./codec.js";
 import { aeadKey, decryptPayment, encryptPayment, PaymentDecryptError } from "./encryption.js";
+import { paymentPublicKey } from "./keys.js";
 import { buildPaymentLink, paymentTopic } from "./link.js";
 import vectors from "./vectors/v1.json" with { type: "json" };
 
@@ -64,6 +65,31 @@ describe("merchant side opens it", () => {
             ...payment,
             coins: cheque.payload.coins,
         });
+    });
+
+    it("recomputes the merchant public key from the stored private key", () => {
+        expect(bytesToHex(paymentPublicKey(merchantPrivateKey))).toBe(cheque.inputs.merchantPubKey);
+    });
+
+    it("opens a payment framed by hand and encrypted with OpenSSL", () => {
+        // From Counter's regression suite: framed without this package's encoder.
+        const data = hexToBytes(
+            "dd010b0b0b0b0b0b0b0b0b0b0b0b6e974553ec357fb8d21ffde654dbb5ea0d208e5fb3b348f398b11d34a703aaca3e0970bbdaa9994127ac34938a84b098b7307f3e77c9382c6df4067b43eb0af85c6e0c808f6399c497a6c8e353bd46409a5a61f52c270e0a71b15a88a51aea2e7061377994adacf5acba4b13be4feaeaf204c7fd3358fc9c00721881d174278128227ec674f37f7fe97b6d",
+        );
+        const opened = decryptPayment({ privateKey: new Uint8Array(32).fill(5), data });
+        expect(opened.id).toBe("Counter42");
+        expect(opened.amount).toBe("12.34");
+        expect(opened.coins.map(bytesToHex)).toEqual(["03".repeat(64)]);
+    });
+
+    it("passes maxCoins through to the decoder", () => {
+        const data = hexToBytes(cheque.wire.envelopeBytes);
+        expect(
+            decryptPayment({ privateKey: merchantPrivateKey, data, maxCoins: 3 }).coins,
+        ).toHaveLength(3);
+        expect(() => decryptPayment({ privateKey: merchantPrivateKey, data, maxCoins: 2 })).toThrow(
+            PaymentFormatError,
+        );
     });
 
     it.each(vectors.decryptFailures)("refuses: $name", (failure) => {

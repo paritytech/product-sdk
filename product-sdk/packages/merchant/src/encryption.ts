@@ -15,6 +15,7 @@ import { x25519 } from "@noble/curves/ed25519";
 import { chachaDecrypt, deriveKey, randomBytes } from "@parity/product-sdk-crypto";
 
 import {
+    type DecodePaymentOptions,
     decodeEncryptedPaymentV1,
     decodePaymentDataV1,
     encodeEncryptedPaymentV1,
@@ -33,7 +34,7 @@ export class PaymentDecryptError extends Error {
 }
 
 /** What {@link decryptPayment} needs. */
-export interface DecryptPaymentParams {
+export interface DecryptPaymentParams extends DecodePaymentOptions {
     /** The payment's X25519 private key, from {@link generatePaymentKeypair}. */
     privateKey: Uint8Array;
     /** The statement's data field. */
@@ -43,25 +44,36 @@ export interface DecryptPaymentParams {
 /**
  * Open the payment the App published for one of your links. Check that
  * `payment.id` and `payment.amount` match the link before collecting the coins:
- * anyone who has seen the link can publish to its topic.
+ * anyone who has seen the link can publish to its topic. The derived key and
+ * the decrypted bytes are zeroed before this returns; the returned coins are
+ * copies the caller owns.
  *
- * @throws {PaymentFormatError} If the data is not a payment.
+ * @throws {PaymentFormatError} If the data is not a payment, or carries more than `maxCoins` coins.
  * @throws {PaymentDecryptError} If the data was not encrypted for this key.
  */
 export function decryptPayment(params: DecryptPaymentParams): PaymentDataV1 {
     const envelope = decodeEncryptedPaymentV1(params.data);
-    const key = aeadKey(params.privateKey, envelope.ephemeralPublicKey);
     const blob = envelope.encryptedData;
     if (blob.length < NONCE_BYTES + TAG_BYTES) {
         throw new PaymentDecryptError(`encryptedData too short (got ${blob.length} bytes)`);
     }
-    let plaintext: Uint8Array;
+    const key = aeadKey(params.privateKey, envelope.ephemeralPublicKey);
+    let plaintext: Uint8Array | undefined;
     try {
-        plaintext = chachaDecrypt(blob.subarray(NONCE_BYTES), key, blob.subarray(0, NONCE_BYTES));
-    } catch (cause) {
-        throw new PaymentDecryptError("ChaCha20-Poly1305 authentication failed", { cause });
+        try {
+            plaintext = chachaDecrypt(
+                blob.subarray(NONCE_BYTES),
+                key,
+                blob.subarray(0, NONCE_BYTES),
+            );
+        } catch (cause) {
+            throw new PaymentDecryptError("ChaCha20-Poly1305 authentication failed", { cause });
+        }
+        return decodePaymentDataV1(plaintext, { maxCoins: params.maxCoins });
+    } finally {
+        key.fill(0);
+        plaintext?.fill(0);
     }
-    return decodePaymentDataV1(plaintext);
 }
 
 /** What {@link encryptPayment} needs. */
@@ -107,5 +119,9 @@ export function aeadKey(privateKey: Uint8Array, peerPublicKey: Uint8Array): Uint
             cause,
         });
     }
-    return deriveKey(sharedSecret, EMPTY, EMPTY);
+    try {
+        return deriveKey(sharedSecret, EMPTY, EMPTY);
+    } finally {
+        sharedSecret.fill(0);
+    }
 }

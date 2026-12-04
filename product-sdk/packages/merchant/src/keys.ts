@@ -18,5 +18,18 @@ export interface PaymentKeypair {
 /** Make a fresh keypair for one payment. Never reuse it for another. */
 export function generatePaymentKeypair(): PaymentKeypair {
     const privateKey = x25519.utils.randomPrivateKey();
-    return { privateKey, publicKey: x25519.getPublicKey(privateKey) };
+    return { privateKey, publicKey: paymentPublicKey(privateKey) };
+}
+
+/**
+ * The public key of a payment's private key, for rebuilding its link from a
+ * stored private key.
+ *
+ * @throws If the private key is not 32 bytes.
+ */
+export function paymentPublicKey(privateKey: Uint8Array): Uint8Array {
+    if (privateKey.length !== X25519_KEY_BYTES) {
+        throw new Error(`private key must be ${X25519_KEY_BYTES} bytes (got ${privateKey.length})`);
+    }
+    return x25519.getPublicKey(privateKey);
 }

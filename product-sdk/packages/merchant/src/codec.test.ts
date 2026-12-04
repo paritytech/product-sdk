@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from "vitest";
 
+import { hexToBytes } from "@parity/product-sdk-crypto";
+
 import {
     decodeEncryptedPaymentV1,
     decodePaymentDataV1,
     encodeEncryptedPaymentV1,
     encodePaymentDataV1,
+    MAX_COINS_PER_PAYMENT,
     type PaymentDataV1,
     PaymentFormatError,
 } from "./codec.js";
@@ -88,5 +91,69 @@ describe("EncryptedPaymentV1", () => {
         expect(() =>
             decodeEncryptedPaymentV1(new Uint8Array([0x04, 0xaa, ...new Uint8Array(31)])),
         ).toThrow(PaymentFormatError);
+    });
+});
+
+describe("strict decoding", () => {
+    // "12.34" then a zero u64 timestamp: everything before the coin count.
+    const head = "1431322e33340000000000000000";
+    const encodeWith = (count: number) =>
+        encodePaymentDataV1({
+            amount: "12.34",
+            timestamp: 0n,
+            coins: Array.from({ length: count }, (_, i) => coin(i)),
+            id: "x",
+        });
+
+    it.each(["0502", "feffffff", "03ffffffff"])(
+        "refuses the oversized coin count %s before reading coins",
+        (count) => {
+            expect(() => decodePaymentDataV1(hexToBytes(`${head}${count}`))).toThrow(
+                PaymentFormatError,
+            );
+        },
+    );
+
+    it("accepts MAX_COINS_PER_PAYMENT coins and refuses one more, or more than maxCoins", () => {
+        expect(decodePaymentDataV1(encodeWith(MAX_COINS_PER_PAYMENT)).coins).toHaveLength(128);
+        expect(() => decodePaymentDataV1(encodeWith(MAX_COINS_PER_PAYMENT + 1))).toThrow(
+            PaymentFormatError,
+        );
+        expect(() => decodePaymentDataV1(encodeWith(3), { maxCoins: 2 })).toThrow(
+            PaymentFormatError,
+        );
+    });
+
+    it.each([0, 63, 65])("refuses a %i-byte coin", (length) => {
+        const prefix = length < 64 ? (length << 2).toString(16).padStart(2, "0") : "0501";
+        const bytes = hexToBytes(`${head}04${prefix}${"00".repeat(length)}0478`);
+        expect(() => decodePaymentDataV1(bytes)).toThrow(PaymentFormatError);
+    });
+
+    it("refuses trailing bytes, a non-canonical length and invalid UTF-8", () => {
+        const valid = encodeWith(1);
+        expect(() => decodePaymentDataV1(new Uint8Array([...valid, 0]))).toThrow(
+            PaymentFormatError,
+        );
+        // Zero coins written as the two-byte compact 0x0100 instead of 0x00.
+        expect(() => decodePaymentDataV1(hexToBytes(`${head}01000478`))).toThrow(
+            PaymentFormatError,
+        );
+        expect(() => decodePaymentDataV1(hexToBytes(`${head}0004ff`))).toThrow(PaymentFormatError);
+    });
+
+    it("refuses trailing, truncated and empty statement data", () => {
+        const valid = encodeEncryptedPaymentV1({
+            encryptedData: new Uint8Array(40),
+            ephemeralPublicKey: new Uint8Array(32).fill(9),
+        });
+        expect(decodeEncryptedPaymentV1(valid).encryptedData).toHaveLength(40);
+        for (const bytes of [
+            new Uint8Array([...valid, 0]),
+            valid.subarray(0, valid.length - 1),
+            new Uint8Array(),
+        ]) {
+            expect(() => decodeEncryptedPaymentV1(bytes)).toThrow(PaymentFormatError);
+        }
     });
 });

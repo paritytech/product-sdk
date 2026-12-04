@@ -55,15 +55,59 @@ const encryptedPaymentV1 = Struct({
 // The sender always writes "X.YY": digits, one ".", two digits.
 const WIRE_AMOUNT = /^\d+\.\d{2}$/;
 
+/**
+ * Default cap on the coins one payment may carry. Coins are powers of two of
+ * the asset unit, so the largest payable amount (10000.00) needs at most 74;
+ * 128 leaves room for a wallet spending whatever denominations it holds. The
+ * cap bounds how many claims a forged payment can make a merchant attempt.
+ * It is a merchant policy, not a protocol limit: pass `maxCoins` to change it.
+ */
+export const MAX_COINS_PER_PAYMENT = 128;
+
+/** Options for {@link decodePaymentDataV1}. */
+export interface DecodePaymentOptions {
+    /** Most coins to accept; defaults to {@link MAX_COINS_PER_PAYMENT}. */
+    maxCoins?: number;
+}
+
 /** Encode a payment. */
 export function encodePaymentDataV1(payment: PaymentDataV1): Uint8Array {
     checkPaymentData(payment);
     return paymentDataV1.enc(payment);
 }
 
-/** Decode a payment. @throws {PaymentFormatError} */
-export function decodePaymentDataV1(bytes: Uint8Array): PaymentDataV1 {
-    const payment = decodeWith(() => paymentDataV1.dec(bytes));
+/**
+ * Decode a payment. Every length is checked against the bytes left, and the
+ * coin count against `maxCoins`, before anything is read; non-canonical lengths,
+ * invalid UTF-8 and trailing bytes are refused.
+ *
+ * @throws {PaymentFormatError}
+ */
+export function decodePaymentDataV1(
+    bytes: Uint8Array,
+    options: DecodePaymentOptions = {},
+): PaymentDataV1 {
+    const maxCoins = options.maxCoins ?? MAX_COINS_PER_PAYMENT;
+    const reader = new StrictReader(bytes);
+    const amount = reader.string();
+    const timestamp = reader.u64();
+    const count = reader.length();
+    if (count > maxCoins) {
+        throw new PaymentFormatError(`more than ${maxCoins} coins (${count})`);
+    }
+    const coins: Uint8Array[] = [];
+    for (let i = 0; i < count; i++) {
+        const coinLength = reader.length();
+        if (coinLength !== COIN_SECRET_BYTES) {
+            throw new PaymentFormatError(
+                `coins[${i}] must be ${COIN_SECRET_BYTES} bytes (got ${coinLength})`,
+            );
+        }
+        coins.push(reader.copy(coinLength));
+    }
+    const id = reader.string();
+    reader.end();
+    const payment = { amount, timestamp, coins, id };
     checkPaymentData(payment);
     return payment;
 }
@@ -74,18 +118,92 @@ export function encodeEncryptedPaymentV1(envelope: EncryptedPaymentV1): Uint8Arr
     return encryptedPaymentV1.enc(envelope);
 }
 
-/** Decode statement data. @throws {PaymentFormatError} */
+/**
+ * Decode statement data. The length is checked against the bytes left before
+ * anything is read; a non-canonical length and trailing bytes are refused.
+ *
+ * @throws {PaymentFormatError}
+ */
 export function decodeEncryptedPaymentV1(bytes: Uint8Array): EncryptedPaymentV1 {
-    const envelope = decodeWith(() => encryptedPaymentV1.dec(bytes));
-    checkEphemeralKey(envelope.ephemeralPublicKey);
-    return envelope;
+    const reader = new StrictReader(bytes);
+    const encryptedData = reader.copy(reader.length());
+    const ephemeralPublicKey = reader.copy(EPHEMERAL_KEY_BYTES);
+    reader.end();
+    return { encryptedData, ephemeralPublicKey };
 }
 
-function decodeWith<T>(decode: () => T): T {
-    try {
-        return decode();
-    } catch (cause) {
-        throw new PaymentFormatError("bytes are not a SCALE-encoded payment", { cause });
+const utf8 = new TextDecoder("utf-8", { fatal: true });
+
+/** Reads SCALE without trusting a length before it is checked against the bytes left. */
+class StrictReader {
+    private offset = 0;
+
+    constructor(private readonly bytes: Uint8Array) {}
+
+    /** A compact-encoded length in its shortest form, at most the bytes left. */
+    length(): number {
+        const first = this.take(1)[0];
+        let value: number;
+        switch (first & 0b11) {
+            case 0b00:
+                value = first >>> 2;
+                break;
+            case 0b01: {
+                const [, second] = [first, this.take(1)[0]];
+                value = (first | (second << 8)) >>> 2;
+                if (value < 1 << 6) throw new PaymentFormatError("non-canonical compact length");
+                break;
+            }
+            case 0b10: {
+                const rest = this.take(3);
+                value = (first | (rest[0] << 8) | (rest[1] << 16) | (rest[2] << 24)) >>> 2;
+                if (value < 1 << 14) throw new PaymentFormatError("non-canonical compact length");
+                break;
+            }
+            default:
+                // Big-integer mode starts at 2^30, far more than any payment holds.
+                throw new PaymentFormatError("compact length too large");
+        }
+        if (value > this.bytes.length - this.offset) {
+            throw new PaymentFormatError(`length ${value} exceeds the bytes left`);
+        }
+        return value;
+    }
+
+    string(): string {
+        try {
+            return utf8.decode(this.take(this.length()));
+        } catch (cause) {
+            if (cause instanceof PaymentFormatError) throw cause;
+            throw new PaymentFormatError("string is not valid UTF-8", { cause });
+        }
+    }
+
+    u64(): bigint {
+        const bytes = this.take(8);
+        return new DataView(bytes.buffer, bytes.byteOffset, 8).getBigUint64(0, true);
+    }
+
+    /** The next `length` bytes, copied so they outlive the input. */
+    copy(length: number): Uint8Array {
+        return this.take(length).slice();
+    }
+
+    end(): void {
+        if (this.offset !== this.bytes.length) {
+            throw new PaymentFormatError(
+                `${this.bytes.length - this.offset} trailing byte(s) after the payment`,
+            );
+        }
+    }
+
+    private take(length: number): Uint8Array {
+        if (length > this.bytes.length - this.offset) {
+            throw new PaymentFormatError("bytes end before the payment does");
+        }
+        const out = this.bytes.subarray(this.offset, this.offset + length);
+        this.offset += length;
+        return out;
     }
 }
 
