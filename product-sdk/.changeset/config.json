@@ -10,6 +10,10 @@
     "snapshot": {
         "useCalculatedVersion": true
     },
+    "privatePackages": {
+        "version": false,
+        "tag": false
+    },
     "ignore": [
         "@parity/product-sdk-cloud-storage-demo",
         "@parity/product-sdk-chain-client-demo",
