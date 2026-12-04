@@ -1,0 +1,199 @@
+name: "product-sdk: Prerelease"
+
+# Publishes every package the changesets bump as `<next version>-<snapshot>`
+# under an npm dist-tag other than `latest`, and finishes once npm serves all of
+# them. product-sdk-dev-publish.yml calls it for a PR's dev cuts. Nothing is
+# committed: the version bump exists only on the runner.
+
+on:
+    workflow_call:
+        inputs:
+            ref:
+                description: The commit or ref to build.
+                type: string
+                required: true
+            snapshot:
+                description: The prerelease identifier, a word and dot-separated numbers, e.g. `dev.547.0` or `push.547.12`.
+                type: string
+                required: true
+            npm_tag:
+                description: The npm dist-tag to publish under, e.g. `dev`.
+                type: string
+                required: true
+        secrets:
+            NPM_PUBLISH_AUTOMATION_TOKEN:
+                required: true
+        outputs:
+            packages:
+                description: Every published package as `name@version`, space-separated.
+                value: ${{ jobs.publish.outputs.packages }}
+            gate_packages:
+                description: The published packages polkadot-pop-e2e's chain-tests on its main branch install, as `name@version`, the only ones its release gate accepts as npm specs.
+                value: ${{ jobs.publish.outputs.gate_packages }}
+
+permissions:
+    contents: read
+
+defaults:
+    run:
+        working-directory: product-sdk
+
+jobs:
+    publish:
+        name: "Publish ${{ inputs.snapshot }}"
+        runs-on: parity-default
+        timeout-minutes: 60
+        permissions:
+            contents: read
+        outputs:
+            packages: ${{ steps.served.outputs.packages }}
+            gate_packages: ${{ steps.gate.outputs.packages }}
+        steps:
+            # Both values end up in an npm version or dist-tag, so they are
+            # restricted to a shape that cannot add a semver segment or a tag.
+            # Runs before checkout, whose directory does not exist yet.
+            - name: Validate the inputs
+              working-directory: ${{ github.workspace }}
+              env:
+                  SNAPSHOT: ${{ inputs.snapshot }}
+                  NPM_TAG: ${{ inputs.npm_tag }}
+              run: |
+                  set -euo pipefail
+                  [[ "$SNAPSHOT" =~ ^[a-z]+(\.[0-9]+)+$ ]] || { echo "::error::snapshot must be a word and dot-separated numbers, got '$SNAPSHOT'"; exit 1; }
+                  [[ "$NPM_TAG" =~ ^[a-z]+$ && "$NPM_TAG" != "latest" ]] || { echo "::error::npm_tag must be a lowercase word other than latest, got '$NPM_TAG'"; exit 1; }
+
+            - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+              with:
+                  ref: ${{ inputs.ref }}
+                  persist-credentials: false
+
+            - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093 # v6
+              with:
+                  version: 10
+
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+              with:
+                  node-version: "22"
+                  registry-url: "https://registry.npmjs.org"
+                  cache: "pnpm"
+                  cache-dependency-path: product-sdk/pnpm-lock.yaml
+
+            - run: pnpm install --frozen-lockfile
+
+            - name: Record versions before the bump
+              run: |
+                  set -euo pipefail
+                  for manifest in packages/*/package.json; do
+                    private=$(jq -r '.private // false' "$manifest")
+                    [ "$private" = "true" ] && continue
+                    echo "$(jq -r '.name' "$manifest") $(jq -r '.version' "$manifest")"
+                  done > "$RUNNER_TEMP/versions-before.txt"
+
+            # `snapshot.useCalculatedVersion` in .changeset/config.json bases the
+            # version on the one the changesets would release, so a cut sorts just
+            # below that release. The template is `{tag}` alone so the version
+            # follows from the inputs; the default appends a timestamp.
+            - name: Version as a snapshot
+              env:
+                  SNAPSHOT: ${{ inputs.snapshot }}
+              run: pnpm changeset version --snapshot "$SNAPSHOT" --snapshot-prerelease-template '{tag}'
+
+            # Only the packages the bump changed are published:
+            # npm_publish_automation skips versions already on the registry.
+            - name: List what this cut publishes
+              env:
+                  SNAPSHOT: ${{ inputs.snapshot }}
+              run: |
+                  set -euo pipefail
+                  fail=0
+                  : > "$RUNNER_TEMP/published.txt"
+                  for manifest in packages/*/package.json; do
+                    private=$(jq -r '.private // false' "$manifest")
+                    [ "$private" = "true" ] && continue
+                    name=$(jq -r '.name' "$manifest")
+                    version=$(jq -r '.version' "$manifest")
+                    before=$(awk -v name="$name" '$1 == name { print $2 }' "$RUNNER_TEMP/versions-before.txt")
+                    [ "$version" = "$before" ] && continue
+                    case "$version" in
+                      *-"$SNAPSHOT") echo "$name@$version" >> "$RUNNER_TEMP/published.txt" ;;
+                      *) echo "::error::$name is $version, not a $SNAPSHOT prerelease"; fail=1 ;;
+                    esac
+                  done
+                  if [ ! -s "$RUNNER_TEMP/published.txt" ]; then
+                    echo "::error::The snapshot bump changed no versions, so there is nothing to publish."
+                    fail=1
+                  fi
+                  [ "$fail" -eq 0 ]
+
+            - run: pnpm build
+
+            - name: Pack packages
+              run: |
+                  mkdir -p artifacts
+                  for package in packages/*/; do
+                    if [ -f "$package/package.json" ]; then
+                      (cd "$package" && pnpm pack --pack-destination ../../artifacts/)
+                    fi
+                  done
+
+            - name: Upload package artifacts
+              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+              with:
+                  name: prerelease-packages
+                  path: product-sdk/artifacts/*.tgz
+
+            # npm_publish_automation has the organization NPM_TOKEN; this runner
+            # doesn't have an npm credential and must not get one.
+            - name: Publish via npm_publish_automation
+              uses: octokit/request-action@02f5e7c637a73a3b12ed81015fa7fb5f11cc5d7d # v2.x
+              with:
+                  route: POST /repos/paritytech/npm_publish_automation/actions/workflows/publish.yml/dispatches
+                  ref: main
+                  inputs: '${{ format(''{{ "repo": "{0}", "run_id": "{1}", "npm_tag": "{2}", "artifact_name": "prerelease-packages" }}'', github.repository, github.run_id, inputs.npm_tag) }}'
+              env:
+                  GITHUB_TOKEN: ${{ secrets.NPM_PUBLISH_AUTOMATION_TOKEN }}
+
+            # The publish runs in npm_publish_automation after this dispatch, and
+            # opens an issue here when it fails.
+            - name: Wait until npm serves every package
+              id: served
+              run: |
+                  set -euo pipefail
+                  pending=$(cat "$RUNNER_TEMP/published.txt")
+                  deadline=$((SECONDS + 1800))
+                  while :; do
+                    missing=""
+                    for spec in $pending; do
+                      [ -n "$(npm view "$spec" version --prefer-online 2>/dev/null)" ] || missing="$missing $spec"
+                    done
+                    pending="${missing# }"
+                    [ -z "$pending" ] && break
+                    if [ "$SECONDS" -ge "$deadline" ]; then
+                      echo "::error::npm does not serve $pending after 30 minutes"
+                      exit 1
+                    fi
+                    sleep 30
+                  done
+                  packages=$(paste -sd ' ' "$RUNNER_TEMP/published.txt")
+                  echo "packages=$packages" >> "$GITHUB_OUTPUT"
+                  echo "::notice::published $packages"
+
+            # A release gate run with npm specs rejects a package its chain-tests
+            # never install, since replacing it wouldn't test anything.
+            - name: Select the packages the release gate tests
+              id: gate
+              env:
+                  PACKAGES: ${{ steps.served.outputs.packages }}
+              run: |
+                  set -euo pipefail
+                  curl -fsSL --retry 3 -o "$RUNNER_TEMP/pop-e2e-lock.yaml" \
+                    https://raw.githubusercontent.com/paritytech/polkadot-pop-e2e/main/pnpm-lock.yaml
+                  selected=""
+                  for spec in $PACKAGES; do
+                    if grep -qF "${spec%@*}@" "$RUNNER_TEMP/pop-e2e-lock.yaml"; then
+                      selected="$selected $spec"
+                    fi
+                  done
+                  selected="${selected# }"
+                  echo "packages=$selected" >> "$GITHUB_OUTPUT"
+                  echo "::notice::release gate packages: ${selected:-none}"
