@@ -18,6 +18,7 @@ export default defineConfig({
         "nfts/index": "src/nfts/index.ts",
         "reputation/index": "src/reputation/index.ts",
         "react/index": "src/react/index.ts",
+        "merchant/index": "src/merchant/index.ts",
         "local-storage/index": "src/local-storage/index.ts",
         "renderer/index": "src/renderer/index.ts",
         "wallet/index": "src/wallet/index.ts",
