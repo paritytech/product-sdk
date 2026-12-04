@@ -19,18 +19,31 @@ build_exit=0
 git checkout -- packages/descriptors/chains/*/package.json
 
 # One JSON line per re-pinned chain, from its metadata on `main` and the one the
-# probe wrote, a reset chain included.
+# probe wrote, a reset chain included. A comparison that fails is recorded
+# instead of stopping the script, so the PR still opens.
 api_report=$(mktemp)
 main_metadata=$(mktemp)
 jq -r 'select(.chain and .status == "drift") | .chain' "$report" |
     while read -r chain; do
         chain_dir="packages/descriptors/chains/$chain"
         metadata="$chain_dir/$(jq -r '.entries[].metadata' "$chain_dir/.papi/polkadot-api.json")"
-        git show "HEAD:./$metadata" > "$main_metadata"
-        node packages/descriptors/scripts/compare-metadata.mjs "$main_metadata" "$metadata" |
-            jq -c --arg chain "$chain" '. + {chain: $chain}'
+        if git show "HEAD:./$metadata" > "$main_metadata" &&
+            difference=$(node packages/descriptors/scripts/compare-metadata.mjs "$main_metadata" "$metadata"); then
+            jq -c --arg chain "$chain" '. + {chain: $chain}' <<< "$difference"
+        else
+            jq -nc --arg chain "$chain" '{chain: $chain, failed: true}'
+        fi
     done > "$api_report"
-level=$(jq -rs 'if any(.[]; .added + .removed + .changed > 0) then "minor" else "patch" end' "$api_report")
+changed_chains=$(jq -r 'select(.added + .removed + .changed > 0)
+    | "- `\(.chain)`: \(.added) added, \(.removed) removed, \(.changed) changed"' "$api_report")
+uncompared_chains=$(jq -r 'select(.failed) | "- `\(.chain)`"' "$api_report")
+# A chain that couldn't be compared counts as changed: releasing an API change as
+# a patch is what the comparison is there to prevent.
+level="patch"
+if [[ -n "$changed_chains$uncompared_chains" ]]; then
+    level="minor"
+fi
+jq -r 'select(.failed) | "::warning::Comparing the metadata of \(.chain) with main failed, so the changeset is minor."' "$api_report"
 
 drift_chains=$(jq -rs 'map(select(.chain and .status == "drift") | "`\(.chain)`") | join(", ")' "$report")
 stack_names=$(jq -rs 'map(select(.stack and .status == "drift") | "`\(.stack)`") | join(", ")' "$report")
@@ -92,12 +105,18 @@ stack_names=$(jq -rs 'map(select(.stack and .status == "drift") | "`\(.stack)`")
     fi
     echo "- Before merging, go through the [refresh PR checklist]($checklist_url) in the descriptors README."
     echo
-    if [[ "$level" == minor ]]; then
+    if [[ -n "$changed_chains" ]]; then
         echo "The changeset is \`minor\` because these chains added, removed or changed storage items, calls, events, errors, constants, view functions or runtime APIs:"
         echo
-        jq -r 'select(.added + .removed + .changed > 0)
-            | "- `\(.chain)`: \(.added) added, \(.removed) removed, \(.changed) changed"' "$api_report"
-    else
+        echo "$changed_chains"
+        echo
+    fi
+    if [[ -n "$uncompared_chains" ]]; then
+        echo "Comparing the metadata with \`main\` failed for these chains ([log]($run_url)), so the changeset is \`minor\` in case their API changed:"
+        echo
+        echo "$uncompared_chains"
+    fi
+    if [[ "$level" == patch ]]; then
         echo "The changeset is \`patch\` because no re-pinned chain added, removed or changed a storage item, call, event, error, constant, view function or runtime API."
     fi
 } > "$body"
