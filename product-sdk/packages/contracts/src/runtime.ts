@@ -29,7 +29,7 @@ export type ReviveCallTx = (args: {
 
 /**
  * Dry-run result returned by `ReviveApi.call`. Mirrors the shape exposed by
- * descriptors (`paseo-asset-hub`, `polkadot-asset-hub`, `kusama-asset-hub`).
+ * descriptors (`paseo-asset-hub`, `polkadot-asset-hub`).
  *
  * `data` is a raw `Uint8Array` because PAPI ≥2.0 dropped the `Binary` class
  * wrapper for `Vec<u8>` codecs.

@@ -21,14 +21,14 @@
  * ```
  */
 import { Enum } from "polkadot-api";
-import { err, normalizeError, ok, type Result } from "@parity/result";
+import { err, ok, type Result } from "@parity/result";
 import { derivePersonhoodState, missesInWindow } from "./derive.js";
 import {
     decodeAbsenceGracePolicy,
     toPersonhoodParticipant,
     type RawParticipant,
 } from "./decode.js";
-import { ProductIndividualityError } from "./errors.js";
+import { normalizeChainError, ProductIndividualityError } from "./errors.js";
 import type {
     FinalizedSnapshot,
     PersonhoodMetrics,
@@ -210,9 +210,9 @@ export async function readPersonhoodState(
     } catch (cause) {
         // Every failure lands here: decode errors thrown by the mappers, the
         // early abort in runRead, and any transport rejection from a pull.
-        // normalizeError passes an existing package error through unchanged, so
+        // normalizeChainError passes an existing package error through unchanged, so
         // callers can still narrow with isErrorOf.
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 

@@ -14,6 +14,7 @@
  * client fails `GameChain`, which the umbrella's contract test asserts deliberately.
  */
 import type { AirdropPrize } from "./airdrop-types.js";
+import type { PlayerRegistrationState } from "./players.js";
 import type { FinalizedSnapshot } from "./types.js";
 
 /**
@@ -154,15 +155,15 @@ export interface GameSchedulePreview {
 /**
  * Whether the players named in `ReadCurrentGameOptions.players` are in the
  * running game. One identity is keyed twice on chain (account and alias), so the
- * question is asked per key and answered once: any hit is `Registered`.
+ * question is asked per key and answered once: any hit is `Registered`, and
+ * `Unregistered` only when every key was read.
  *
  * `Unknown` exists so a failed key read cannot be mistaken for "not registered"
  * — a stale account miss must not hide a person-side registration. `Unchecked`
  * exists so "we did not ask" cannot be mistaken for either.
  */
 export type PlayerRegistration =
-    | { tag: "Registered" }
-    | { tag: "NotRegistered" }
+    | { tag: PlayerRegistrationState }
     | { tag: "Unknown" }
     | { tag: "Unchecked" };
 

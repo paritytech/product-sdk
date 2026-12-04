@@ -5,10 +5,10 @@
  * account, and the personhood facts the bind and the draws read.
  */
 import { bytesToHex } from "@parity/product-sdk-utils";
-import { err, normalizeError, ok, type Result } from "@parity/result";
+import { err, ok, type Result } from "@parity/result";
 
 import { buildLiteAliasBindTx, type LiteAliasBindChain } from "./bind-lite-alias.js";
-import { ProductIndividualityError } from "./errors.js";
+import { normalizeChainError, type ProductIndividualityError } from "./errors.js";
 import type { CreateRingVRFProof, RingVRFProof } from "./origin-extension.js";
 import {
     asRegistrationError,
@@ -82,7 +82,7 @@ export async function holdsLiteKey(
         const facts = await readPersonhoodFacts(chain, options.tld, options.signal);
         return ok(facts.derived && (await prover.holds(facts.lite)));
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 

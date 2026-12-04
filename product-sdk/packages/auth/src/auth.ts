@@ -31,9 +31,11 @@ import { deriveH160, ss58Encode } from "@parity/product-sdk-address";
 import { createLogger } from "@parity/product-sdk-logger";
 import {
     createTerminalAdapter,
-    defaultStorageDir,
+    prepareDefaultStorageDir,
     renderQrCode,
+    resolveNetwork,
     type TerminalAdapter,
+    type TerminalNetwork,
     type TerminalSession,
 } from "@parity/product-sdk-terminal";
 import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
@@ -132,14 +134,30 @@ export interface AuthClient {
 /** Build an auth client for one product's `AuthConfig`. */
 export function createAuthClient(config: AuthConfig): AuthClient {
     const ref = { productId: config.productId, derivationIndex: config.derivationIndex };
-    const storageDir = config.storageDir ?? defaultStorageDir(config.dappId);
+    let target: Promise<{ network: TerminalNetwork; storageDir: string }> | undefined;
+
+    /** The network and storage directory every adapter of this client uses, resolved once. */
+    function resolveTarget(): Promise<{ network: TerminalNetwork; storageDir: string }> {
+        target ??= resolveNetwork(config.network)
+            .then(async (network) => ({
+                network,
+                storageDir:
+                    config.storageDir ?? (await prepareDefaultStorageDir(config.dappId, network)),
+            }))
+            .catch((error: unknown) => {
+                target = undefined;
+                throw error;
+            });
+        return target;
+    }
 
     // The adapter acts as `productId`, so its helpers' default product is the
     // one this client signs and allocates for. The session is kept per `dappId`.
-    function createAdapter(): Promise<TerminalAdapter> {
+    async function createAdapter(): Promise<TerminalAdapter> {
+        const { network, storageDir } = await resolveTarget();
         return createTerminalAdapter({
             appId: config.productId,
-            network: config.network,
+            network,
             storageDir,
             approvals: config.approvals,
         });
@@ -312,6 +330,7 @@ export function createAuthClient(config: AuthConfig): AuthClient {
     async function clearLocalAppStorage(
         appsDir: string = join(homedir(), ".polkadot-apps"),
     ): Promise<void> {
+        const storageDir = config.storageDir ?? (await resolveTarget()).storageDir;
         await Promise.all(
             ["core", "product"].map((dir) =>
                 rm(join(storageDir, dir), { recursive: true, force: true }),

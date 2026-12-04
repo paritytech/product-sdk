@@ -19,8 +19,8 @@ export interface DotNsRecord {
     address?: `0x${string}`;
     /**
      * Name that was resolved, normalized: lowercased, and carrying the
-     * deployment's own TLD suffix — `.paseo` on Paseo Asset Hub Next V2, `.dot`
-     * on Previewnet. A bare label passed in comes back suffixed.
+     * deployment's own TLD suffix — `.dot` on Polkadot, `.paseo` on Paseo Asset
+     * Hub Next V2, `.testnet` on previewnet. A bare label passed in comes back suffixed.
      *
      * Note for a **lite-person** registrant: the registry stores their label
      * flattened, so `alice.42` is registered as `alice42` and this field reads

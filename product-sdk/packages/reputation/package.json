@@ -26,7 +26,9 @@
         "@parity/product-sdk-contracts": "workspace:*",
         "@parity/product-sdk-errors": "workspace:*",
         "@parity/product-sdk-tx": "workspace:*",
+        "@parity/product-sdk-utils": "workspace:*",
         "@parity/result": "workspace:*",
+        "@parity/truapi": "catalog:",
         "viem": "catalog:"
     },
     "devDependencies": {

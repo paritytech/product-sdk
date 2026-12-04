@@ -6,6 +6,8 @@
  * `contracts/resolvers`, `contracts/registrars`, `contracts/pop`).
  */
 import type { AbiEntry } from "@parity/product-sdk-contracts";
+import { type Environment, STACK_DOTNS } from "@parity/product-sdk-descriptors/stacks";
+import type { DotNsAddresses } from "./dotns-addresses.js";
 
 /**
  * `DotnsRegistry` — node → resolver / owner, plus the owner-gated pointer write.
@@ -337,34 +339,35 @@ export const DOTNS_POP_CONTROLLER_ABI: AbiEntry[] = [
 /** `IPopRules.PopStatus`. Ordering is meaningful: a user meets a tier when `userStatus >= status`. */
 export const POP_STATUS = { NoStatus: 0, PopLite: 1, PopFull: 2, Reserved: 3 } as const;
 
+/** The addresses this module calls, out of a stack's `dotns` map. */
+function addressesOf(dotns: (typeof STACK_DOTNS)[Environment]): DotNsAddresses {
+    return {
+        registry: dotns.registry,
+        reverseResolver: dotns.reverseResolver,
+        resolver: dotns.resolver,
+        registrarController: dotns.controller,
+        popRules: dotns.popRules,
+        protocolRegistry: dotns.protocolRegistry,
+    };
+}
+
 /**
- * The deployed DotNS addresses. The same on every network.
- *
- * Not a per-network table, despite what the old name (`PASEO_ASSETHUB_DOTNS`)
- * implied: every DotNS network is deployed through the same CREATE3 factory, so
- * the addresses are identical everywhere and **only the TLD differs**, `.paseo`
- * on Paseo Asset Hub Next V2 and `.test` on Previewnet. Verified on both:
- * `protocolRegistry.get(...)` returns the same registry on each, and all six
- * addresses hold contracts on both. `paritytech/dotns` `DEPLOYMENTS.md` states the mechanism, and
- * `preview-net-v1` confirms it from the deploy side: the TLD is passed only as
- * registry init calldata, so it moves no address.
- *
- * So extending this module to another network means resolving its TLD, which
- * `resolveTld` already does — not adding a second address table.
+ * The deployed DotNS addresses of each network, as its signed Trinity stack
+ * lists them. Polkadot and devnet each have their own deployment; Paseo Next v2
+ * and previewnet share the same addresses. The TLD differs per network (`dot` on
+ * Polkadot and devnet, `paseo` on Paseo Next v2, `testnet` on previewnet). The pinned address source uses the set of the network whose
+ * Asset Hub genesis is the one the runtime is connected to.
  *
  * Five answer `DotnsProtocolRegistry.get(bytes32)` under the keys in
  * `DOTNS_REGISTRY_KEYS`, two of which differ from the field name used here.
- * `protocolRegistry` has no key and comes from the gateway walk. All six have a
- * `Revive.AccountInfoOf` entry.
+ * `protocolRegistry` has no key and comes from the gateway walk.
  *
- * Pinned, not resolved at runtime: re-verify after a redeploy, or have the
+ * Pinned when the package is built: re-verify after a redeploy, or have the
  * client do it with `verifyDotNsAddresses`.
  */
-export const DOTNS_ADDRESSES = {
-    registry: "0xf34054fd76BbF85f216cf9908226D5f0A72E50CA",
-    reverseResolver: "0xee3883d7eB60Ee9BCD7F3bcD8f2f05302A9Cc035",
-    resolver: "0xbd1165E549DF96F083c0A16f61590927bC187009",
-    registrarController: "0xBdaA01bD1bA67d709F2b1fF286Da0d854977EA30",
-    popRules: "0x747B456bE03aec0b42bd85C51513730FBD45DA31",
-    protocolRegistry: "0xD19e3D0C97CF501125a04A97405e3e6592fa846E",
-} as const;
+export const DOTNS_ADDRESSES: Readonly<Record<Environment, DotNsAddresses>> = {
+    polkadot: addressesOf(STACK_DOTNS.polkadot),
+    paseo: addressesOf(STACK_DOTNS.paseo),
+    previewnet: addressesOf(STACK_DOTNS.previewnet),
+    devnet: addressesOf(STACK_DOTNS.devnet),
+};

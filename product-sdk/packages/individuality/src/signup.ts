@@ -70,7 +70,7 @@
  * `sign_up_with_account` only: `sign_up_with_alias` needs a statement-account
  * signature this package does not produce.
  */
-import { err, normalizeError, ok, type Result } from "@parity/result";
+import { err, ok, type Result } from "@parity/result";
 import { bytesToHex, concatBytes, hexToBytes } from "@parity/product-sdk-utils";
 import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
 import { AccountId } from "polkadot-api";
@@ -80,10 +80,20 @@ import type { AirdropRegistrant } from "./airdrop-types.js";
 import type { BlockAt, FinalizedSnapshot, PersonhoodParticipant } from "./types.js";
 import { productContext } from "./contexts.js";
 import { toPersonhoodParticipant, type RawParticipant } from "./decode.js";
-import { ProductIndividualityError } from "./errors.js";
+import {
+    normalizeChainError,
+    normalizeIndividualityError,
+    ProductIndividualityError,
+    readConstant,
+} from "./errors.js";
 import { runGameRead, type GameChain } from "./game-read.js";
 import { readAt, readPinned, type PinnedChain, type ReadAt } from "./pinned.js";
 import { playerKey, type PlayerKey } from "./player-key.js";
+import {
+    readPlayerRegistration,
+    type GamePlayersChain,
+    type PlayerRegistrationState,
+} from "./players.js";
 import type { RingVRFProof } from "./origin-extension.js";
 import { airdropVrfTranscript, type VrfTranscriptItem } from "./signup-vrf.js";
 import type {
@@ -102,6 +112,7 @@ const DRAW_ONLY = {
     NotInRegistration: false,
     RegistrationEnded: false,
     AlreadyRegistered: false,
+    UnregisteredFromGame: false,
     AccountVrfsNeedAnAccount: true,
     NoDrawsScheduled: true,
     NotSr25519: true,
@@ -121,19 +132,10 @@ export type AirdropVrfsArg =
  * {@link GameChain}, which supplies the game. Matched by hand against the paseo
  * descriptors on 2026-08-21.
  */
-export interface SignUpChain<Tx = unknown> extends PinnedChain {
+export interface SignUpChain<Tx = unknown> extends GamePlayersChain {
     individuality: {
         constants: { Game: { airdrop_event_id_base(): Promise<string> } };
         query: {
-            Game: {
-                /** Absent for a player who has never signed up. */
-                Players: {
-                    getValue: (
-                        key: PlayerKey,
-                        options: ReadAt,
-                    ) => Promise<{ registered: boolean } | undefined>;
-                };
-            };
             Score: {
                 Participants: {
                     getValue: (
@@ -191,7 +193,7 @@ export async function readGameSignUpRequirement(
     try {
         return ok((await runSignUpRequirementRead(chain, options, options.at)).requirement);
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 
@@ -205,7 +207,7 @@ export async function runSignUpRequirementRead(
     chain: GameChain & SignUpChain,
     options: ReadGameSignUpRequirementOptions,
     pinnedAt?: BlockAt,
-): Promise<{ requirement: GameSignUpRequirement; player: { registered: boolean } | undefined }> {
+): Promise<{ requirement: GameSignUpRequirement; player: PlayerRegistrationState | undefined }> {
     return readPinned(chain, options.signal, pinnedAt, (snapshot) =>
         readSignUpRequirementAt(chain, options, snapshot),
     );
@@ -216,7 +218,7 @@ async function readSignUpRequirementAt(
     chain: GameChain & SignUpChain,
     options: ReadGameSignUpRequirementOptions,
     snapshot: FinalizedSnapshot,
-): Promise<{ requirement: GameSignUpRequirement; player: { registered: boolean } | undefined }> {
+): Promise<{ requirement: GameSignUpRequirement; player: PlayerRegistrationState | undefined }> {
     const { registrant, signal } = options;
     const at = readAt(snapshot, signal);
     const key = playerKey(registrant);
@@ -224,7 +226,7 @@ async function readSignUpRequirementAt(
     const [game, rawParticipant, player] = await Promise.all([
         runGameRead(chain, { signal }, snapshot),
         chain.individuality.query.Score.Participants.getValue(key, at),
-        chain.individuality.query.Game.Players.getValue(key, at),
+        readPlayerRegistration(chain, key, at),
     ]);
 
     // No `Score` record onboards as `NotRecognized`, the same default
@@ -234,8 +236,10 @@ async function readSignUpRequirementAt(
         isRecognized(toPersonhoodParticipant(rawParticipant).recognition);
 
     const blockers: SignUpBlocker[] = [];
-    if (player?.registered === true) {
+    if (player === "Registered") {
         blockers.push({ tag: "AlreadyRegistered" });
+    } else if (player === "Unregistered") {
+        blockers.push({ tag: "UnregisteredFromGame" });
     }
 
     if (game.tag === "BetweenGames") {
@@ -287,7 +291,9 @@ async function readSignUpRequirementAt(
         airdropsScheduled === 0
             ? []
             : gameAirdropEventIds({
-                  base: await chain.individuality.constants.Game.airdrop_event_id_base(),
+                  base: await readConstant("Game.airdrop_event_id_base", () =>
+                      chain.individuality.constants.Game.airdrop_event_id_base(),
+                  ),
                   gameIndex: index,
                   airdropsScheduled,
               });
@@ -386,7 +392,7 @@ export async function mintAccountAirdropVrfs(
         }
         return ok(signatures);
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(normalizeIndividualityError(cause));
     }
 }
 
@@ -566,7 +572,7 @@ export async function mintAliasAirdropVrfs(
 
         return ok({ proofs, ringIndex: ring?.ringIndex ?? 0, revision: ring?.revision ?? 0 });
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(normalizeIndividualityError(cause));
     }
 }
 
@@ -840,7 +846,7 @@ export async function readSignUpFunds(
     try {
         return ok(await runSignUpFundsRead(chain, options));
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 
@@ -926,6 +932,20 @@ if (import.meta.vitest) {
             raw: {
                 individuality: {
                     getFinalizedBlock: async () => ({ hash: `0x${"aa".repeat(32)}`, number: 42 }),
+                    // Both doubles record the key: `playerKey` is the only
+                    // logic here that fails silently, by reading nothing.
+                    getUnsafeApi: () => ({
+                        query: {
+                            Game: {
+                                Players: {
+                                    getValue: async (key: unknown) => {
+                                        calls.keys.players = key;
+                                        return overrides.player;
+                                    },
+                                },
+                            },
+                        },
+                    }),
                 },
             },
             individuality: {
@@ -944,14 +964,6 @@ if (import.meta.vitest) {
                         },
                         GameSchedules: { getValue: async () => [] },
                         StoredPhaseDurations: { getValue: async () => undefined },
-                        // Both doubles record the key: `playerKey` is the only
-                        // logic here that fails silently, by reading nothing.
-                        Players: {
-                            getValue: async (key: unknown) => {
-                                calls.keys.players = key;
-                                return overrides.player;
-                            },
-                        },
                     },
                     Score: {
                         Participants: {
@@ -1097,6 +1109,18 @@ if (import.meta.vitest) {
 
             expect(value.canSignUp).toBe(false);
             expect(value.blockers).toEqual([{ tag: "AlreadyRegistered" }]);
+        });
+
+        test("a player who unregistered cannot sign up again for this game", async () => {
+            // The chain fails the sign-up with `Game.UnregisteredFromGame`.
+            const { chain } = fakeChain({ player: { registration: { type: "Unregistered" } } });
+            const value = unwrapOk(
+                await readGameSignUpRequirement(chain, { registrant, now: 1_000 }),
+            );
+
+            expect(value.canSignUp).toBe(false);
+            expect(value.canEnterDraws).toBe(false);
+            expect(value.blockers).toEqual([{ tag: "UnregisteredFromGame" }]);
         });
 
         test("keys both reads by AccountOrPerson, spelling the alias arm Person", async () => {
