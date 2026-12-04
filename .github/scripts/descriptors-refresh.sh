@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Rebuilds the bindings after descriptors-probe.sh, adds a patch changeset and
-# writes the refresh PR body to $2, from the probe report in $1. A failed build
-# goes into the body instead of failing the script, so the PR still opens and
-# its CI shows the break. Run from product-sdk.
+# Rebuilds the bindings after descriptors-probe.sh, adds a changeset and writes
+# the refresh PR body to $2, from the probe report in $1. The changeset is minor
+# when a re-pinned chain's API changed against `main`, patch otherwise. A failed
+# build goes into the body instead of failing the script, so the PR still opens
+# and its CI shows the break. Run from product-sdk.
 set -euo pipefail
 
 report="$1"
@@ -17,11 +18,29 @@ build_exit=0
 # failed build leaves it there.
 git checkout -- packages/descriptors/chains/*/package.json
 
+# One JSON line per re-pinned chain, from its metadata on `main` and the one the
+# probe wrote, a reset chain included.
+api_report=$(mktemp)
+main_metadata=$(mktemp)
+jq -r 'select(.chain and .status == "drift") | .chain' "$report" |
+    while read -r chain; do
+        chain_dir="packages/descriptors/chains/$chain"
+        metadata="$chain_dir/$(jq -r '.entries[].metadata' "$chain_dir/.papi/polkadot-api.json")"
+        git show "HEAD:./$metadata" > "$main_metadata"
+        node packages/descriptors/scripts/compare-metadata.mjs "$main_metadata" "$metadata" |
+            jq -c --arg chain "$chain" '. + {chain: $chain}'
+    done > "$api_report"
+level=$(jq -rs 'if any(.[]; .added + .removed + .changed > 0) then "minor" else "patch" end' "$api_report")
+
 drift_chains=$(jq -rs 'map(select(.chain and .status == "drift") | "`\(.chain)`") | join(", ")' "$report")
 stack_names=$(jq -rs 'map(select(.stack and .status == "drift") | "`\(.stack)`") | join(", ")' "$report")
 {
     echo "---"
-    echo '"@parity/product-sdk-descriptors": patch'
+    echo "\"@parity/product-sdk-descriptors\": $level"
+    # RELEASES.md lists the umbrella at minor whenever a package it re-exports is.
+    if [[ "$level" == minor ]]; then
+        echo '"@parity/product-sdk": minor'
+    fi
     echo "---"
     echo
     if [[ -n "$drift_chains" ]]; then
@@ -72,6 +91,15 @@ stack_names=$(jq -rs 'map(select(.stack and .status == "drift") | "`\(.stack)`")
         echo "- The regenerated bindings fail to build ([log]($run_url)); when the log shows a chain pinned to another genesis than its stack copy, the two didn't move together, so run the workflow by hand once both have moved. Otherwise push the code changes the runtime needs to this branch."
     fi
     echo "- Before merging, go through the [refresh PR checklist]($checklist_url) in the descriptors README."
+    echo
+    if [[ "$level" == minor ]]; then
+        echo "The changeset is \`minor\` because these chains added, removed or changed storage items, calls, events, constants or runtime APIs:"
+        echo
+        jq -r 'select(.added + .removed + .changed > 0)
+            | "- `\(.chain)`: \(.added) added, \(.removed) removed, \(.changed) changed"' "$api_report"
+    else
+        echo "The changeset is \`patch\` because no re-pinned chain added, removed or changed a storage item, call, event, constant or runtime API."
+    fi
 } > "$body"
 
 if [[ "$build_exit" != 0 ]]; then
