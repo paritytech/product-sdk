@@ -30,7 +30,7 @@ stack_names=$(jq -rs 'map(select(.stack and .status == "drift") | "`\(.stack)`")
     if [[ -n "$stack_names" ]]; then
         echo "Refresh the stack copies of $stack_names from their links."
     fi
-} > "pending-changesets/descriptors-refresh-$(date -u +%Y-%m-%d)-$GITHUB_RUN_ID.md"
+} > ".changeset/descriptors-refresh-$(date -u +%Y-%m-%d)-$GITHUB_RUN_ID.md"
 
 {
     echo "Brings the bundled descriptors in line with the live networks, from [this run]($run_url)."
@@ -49,7 +49,7 @@ stack_names=$(jq -rs 'map(select(.stack and .status == "drift") | "`\(.stack)`")
             fi
             stale_files=$(git grep -l --full-name -F "$pinned_gen" -- ':(top)' \
                 ':(top,exclude)product-sdk/packages/descriptors' \
-                ':(top,exclude)product-sdk/pending-changesets' \
+                ':(top,exclude)product-sdk/.changeset' \
                 ':(top,exclude,glob)**/CHANGELOG.md') || [[ $? == 1 ]]
             line="- \`$chain\` was reset to genesis \`$live_gen\` (was \`$pinned_gen\`)"
             if [[ -n "$stale_files" ]]; then

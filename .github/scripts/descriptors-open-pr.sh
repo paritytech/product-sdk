@@ -11,7 +11,7 @@ pr_url=$(gh pr list --head "$BRANCH" --state open --json url,isCrossRepository \
 
 git config user.name "product-sdk-release-bot[bot]"
 git config user.email "${APP_ID}+product-sdk-release-bot[bot]@users.noreply.github.com"
-git add -A packages/descriptors pending-changesets
+git add -A packages/descriptors .changeset
 git commit -m "$title"
 git push --force "https://x-access-token:${GH_TOKEN}@${GITHUB_SERVER_URL#https://}/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$BRANCH"
 
