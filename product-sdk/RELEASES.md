@@ -10,9 +10,9 @@ This project uses [changesets](https://github.com/changesets/changesets) for ver
 
 ## When does a PR need a changeset?
 
-**Rule of thumb:** if your PR will change the published artifact for any
-`@parity/product-sdk-*` package, it needs a changeset. If it touches
-nothing a consumer will ever install, it doesn't.
+**Rule of thumb:** if your PR will change the published artifact for any `@parity/product-sdk-*` package, it needs a changeset. If it touches nothing a consumer will ever install, it doesn't.
+
+CI enforces this: the `product-sdk: Changeset location` check runs `pnpm changeset status` and fails a PR that changes anything under `packages/` without adding a changeset. A PR whose package changes don't need release notes, such as test-only changes, adds an empty one with `pnpm changeset --empty`.
 
 ### Needs a changeset
 
@@ -32,10 +32,11 @@ Bump type rule:
   are pre-1.0, so most breaking changes go out as `minor`.
 - **`major`** — reserved for post-1.0 breaking changes.
 
-### Doesn't need a changeset
+### Doesn't need release notes
 
-- Test-only changes (`*.test.ts`, anything under `examples/`, anything in
-  the `if (import.meta.vitest)` block of a source file).
+These need no changeset, or an empty one (`pnpm changeset --empty`) when the PR changes files under `packages/`:
+
+- Test-only changes (`*.test.ts`, anything in the `if (import.meta.vitest)` block of a source file) and changes under `examples/`.
 - CI workflow / GitHub Action changes under `.github/`.
 - Docs that don't ship: anything in `local-docs/`, `RELEASES.md` itself, root-level `*.md` files not bundled into a package.
 - `skills/` updates (consumed by tooling, not published).
@@ -201,3 +202,4 @@ template — match their structure for consistency.
   `@parity/product-sdk-foo` (one `patch`, one `minor`), the resulting
   bump is `minor`.
 - **Prereleases only go out under the `dev` tag.** `latest` only ever points at a stable version.
+- **Examples and `scripts/bench-consumer` aren't versioned.** They aren't published, so `changeset version` leaves them alone and a change to them doesn't need a changeset.
