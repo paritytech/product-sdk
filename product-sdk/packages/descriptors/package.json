@@ -82,6 +82,8 @@
     },
     "devDependencies": {
         "@parity/trinity-stack": "catalog:",
+        "@polkadot-api/metadata-builders": "catalog:",
+        "@polkadot-api/substrate-bindings": "catalog:",
         "typescript": "^5.8.3"
     },
     "files": [
