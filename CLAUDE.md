@@ -40,7 +40,7 @@ For e2e on a single demo: `pnpm --filter "@parity/product-sdk-tx-demo" test:e2e`
 Every PR that changes a published artifact needs a changeset. See [`product-sdk/RELEASES.md#when-does-a-pr-need-a-changeset`](./product-sdk/RELEASES.md#when-does-a-pr-need-a-changeset) for the exact criteria. Important quirks:
 
 - Add your changeset directly under `.changeset/`. Merging your PR doesn't publish anything: a bot adds it to the `chore(release): version packages` PR, and merging that PR publishes the release only if its release gate passed on the PR's last commit.
-- CI fails a PR that changes anything under `packages/` without adding a changeset, and one in a subdirectory of `.changeset/` or in the old `pending-changesets/`, all in the `product-sdk: Changeset location` check. When the change doesn't need release notes, add an empty changeset with `pnpm changeset --empty`.
+- CI fails a PR that changes anything under `packages/` or `pnpm-workspace.yaml` without adding a changeset, and one in a subdirectory of `.changeset/` or in the old `pending-changesets/`, all in the `product-sdk: Changeset location` check. When the change doesn't need release notes, add an empty changeset with `pnpm changeset --empty`.
 - When any constituent gets a `minor` bump, **also list `@parity/product-sdk` as `minor`** in the same changeset. Otherwise the umbrella cascades only at patch level.
 
 ## PR workflow

@@ -72,7 +72,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          if git diff --quiet "$BASE_SHA"...HEAD -- product-sdk/packages; then
+          if git diff --quiet "$BASE_SHA"...HEAD -- product-sdk/packages product-sdk/pnpm-workspace.yaml; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
@@ -101,6 +101,13 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           pnpm changeset status --since="$BASE_SHA" || {
-            echo "::error::This PR changes a published package without a changeset. Add one with \`pnpm changeset\`, or \`pnpm changeset --empty\` when the change doesn't need release notes. See product-sdk/RELEASES.md#when-does-a-pr-need-a-changeset"
+            echo "::error::changeset status failed, see its log above: a package changed without a changeset, or a changeset is invalid. Add one with \`pnpm changeset\`, or \`pnpm changeset --empty\` when the change doesn't need release notes. See product-sdk/RELEASES.md#when-does-a-pr-need-a-changeset"
             exit 1
           }
+          # The catalog sets the published packages' dependency ranges, and
+          # changeset status doesn't attribute a root file to any package.
+          if ! git diff --quiet "$BASE_SHA"...HEAD -- pnpm-workspace.yaml \
+            && git diff --quiet --diff-filter=A "$BASE_SHA"...HEAD -- '.changeset/*.md'; then
+            echo "::error file=product-sdk/pnpm-workspace.yaml,line=1::This PR changes pnpm-workspace.yaml without a changeset. Add one for the packages whose catalog dependencies changed, or \`pnpm changeset --empty\` when none did."
+            exit 1
+          fi

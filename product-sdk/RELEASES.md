@@ -12,7 +12,7 @@ This project uses [changesets](https://github.com/changesets/changesets) for ver
 
 **Rule of thumb:** if your PR will change the published artifact for any `@parity/product-sdk-*` package, it needs a changeset. If it touches nothing a consumer will ever install, it doesn't.
 
-CI enforces this: the `product-sdk: Changeset location` check runs `pnpm changeset status` and fails a PR that changes anything under `packages/` without adding a changeset. A PR whose package changes don't need release notes, such as test-only changes, adds an empty one with `pnpm changeset --empty`.
+CI enforces this: the `product-sdk: Changeset location` check runs `pnpm changeset status` and fails a PR that changes anything under `packages/` or `pnpm-workspace.yaml` without adding a changeset. A PR whose changes don't need release notes, such as test-only changes, adds an empty one with `pnpm changeset --empty`.
 
 ### Needs a changeset
 
