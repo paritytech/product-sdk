@@ -78,7 +78,7 @@ reports its hash and number. You can pass a snapshot through `options.at` and an
 abort signal through `options.signal`. An absent tally has the pallet default
 score of -1. `hasStoredTally` distinguishes absence from a stored -1.
 
-`honourSubjectId` computes a subject's ID the same way the host does before it votes. It takes the product ID in the normalized form the host returns it, trimmed and in lower case, and fails for one that is not:
+`honourSubjectId` computes a subject's ID the same way the host does before it votes. It expects the product ID in the normalized form the host returns, trimmed and in lower case. An ID in another form hashes to a subject without votes:
 
 ```ts
 import { honourSubjectId, readHonourTallies } from "@parity/product-sdk-reputation";
