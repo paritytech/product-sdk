@@ -1,0 +1,172 @@
+{
+    "version": 1,
+    "description": "Polkadot Pay cheque format, version 1: test vectors for every implementation (merchant and payer, any language). Hex is lowercase without 0x. Regenerate ONLY when the format intentionally changes.",
+    "cheque": {
+        "description": "Golden vector for the Coinage cheque receiver wire contract (X25519 + HKDF-SHA256 + ChaCha20-Poly1305, Polkadot App PR #973). Keys are the RFC 7748 §6.1 Alice (merchant) and Bob (sender ephemeral) pairs, so the agreement step is pinned to the RFC. Deterministic; regenerate ONLY when the wire contract intentionally changes.",
+        "inputs": {
+            "merchantPrivKey": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+            "merchantPubKey": "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+            "ephemeralPrivKey": "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb",
+            "nonce": "a0a1a2a3a4a5a6a7a8a9aaab"
+        },
+        "payload": {
+            "amount": "12.34",
+            "timestampMs": "1750258800000",
+            "coins": [
+                "11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111",
+                "22222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222",
+                "33333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333"
+            ],
+            "id": "KASSA0042TXN100"
+        },
+        "intermediate": {
+            "sharedSecret": "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742",
+            "aeadKey": "ea1d8a20f476d1e1ec952ca42708b8f7161ce7c81eadf97e520e2b40333decd5"
+        },
+        "wire": {
+            "ephemeralPubKey": "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+            "plaintextScale": "1431322e333480d58d83970100000c0101111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111110101222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222220101333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333c4b415353413030343254584e313030",
+            "ciphertextWithTag": "4fbf1a7c7dd961b2fd7e3666ce44cc70611aff93437d6ada81a980248daca706d2c707cfffa0309ffe463fbc4bfe006b92ed91a49b45b3a2a3b8e21ea593ddf83428662f5bfad207c73d9d0c8862f9de82f5770866799624fd04fbadd2c20106df1aeb49ea70e1698380e3b20d6d6d625d83101478f1bc9b015bde82878e3abe0a567de7172cf1ae25c17f215832fe9e61de9511f9e1cbbcbe2d1e0de5c335eebfbfe223f354375cec4492c96dd3c8284eaab3741e09f939cac8c9428ea8e5c53230efd0b740b438d6dec483bd8387f137ac62f3843d4f5f385cefb1ac564e458b8d720558730568f2fea94e3af78db25983d706cb",
+            "encryptedData": "a0a1a2a3a4a5a6a7a8a9aaab4fbf1a7c7dd961b2fd7e3666ce44cc70611aff93437d6ada81a980248daca706d2c707cfffa0309ffe463fbc4bfe006b92ed91a49b45b3a2a3b8e21ea593ddf83428662f5bfad207c73d9d0c8862f9de82f5770866799624fd04fbadd2c20106df1aeb49ea70e1698380e3b20d6d6d625d83101478f1bc9b015bde82878e3abe0a567de7172cf1ae25c17f215832fe9e61de9511f9e1cbbcbe2d1e0de5c335eebfbfe223f354375cec4492c96dd3c8284eaab3741e09f939cac8c9428ea8e5c53230efd0b740b438d6dec483bd8387f137ac62f3843d4f5f385cefb1ac564e458b8d720558730568f2fea94e3af78db25983d706cb",
+            "envelopeBytes": "0504a0a1a2a3a4a5a6a7a8a9aaab4fbf1a7c7dd961b2fd7e3666ce44cc70611aff93437d6ada81a980248daca706d2c707cfffa0309ffe463fbc4bfe006b92ed91a49b45b3a2a3b8e21ea593ddf83428662f5bfad207c73d9d0c8862f9de82f5770866799624fd04fbadd2c20106df1aeb49ea70e1698380e3b20d6d6d625d83101478f1bc9b015bde82878e3abe0a567de7172cf1ae25c17f215832fe9e61de9511f9e1cbbcbe2d1e0de5c335eebfbfe223f354375cec4492c96dd3c8284eaab3741e09f939cac8c9428ea8e5c53230efd0b740b438d6dec483bd8387f137ac62f3843d4f5f385cefb1ac564e458b8d720558730568f2fea94e3af78db25983d706cbde9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f"
+        }
+    },
+    "decryptFailures": [
+        {
+            "name": "wrong merchant key (tag check fails)",
+            "merchantPrivKey": "c8a9d5a91091ad851c668b0736c1c9a02936c0d3ad62670858088047ba057475",
+            "envelopeBytes": "0504a0a1a2a3a4a5a6a7a8a9aaab4fbf1a7c7dd961b2fd7e3666ce44cc70611aff93437d6ada81a980248daca706d2c707cfffa0309ffe463fbc4bfe006b92ed91a49b45b3a2a3b8e21ea593ddf83428662f5bfad207c73d9d0c8862f9de82f5770866799624fd04fbadd2c20106df1aeb49ea70e1698380e3b20d6d6d625d83101478f1bc9b015bde82878e3abe0a567de7172cf1ae25c17f215832fe9e61de9511f9e1cbbcbe2d1e0de5c335eebfbfe223f354375cec4492c96dd3c8284eaab3741e09f939cac8c9428ea8e5c53230efd0b740b438d6dec483bd8387f137ac62f3843d4f5f385cefb1ac564e458b8d720558730568f2fea94e3af78db25983d706cbde9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f"
+        },
+        {
+            "name": "one ciphertext byte flipped",
+            "merchantPrivKey": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+            "envelopeBytes": "0504a0a1a2a3a4a5a6a7a8a9aaab4fbf1a7c7dd961b2fd7e3666ce44cc70611aff93437d6ada81a981248daca706d2c707cfffa0309ffe463fbc4bfe006b92ed91a49b45b3a2a3b8e21ea593ddf83428662f5bfad207c73d9d0c8862f9de82f5770866799624fd04fbadd2c20106df1aeb49ea70e1698380e3b20d6d6d625d83101478f1bc9b015bde82878e3abe0a567de7172cf1ae25c17f215832fe9e61de9511f9e1cbbcbe2d1e0de5c335eebfbfe223f354375cec4492c96dd3c8284eaab3741e09f939cac8c9428ea8e5c53230efd0b740b438d6dec483bd8387f137ac62f3843d4f5f385cefb1ac564e458b8d720558730568f2fea94e3af78db25983d706cbde9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f"
+        },
+        {
+            "name": "low-order (all-zero) ephemeral key",
+            "merchantPrivKey": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+            "envelopeBytes": "0504a0a1a2a3a4a5a6a7a8a9aaab4fbf1a7c7dd961b2fd7e3666ce44cc70611aff93437d6ada81a980248daca706d2c707cfffa0309ffe463fbc4bfe006b92ed91a49b45b3a2a3b8e21ea593ddf83428662f5bfad207c73d9d0c8862f9de82f5770866799624fd04fbadd2c20106df1aeb49ea70e1698380e3b20d6d6d625d83101478f1bc9b015bde82878e3abe0a567de7172cf1ae25c17f215832fe9e61de9511f9e1cbbcbe2d1e0de5c335eebfbfe223f354375cec4492c96dd3c8284eaab3741e09f939cac8c9428ea8e5c53230efd0b740b438d6dec483bd8387f137ac62f3843d4f5f385cefb1ac564e458b8d720558730568f2fea94e3af78db25983d706cb0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+            "name": "encrypted blob shorter than nonce and tag",
+            "merchantPrivKey": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+            "envelopeBytes": "20aaaaaaaaaaaaaaaa8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"
+        },
+        {
+            "name": "legacy 33-byte P-256 ephemeral key",
+            "merchantPrivKey": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+            "envelopeBytes": "0504a0a1a2a3a4a5a6a7a8a9aaab4fbf1a7c7dd961b2fd7e3666ce44cc70611aff93437d6ada81a980248daca706d2c707cfffa0309ffe463fbc4bfe006b92ed91a49b45b3a2a3b8e21ea593ddf83428662f5bfad207c73d9d0c8862f9de82f5770866799624fd04fbadd2c20106df1aeb49ea70e1698380e3b20d6d6d625d83101478f1bc9b015bde82878e3abe0a567de7172cf1ae25c17f215832fe9e61de9511f9e1cbbcbe2d1e0de5c335eebfbfe223f354375cec4492c96dd3c8284eaab3741e09f939cac8c9428ea8e5c53230efd0b740b438d6dec483bd8387f137ac62f3843d4f5f385cefb1ac564e458b8d720558730568f2fea94e3af78db25983d706cb021111111111111111111111111111111111111111111111111111111111111111"
+        }
+    ],
+    "topics": [
+        {
+            "id": "pay01KYFRTF8HP29FPSYNAY0GN1Y6",
+            "topic": "d836ea5ae4dcb91251bc38725d0d9133ff5538fbbc8aa0a358e1fab63e7070db"
+        },
+        {
+            "id": "KASSA0042TXN100",
+            "topic": "fe55e3b3c4cc36b7cf5644b2f14ec9d76e8dc15d68469ca0597eee088d2b2dfb"
+        },
+        {
+            "id": "deadbeef",
+            "topic": "cf3fc6c1fe09f2d6057c2fa08d4841f7d1586a38bc04a3a3238da7c22409f693"
+        }
+    ],
+    "amounts": {
+        "valid": [
+            {
+                "input": "12",
+                "canonical": "12.00"
+            },
+            {
+                "input": "12.5",
+                "canonical": "12.50"
+            },
+            {
+                "input": "12.50",
+                "canonical": "12.50"
+            },
+            {
+                "input": "0.05",
+                "canonical": "0.05"
+            },
+            {
+                "input": "007.10",
+                "canonical": "7.10"
+            },
+            {
+                "input": "10000",
+                "canonical": "10000.00"
+            },
+            {
+                "input": "10000.00",
+                "canonical": "10000.00"
+            }
+        ],
+        "invalid": [
+            {
+                "input": "12.345",
+                "reason": "format"
+            },
+            {
+                "input": "1e3",
+                "reason": "format"
+            },
+            {
+                "input": "0x10",
+                "reason": "format"
+            },
+            {
+                "input": " 7",
+                "reason": "format"
+            },
+            {
+                "input": "-1",
+                "reason": "format"
+            },
+            {
+                "input": "",
+                "reason": "format"
+            },
+            {
+                "input": ".5",
+                "reason": "format"
+            },
+            {
+                "input": "5.",
+                "reason": "format"
+            },
+            {
+                "input": "1,50",
+                "reason": "format"
+            },
+            {
+                "input": "0",
+                "reason": "zero"
+            },
+            {
+                "input": "0.00",
+                "reason": "zero"
+            },
+            {
+                "input": "10000.01",
+                "reason": "too_large"
+            }
+        ]
+    },
+    "deeplinks": [
+        {
+            "id": "pay01KYFRTF8HP29FPSYNAY0GN1Y6",
+            "amount": "12.5",
+            "publicKey": "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+            "name": "Gav's Coffee Emporium",
+            "link": "polkadotapp://pay/cheque?id=pay01KYFRTF8HP29FPSYNAY0GN1Y6&amount=12.50&key=hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo&name=Gav%27s+Coffee+Emporium"
+        },
+        {
+            "id": "KASSA0042TXN100",
+            "amount": "3",
+            "publicKey": "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+            "link": "polkadotapp://pay/cheque?id=KASSA0042TXN100&amount=3.00&key=hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo"
+        }
+    ]
+}

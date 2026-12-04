@@ -13,6 +13,7 @@ TypeScript SDK for building products in the Polkadot ecosystem. Provides typed A
 | `@parity/product-sdk-contracts` | Typed contract interactions on Polkadot Asset Hub |
 | `@parity/product-sdk-cloud-storage` | Upload and retrieve data via Cloud Storage (currently backed by the Polkadot Bulletin Chain) |
 | `@parity/product-sdk-statement-store` | Publish/subscribe client for the Polkadot Statement Store |
+| `@parity/product-sdk-merchant` | Take Polkadot Pay payments as a merchant: payment links, Statement Store topics, and decrypting the payment |
 | `@parity/product-sdk-individuality` | Read a person's personhood state, usernames, and the game and its prize draws, sign up for a game, and dispatch calls under a person origin |
 | `@parity/product-sdk-nfts` | Read Scarcity collections and item catalogues, the claims a player holds, what a claim reveals, and verified artwork |
 | `@parity/product-sdk-reputation` | Create, read, and revoke attestations and read Honour scores |

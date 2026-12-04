@@ -64,6 +64,10 @@
             "import": "./dist/react/index.js",
             "types": "./dist/react/index.d.ts"
         },
+        "./merchant": {
+            "import": "./dist/merchant/index.js",
+            "types": "./dist/merchant/index.d.ts"
+        },
         "./local-storage": {
             "import": "./dist/local-storage/index.js",
             "types": "./dist/local-storage/index.d.ts"
@@ -99,6 +103,7 @@
         "@parity/product-sdk-individuality": "workspace:*",
         "@parity/product-sdk-keys": "workspace:*",
         "@parity/product-sdk-logger": "workspace:*",
+        "@parity/product-sdk-merchant": "workspace:*",
         "@parity/product-sdk-errors": "workspace:*",
         "@parity/result": "workspace:*",
         "@parity/product-sdk-nfts": "workspace:*",
