@@ -93,12 +93,12 @@ stack_names=$(jq -rs 'map(select(.stack and .status == "drift") | "`\(.stack)`")
     echo "- Before merging, go through the [refresh PR checklist]($checklist_url) in the descriptors README."
     echo
     if [[ "$level" == minor ]]; then
-        echo "The changeset is \`minor\` because these chains added, removed or changed storage items, calls, events, constants or runtime APIs:"
+        echo "The changeset is \`minor\` because these chains added, removed or changed storage items, calls, events, errors, constants, view functions or runtime APIs:"
         echo
         jq -r 'select(.added + .removed + .changed > 0)
             | "- `\(.chain)`: \(.added) added, \(.removed) removed, \(.changed) changed"' "$api_report"
     else
-        echo "The changeset is \`patch\` because no re-pinned chain added, removed or changed a storage item, call, event, constant or runtime API."
+        echo "The changeset is \`patch\` because no re-pinned chain added, removed or changed a storage item, call, event, error, constant, view function or runtime API."
     fi
 } > "$body"
 
