@@ -11,11 +11,9 @@
 import { readFileSync } from "node:fs";
 import { decAnyMetadata, metadata, unifyMetadata } from "@polkadot-api/substrate-bindings";
 
-/** The frozen People runtime people-paseo 2004003, kept by the individuality package. */
+/** The frozen People runtime people-paseo 2004003, outside the published `src`. */
 const FIXTURE_RUNTIME = new Uint8Array(
-    readFileSync(
-        new URL("../../individuality/fixtures/people-paseo-2004003.scale", import.meta.url),
-    ),
+    readFileSync(new URL("../fixtures/people-paseo-2004003.scale", import.meta.url)),
 );
 
 /** The extensions a plain account transaction carries, in the order the runtime encodes them. */
