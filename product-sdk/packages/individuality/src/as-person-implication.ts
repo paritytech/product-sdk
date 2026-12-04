@@ -24,8 +24,9 @@
  * 2. **Everything after it is inside the hash**, including `RestrictOrigins`,
  *    which this package has to set to `true`. So every slot must hold its final
  *    value before the implication is built.
- * 3. **The pipeline is per chain.** Paseo declares 22 extensions, the devnet 23.
- *    The slice is computed from the metadata each time, never from a constant.
+ * 3. **The pipeline is per chain.** Its length and the position of each
+ *    extension come from the chain's metadata, so the slice is computed from
+ *    it each time, never from a constant.
  *
  * Layout confirmed three ways, and they agree: `frame-decode`'s
  * `encode_v5_signer_payload_with_info`, `ImplicationParts` in `sp-runtime`
@@ -161,25 +162,16 @@ const ACCOUNT_ID_BYTES = 32;
 
 if (import.meta.vitest) {
     const { describe, expect, test } = import.meta.vitest;
-    const { readFileSync } = await import("node:fs");
     const { bytesToHex } = await import("@parity/product-sdk-utils");
     const { readExtensionPipeline } = await import("./as-person-codec.js");
-
-    const blob = (name: string) =>
-        new Uint8Array(
-            readFileSync(
-                new URL(`../../descriptors/.papi/metadata/${name}.scale`, import.meta.url),
-            ),
-        );
-
-    const PASEO = readExtensionPipeline(blob("paseo_individuality"));
-    // A frozen older People runtime (people-paseo 2004003) that declares only
-    // extension pipeline version 0.
-    const OLDER_PEOPLE = readExtensionPipeline(
-        new Uint8Array(
-            readFileSync(new URL("../fixtures/people-paseo-2004003.scale", import.meta.url)),
-        ),
+    const { OLDER_PEOPLE_RUNTIME, copyPipeline, removeExtension } = await import(
+        "./metadata-harness.js"
     );
+
+    // A fixed runtime, so the layouts below can be derived by hand: 23
+    // extensions, AsPerson at index 2 and GameAsInvited at 5, declared as
+    // version 0 and again as version 1, so the version byte is 1.
+    const PIPELINE = readExtensionPipeline(copyPipeline(OLDER_PEOPLE_RUNTIME, 1));
 
     const hex = (bytes: Uint8Array) => `0x${bytesToHex(bytes)}`;
 
@@ -217,8 +209,7 @@ if (import.meta.vitest) {
     describe("buildImplication", () => {
         test("is version, call, then values and implicits of the slice after AsPerson", () => {
             // Hand-derived, not computed from the pipeline, so the test is not
-            // circular. AsPerson is at 2 and paseo's encoding pipeline (version 1
-            // since runtime 3004000) declares 23 extensions, so the slice is
+            // circular. AsPerson is at 2 of 23 extensions, so the slice is
             // indices 3 to 22: twenty values then twenty implicits.
             const expected =
                 "0x01" + // pipeline version
@@ -227,7 +218,14 @@ if (import.meta.vitest) {
                 "6768696a6b6c6d6e6f707172737475767778797a"; // implicits 103..122
 
             expect(
-                hex(buildImplication(PASEO, CALL_DATA, positionalExtensions(PASEO), AS_PERSON)),
+                hex(
+                    buildImplication(
+                        PIPELINE,
+                        CALL_DATA,
+                        positionalExtensions(PIPELINE),
+                        AS_PERSON,
+                    ),
+                ),
             ).toBe(expected);
         });
 
@@ -235,14 +233,14 @@ if (import.meta.vitest) {
             // The single most important property in this file. Bytes 0x00 to 0x02
             // are the slots at indices 0, 1 and 2, and none may appear.
             const implication = buildImplication(
-                PASEO,
+                PIPELINE,
                 CALL_DATA,
-                positionalExtensions(PASEO),
+                positionalExtensions(PIPELINE),
                 AS_PERSON,
             );
             const body = implication.slice(1 + CALL_DATA.length);
 
-            expect(Array.from(body)).not.toContain(0x00); // UnitTransactionExtension
+            expect(Array.from(body)).not.toContain(0x00); // AuthorizeValueTransfer
             expect(Array.from(body)).not.toContain(0x01); // VerifyMultiSignature
             expect(Array.from(body)).not.toContain(0x02); // AsPerson itself
             expect(Array.from(body)).toContain(0x03); // first slot after it
@@ -250,12 +248,12 @@ if (import.meta.vitest) {
 
         test("opens with the pipeline version byte", () => {
             const implication = buildImplication(
-                PASEO,
+                PIPELINE,
                 CALL_DATA,
-                positionalExtensions(PASEO),
+                positionalExtensions(PIPELINE),
                 AS_PERSON,
             );
-            expect(implication[0]).toBe(PASEO.version);
+            expect(implication[0]).toBe(PIPELINE.version);
             expect(implication[0]).toBe(1);
         });
 
@@ -263,9 +261,9 @@ if (import.meta.vitest) {
             // Interleaving is the other plausible layout and it hashes to
             // something the node never recomputes.
             const implication = buildImplication(
-                PASEO,
+                PIPELINE,
                 CALL_DATA,
-                positionalExtensions(PASEO),
+                positionalExtensions(PIPELINE),
                 AS_PERSON,
             );
             const body = Array.from(implication.slice(1 + CALL_DATA.length));
@@ -274,62 +272,60 @@ if (import.meta.vitest) {
         });
 
         test("follows the chain's own pipeline length rather than a constant", () => {
-            // Each chain's implication is built from its own pipeline, so its
-            // length and version byte come from that chain, not from a constant.
-            const onPaseo = buildImplication(
-                PASEO,
+            // One extension fewer after AsPerson takes one value byte and one
+            // implicit byte out of the implication.
+            const shorter = readExtensionPipeline(
+                removeExtension(OLDER_PEOPLE_RUNTIME, "CheckMetadataHash"),
+            );
+            const full = buildImplication(
+                PIPELINE,
                 CALL_DATA,
-                positionalExtensions(PASEO),
+                positionalExtensions(PIPELINE),
                 AS_PERSON,
             );
-            const onOlderPeople = buildImplication(
-                OLDER_PEOPLE,
+            const short = buildImplication(
+                shorter,
                 CALL_DATA,
-                positionalExtensions(OLDER_PEOPLE),
+                positionalExtensions(shorter),
                 AS_PERSON,
             );
-
-            // Paseo's encoding pipeline is version 1 of runtime 3004000, which
-            // gained CheckMetadataHash; the older runtime declares 23 in version 0.
-            expect(PASEO.extensions).toHaveLength(23);
-            expect(OLDER_PEOPLE.extensions).toHaveLength(23);
-            // 20 slots after AsPerson on each chain, each contributing two bytes.
-            expect(onPaseo).toHaveLength(1 + CALL_DATA.length + 20 * 2);
-            expect(onOlderPeople).toHaveLength(1 + CALL_DATA.length + 20 * 2);
-            // The version byte is the pipeline's, so the two chains differ there.
-            expect(onPaseo[0]).toBe(1);
-            expect(onOlderPeople[0]).toBe(0);
+            expect(full).toHaveLength(1 + CALL_DATA.length + 20 * 2);
+            expect(short).toHaveLength(1 + CALL_DATA.length + 19 * 2);
         });
 
         test("builds the implication for any origin-modifying extension", () => {
             // Generalization: the rule is not AsPerson's. GameAsInvited sits at
             // index 5, so its slice is shorter by three.
             const gameAsInvited = buildImplication(
-                PASEO,
+                PIPELINE,
                 CALL_DATA,
-                positionalExtensions(PASEO),
+                positionalExtensions(PIPELINE),
                 "GameAsInvited",
             );
-            expect(PASEO.indexOf("GameAsInvited")).toBe(5);
             expect(gameAsInvited).toHaveLength(1 + CALL_DATA.length + 17 * 2);
             expect(hex(gameAsInvited).startsWith("0x013301aa" + "060708")).toBe(true);
         });
 
         test("throws for an extension the chain does not declare", () => {
             expect(() =>
-                buildImplication(PASEO, CALL_DATA, positionalExtensions(PASEO), "NotAnExtension"),
+                buildImplication(
+                    PIPELINE,
+                    CALL_DATA,
+                    positionalExtensions(PIPELINE),
+                    "NotAnExtension",
+                ),
             ).toThrow(AsPersonError);
         });
 
         test("throws when a slot inside the slice has no bytes", () => {
             // Silently skipping it would sign a payload the node cannot
             // reproduce, because the node reads every declared slot.
-            const extensions = withoutSlot(positionalExtensions(PASEO), "CheckNonce");
+            const extensions = withoutSlot(positionalExtensions(PIPELINE), "CheckNonce");
 
-            expect(() => buildImplication(PASEO, CALL_DATA, extensions, AS_PERSON)).toThrow(
+            expect(() => buildImplication(PIPELINE, CALL_DATA, extensions, AS_PERSON)).toThrow(
                 AsPersonError,
             );
-            expect(() => buildImplication(PASEO, CALL_DATA, extensions, AS_PERSON)).toThrow(
+            expect(() => buildImplication(PIPELINE, CALL_DATA, extensions, AS_PERSON)).toThrow(
                 /CheckNonce/,
             );
         });
@@ -337,55 +333,57 @@ if (import.meta.vitest) {
         test("ignores a slot missing from before the slice", () => {
             // PAPI drops VerifyMultiSignature whenever the host is to sign, and
             // that slot is before the cut, so it must not matter here.
-            const extensions = positionalExtensions(PASEO);
+            const extensions = positionalExtensions(PIPELINE);
 
             expect(
                 buildImplication(
-                    PASEO,
+                    PIPELINE,
                     CALL_DATA,
                     withoutSlot(extensions, "VerifyMultiSignature"),
                     AS_PERSON,
                 ),
-            ).toEqual(buildImplication(PASEO, CALL_DATA, extensions, AS_PERSON));
+            ).toEqual(buildImplication(PIPELINE, CALL_DATA, extensions, AS_PERSON));
         });
     });
 
     describe("implicationMessage", () => {
         test("is the blake2-256 of the implication", () => {
-            const extensions = positionalExtensions(PASEO);
-            expect(implicationMessage(PASEO, CALL_DATA, extensions, AS_PERSON)).toEqual(
-                blake2b256(buildImplication(PASEO, CALL_DATA, extensions, AS_PERSON)),
+            const extensions = positionalExtensions(PIPELINE);
+            expect(implicationMessage(PIPELINE, CALL_DATA, extensions, AS_PERSON)).toEqual(
+                blake2b256(buildImplication(PIPELINE, CALL_DATA, extensions, AS_PERSON)),
             );
         });
 
         test("is 32 bytes, which is what the proof call expects", () => {
             expect(
-                implicationMessage(PASEO, CALL_DATA, positionalExtensions(PASEO), AS_PERSON),
+                implicationMessage(PIPELINE, CALL_DATA, positionalExtensions(PIPELINE), AS_PERSON),
             ).toHaveLength(32);
         });
 
         test("changes when any byte inside the slice changes", () => {
             // The whole point of the hash: a different tip, nonce or era must
             // produce a different message.
-            const extensions = positionalExtensions(PASEO);
-            const before = implicationMessage(PASEO, CALL_DATA, extensions, AS_PERSON);
+            const extensions = positionalExtensions(PIPELINE);
+            const before = implicationMessage(PIPELINE, CALL_DATA, extensions, AS_PERSON);
             extensions.CheckNonce = {
                 ...extensions.CheckNonce,
                 value: Uint8Array.from([0xff]),
             };
-            expect(implicationMessage(PASEO, CALL_DATA, extensions, AS_PERSON)).not.toEqual(before);
+            expect(implicationMessage(PIPELINE, CALL_DATA, extensions, AS_PERSON)).not.toEqual(
+                before,
+            );
         });
 
         test("does not change when a slot before the slice changes", () => {
             // AsPerson's own value is outside its own hash. This is what lets the
             // proof be written back in after the message is computed.
-            const extensions = positionalExtensions(PASEO);
-            const before = implicationMessage(PASEO, CALL_DATA, extensions, AS_PERSON);
+            const extensions = positionalExtensions(PIPELINE);
+            const before = implicationMessage(PIPELINE, CALL_DATA, extensions, AS_PERSON);
             extensions.AsPerson = {
                 ...extensions.AsPerson,
                 value: Uint8Array.from([0x01, 0x00, 0x07, 0x00, 0x00, 0x00]),
             };
-            expect(implicationMessage(PASEO, CALL_DATA, extensions, AS_PERSON)).toEqual(before);
+            expect(implicationMessage(PIPELINE, CALL_DATA, extensions, AS_PERSON)).toEqual(before);
         });
     });
 
