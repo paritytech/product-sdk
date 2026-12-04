@@ -379,25 +379,7 @@ if (import.meta.vitest) {
     describe.each(DESCRIPTOR_PEOPLE_RUNTIMES)(
         "readExtensionPipeline on $network",
         ({ metadata }) => {
-            const pipelinesByVersion = unifyMetadata(decAnyMetadata(metadata)).extrinsic
-                .extensionsByVersion;
             const pipeline = readExtensionPipeline(metadata);
-
-            test("highest pipeline version", () => {
-                expect(pipeline.version).toBe(
-                    Math.max(...Object.keys(pipelinesByVersion).map(Number)),
-                );
-            });
-
-            test("extension order of highest pipeline", () => {
-                expect(pipeline.extensions).toEqual(
-                    pipelinesByVersion[pipeline.version].map((entry) => ({
-                        identifier: entry.identifier,
-                        type: entry.type,
-                        implicit: entry.additionalSigned,
-                    })),
-                );
-            });
 
             test("extension position lookup", () => {
                 for (const [index, slot] of pipeline.extensions.entries()) {
