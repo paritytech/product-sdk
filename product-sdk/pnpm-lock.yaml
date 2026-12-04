@@ -290,6 +290,9 @@ importers:
       '@parity/product-sdk':
         specifier: workspace:*
         version: link:../../packages/sdk
+      '@parity/product-sdk-descriptors':
+        specifier: workspace:*
+        version: link:../../packages/descriptors
       '@parity/result':
         specifier: workspace:*
         version: link:../../packages/result

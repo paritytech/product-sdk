@@ -305,7 +305,8 @@ calls when the host's deadline passed, which an upload may outlive, so word the 
 `Aborted` from `loadAvatar` when its signal fired.
 The DotNS walk reports through `DotNsError`: `InvalidName`, `MissingOrigin`, `InvalidOrigin`, `Unauthorised`, `AddressDiscovery` when a write targets a
 deployment with no content resolver (a read answers `NoProfile` there, since there is nothing to
-read), `RegistryCall` for a call that failed, with the cause. Both implement the `SdkError`
+read), `UnknownNetwork` on a chain with no pinned DotNS addresses (pass the addresses, or
+`addressSource: "discovered"`), `RegistryCall` for a call that failed, with the cause. Both implement the `SdkError`
 marker, so `isSdkError` recognises them.
 
 ## The Record

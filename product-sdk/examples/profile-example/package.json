@@ -10,6 +10,7 @@
     },
     "dependencies": {
         "@parity/product-sdk": "workspace:*",
+        "@parity/product-sdk-descriptors": "workspace:*",
         "@parity/result": "workspace:*",
         "viem": "catalog:"
     },

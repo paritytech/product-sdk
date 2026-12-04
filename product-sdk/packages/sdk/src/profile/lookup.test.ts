@@ -4,6 +4,7 @@
 // The DotNS walk through `createFakeContractRuntime`: the real ABI codec, no
 // chain. The TLD is supplied so the walk starts at the protocol registry's
 // content resolver.
+import { STACK_GENESIS } from "@parity/product-sdk-descriptors/stacks";
 import { createFakeContractRuntime, fakeDryRunResult } from "@parity/product-sdk-contracts/testing";
 import { describe, expect, test } from "vitest";
 import {
@@ -39,6 +40,7 @@ const NO_PROFILE = { ok: true, value: { tag: "NoProfile" } };
  */
 function runtimeWith(answers: Record<string, unknown>) {
     return createFakeContractRuntime({
+        genesisHash: STACK_GENESIS.paseo.AssetHub,
         abi: [...DOTNS_PROTOCOL_REGISTRY_ABI, ...DOTNS_CONTENT_RESOLVER_ABI],
         onQuery: ({ functionName, args }) => {
             if (functionName === "get") {
@@ -55,7 +57,7 @@ function runtimeWith(answers: Record<string, unknown>) {
 const calls = (runtime: ReturnType<typeof runtimeWith>) =>
     runtime.calls.map((c) => `${c.functionName}@${c.dest.toLowerCase()}`);
 const at = (address: string) => address.toLowerCase();
-const GET = `get@${at(DOTNS_ADDRESSES.protocolRegistry)}`;
+const GET = `get@${at(DOTNS_ADDRESSES.paseo.protocolRegistry)}`;
 const TEXT = `text@${at(CONTENT_RESOLVER)}`;
 
 describe("label rules", () => {
@@ -173,6 +175,7 @@ describe("getProfile", () => {
 
     test("a content resolver read that fails is a discovery failure", async () => {
         const runtime = createFakeContractRuntime({
+            genesisHash: STACK_GENESIS.paseo.AssetHub,
             abi: DOTNS_PROTOCOL_REGISTRY_ABI,
             onQuery: () => fakeDryRunResult({ failure: { type: "ContractTrapped" } }),
         });
@@ -184,6 +187,7 @@ describe("getProfile", () => {
     test("a runtime that throws is a failure carrying the cause", async () => {
         const boom = new Error("socket closed");
         const runtime = createFakeContractRuntime({
+            genesisHash: STACK_GENESIS.paseo.AssetHub,
             abi: [...DOTNS_PROTOCOL_REGISTRY_ABI, ...DOTNS_CONTENT_RESOLVER_ABI],
             onQuery: ({ functionName }) => {
                 if (functionName === "get") return CONTENT_RESOLVER;

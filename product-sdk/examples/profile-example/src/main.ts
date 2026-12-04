@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import { ss58ToH160 } from "@parity/product-sdk/address";
+import { STACK_GENESIS } from "@parity/product-sdk-descriptors/stacks";
 import type { AbiEntry } from "@parity/product-sdk/contracts";
 import { blake2b256, bytesToHex as digestHex } from "@parity/product-sdk/crypto";
 import type { PreimageManager } from "@parity/product-sdk/host";
@@ -52,6 +53,8 @@ const DOTNS_FIXTURE_ABI = parseAbi([
 const records = new Map<string, string>();
 
 const runtime = createFakeContractRuntime({
+    // Paseo Asset Hub's genesis, which selects the DotNS addresses a write resolves.
+    genesisHash: STACK_GENESIS.paseo.AssetHub,
     // `AbiEntry` takes mutable arrays and viem parses to readonly ones; the
     // entries are the same.
     abi: DOTNS_FIXTURE_ABI as unknown as AbiEntry[],

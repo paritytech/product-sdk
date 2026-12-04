@@ -5,6 +5,7 @@
 // codec, no chain. The TLD is supplied so the walk starts at the protocol
 // registry.
 import { ss58ToH160 } from "@parity/product-sdk-address";
+import { STACK_GENESIS } from "@parity/product-sdk-descriptors/stacks";
 import { createFakeContractRuntime, fakeDryRunResult } from "@parity/product-sdk-contracts/testing";
 import type { BuiltContractCall } from "@parity/product-sdk-contracts/testing";
 import { describe, expect, test } from "vitest";
@@ -34,6 +35,7 @@ const RECORD = "BIgAC9G7V+P56oAZVqdw/hBo+VA4NUespF4dPTVNV9AUywwC";
 function runtimeWith(answers: Record<string, unknown>) {
     const built: BuiltContractCall[] = [];
     const runtime = createFakeContractRuntime({
+        genesisHash: STACK_GENESIS.paseo.AssetHub,
         abi: [
             ...DOTNS_PROTOCOL_REGISTRY_ABI,
             ...DOTNS_CONTENT_RESOLVER_ABI,
@@ -57,8 +59,8 @@ function runtimeWith(answers: Record<string, unknown>) {
 const calls = (runtime: ReturnType<typeof runtimeWith>["runtime"]) =>
     runtime.calls.map((c) => `${c.functionName}@${c.dest.toLowerCase()}`);
 const at = (address: string) => address.toLowerCase();
-const GET = `get@${at(DOTNS_ADDRESSES.protocolRegistry)}`;
-const IS_AUTHORISED = `isAuthorised@${at(DOTNS_ADDRESSES.registry)}`;
+const GET = `get@${at(DOTNS_ADDRESSES.paseo.protocolRegistry)}`;
+const IS_AUTHORISED = `isAuthorised@${at(DOTNS_ADDRESSES.paseo.registry)}`;
 const SET_TEXT = `setText@${at(CONTENT_RESOLVER)}`;
 
 const opts = (runtime: ReturnType<typeof runtimeWith>["runtime"], origin?: string) => ({

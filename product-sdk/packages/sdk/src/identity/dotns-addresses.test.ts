@@ -609,6 +609,7 @@ describe("resolveDotNsContentResolver", () => {
     /** A protocol registry at the pinned address answering `get` for the content resolver key. */
     function registryAnswering(answer: unknown) {
         return createFakeContractRuntime({
+            genesisHash: STACK_GENESIS.paseo.AssetHub,
             abi: DOTNS_PROTOCOL_REGISTRY_ABI,
             onQuery: ({ dest, functionName, args }) => {
                 if (
