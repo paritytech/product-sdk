@@ -1,5 +1,14 @@
 # @parity/product-sdk-signer
 
+## 0.17.13
+
+### Patch Changes
+
+- Updated dependencies [9a82d4a]
+  - @parity/product-sdk-host@0.37.0
+  - @parity/product-sdk-errors@0.3.0
+  - @parity/product-sdk-keys@0.5.13
+
 ## 0.17.12
 
 ### Patch Changes
