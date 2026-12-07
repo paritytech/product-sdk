@@ -11,9 +11,10 @@
 // otherwise answer for each other.
 import { type AbiEntry, type ContractRuntime, createContract } from "@parity/product-sdk-contracts";
 import { createFakeContractRuntime, fakeDryRunResult } from "@parity/product-sdk-contracts/testing";
+import { STACK_GENESIS } from "@parity/product-sdk-descriptors/stacks";
 import { describe, expect, test } from "vitest";
 import {
-    DOTNS_ADDRESSES,
+    DOTNS_ADDRESSES as PINNED_BY_NETWORK,
     DOTNS_POP_CONTROLLER_ABI,
     DOTNS_PROTOCOL_REGISTRY_ABI,
     DOTNS_ROOT_GATEWAY_DISPATCHER_ABI,
@@ -29,6 +30,9 @@ import {
 } from "./dotns-addresses.js";
 
 const ZERO = "0x0000000000000000000000000000000000000000";
+
+/** The pinned set the runtimes below select: they all report Paseo's Asset Hub genesis. */
+const DOTNS_ADDRESSES = PINNED_BY_NETWORK.paseo;
 
 /** A distinct H160, so a test can never pass by confusing two roles. */
 const addr = (byte: string) => `0x${byte.repeat(20)}` as const;
@@ -76,6 +80,7 @@ function walkChain(options: WalkOptions = {}) {
     const registry = options.protocolRegistry ?? DISCOVERED.protocolRegistry;
 
     const runtime = createFakeContractRuntime({
+        genesisHash: STACK_GENESIS.paseo.AssetHub,
         abi: WALK_ABIS,
         onQuery: ({ dest, functionName, args }) => {
             const at = dest.toLowerCase();
@@ -257,7 +262,7 @@ describe("discoverDotNsAddresses", () => {
     });
 
     test("a runtime without the pallet fails legibly instead of throwing", async () => {
-        // Polkadot and Kusama Asset Hub have no DotnsGateway pallet at all.
+        // Models an Asset Hub whose runtime has no DotnsGateway pallet.
         const { runtime } = walkChain();
         const r = await discoverDotNsAddresses({ runtime });
         expect(r.ok).toBe(false);
@@ -268,16 +273,73 @@ describe("discoverDotNsAddresses", () => {
 });
 
 describe("resolveDotNsAddresses", () => {
-    test("defaults to the pinned table and reads nothing", async () => {
-        const runtime = {} as ContractRuntime; // any read would throw
-        expect(await resolveDotNsAddresses({ runtime })).toEqual({
+    test("defaults to the pinned set of the network the runtime is on", async () => {
+        // Each network runs its own deployment, so the set must follow the
+        // runtime's genesis rather than default to one network's.
+        for (const network of ["polkadot", "devnet"] as const) {
+            const runtime = createFakeContractRuntime({
+                genesisHash: STACK_GENESIS[network].AssetHub,
+            });
+            expect(await resolveDotNsAddresses({ runtime })).toEqual({
+                ok: true,
+                value: { ...PINNED_BY_NETWORK[network] },
+            });
+        }
+    });
+
+    test("a chain that is no known network's Asset Hub has no pinned set", async () => {
+        const runtime = createFakeContractRuntime({ genesisHash: `0x${"ab".repeat(32)}` });
+        const r = await resolveDotNsAddresses({ runtime });
+        expect(r.ok).toBe(false);
+        if (r.ok) return;
+        expect(r.error.reason).toBe("UnknownNetwork");
+        expect(r.error.message).toContain(`0x${"ab".repeat(32)}`);
+    });
+
+    test("every address passed works on a chain that is no known network's", async () => {
+        const runtime = createFakeContractRuntime({ genesisHash: `0x${"ab".repeat(32)}` });
+        const overrides = {
+            registryAddress: addr("c1"),
+            reverseResolverAddress: addr("c2"),
+            resolverAddress: addr("c3"),
+            registrarControllerAddress: addr("c4"),
+            popRulesAddress: addr("c5"),
+            protocolRegistryAddress: addr("c6"),
+        };
+        expect(await resolveDotNsAddresses({ runtime, ...overrides })).toEqual({
             ok: true,
-            value: { ...DOTNS_ADDRESSES },
+            value: {
+                registry: addr("c1"),
+                reverseResolver: addr("c2"),
+                resolver: addr("c3"),
+                registrarController: addr("c4"),
+                popRules: addr("c5"),
+                protocolRegistry: addr("c6"),
+            },
         });
     });
 
+    test("a genesis read that returns no hash has no pinned set", async () => {
+        const fake = createFakeContractRuntime();
+        const System = { BlockHash: { getValue: async () => undefined } };
+        const runtime = { ...fake, api: { ...fake.api, query: { ...fake.api.query, System } } };
+        const r = await resolveDotNsAddresses({ runtime });
+        expect(r.ok).toBe(false);
+        if (r.ok) return;
+        expect([r.error.reason, r.error.message]).toEqual([
+            "UnknownNetwork",
+            'DotNS has no pinned addresses for this chain: System.BlockHash(0) returned no hash. Pass the addresses, or addressSource: "discovered"',
+        ]);
+    });
+
+    test("a runtime that cannot read its genesis has no pinned set", async () => {
+        const r = await resolveDotNsAddresses({ runtime: createFakeContractRuntime() });
+        expect(r.ok).toBe(false);
+        if (!r.ok) expect(r.error.reason).toBe("UnknownNetwork");
+    });
+
     test("a per-field override wins over the pinned table", async () => {
-        const runtime = {} as ContractRuntime;
+        const runtime = createFakeContractRuntime({ genesisHash: STACK_GENESIS.paseo.AssetHub });
         const r = await resolveDotNsAddresses({ runtime, registryAddress: addr("c1") });
         expect(r).toEqual({
             ok: true,
@@ -369,6 +431,7 @@ describe("verifyDotNsAddresses", () => {
     const agreeing = (overrides: Partial<DotNsAddresses> = {}) => {
         const answers = { ...DOTNS_ADDRESSES, ...overrides };
         const runtime = createFakeContractRuntime({
+            genesisHash: STACK_GENESIS.paseo.AssetHub,
             abi: WALK_ABIS,
             onQuery: ({ dest, functionName, args }) => {
                 const at = dest.toLowerCase();

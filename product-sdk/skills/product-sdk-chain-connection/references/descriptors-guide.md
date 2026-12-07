@@ -38,7 +38,8 @@ live chain instance.
 | Chain | Import Path | Export Name |
 |-------|-------------|-------------|
 | Polkadot Asset Hub | `@parity/product-sdk-descriptors/polkadot-asset-hub` | `polkadot_asset_hub` |
-| Kusama Asset Hub | `@parity/product-sdk-descriptors/kusama-asset-hub` | `kusama_asset_hub` |
+| Polkadot Bulletin | `@parity/product-sdk-descriptors/polkadot-bulletin` | `polkadot_bulletin` |
+| Polkadot Individuality | `@parity/product-sdk-descriptors/polkadot-individuality` | `polkadot_individuality` |
 | Paseo Asset Hub | `@parity/product-sdk-descriptors/paseo-asset-hub` | `paseo_asset_hub` |
 | Paseo Bulletin | `@parity/product-sdk-descriptors/paseo-bulletin` | `paseo_bulletin` |
 | Paseo Individuality | `@parity/product-sdk-descriptors/paseo-individuality` | `paseo_individuality` |

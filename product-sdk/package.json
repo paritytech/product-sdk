@@ -13,6 +13,7 @@
     "format": "biome format --write .",
     "format:check": "biome format .",
     "lint:biome": "biome lint .",
+    "version-packages": "changeset version && pnpm format",
     "check": "biome check .",
     "bench": "node scripts/bench-bundle.mjs measure --out bundle-size.json --md bundle-size.md",
     "bench:update": "node scripts/bench-bundle.mjs measure --out bundle-size.json --md bundle-size.md",
@@ -27,7 +28,7 @@
     "typescript": "^5.7.0"
   },
   "engines": {
-    "node": ">=22",
+    "node": ">=22.3",
     "pnpm": ">=9"
   }
 }

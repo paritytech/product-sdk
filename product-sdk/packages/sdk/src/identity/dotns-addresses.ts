@@ -13,6 +13,7 @@ import {
     QUERY_FALLBACK_ORIGIN,
     createContract,
 } from "@parity/product-sdk-contracts";
+import { type Environment, environmentOfGenesis } from "@parity/product-sdk-descriptors/stacks";
 import { type Result, err, ok } from "@parity/result";
 import {
     DOTNS_ADDRESSES,
@@ -113,10 +114,6 @@ function withOverrides(base: DotNsAddresses, opts: DotNsClientOptions): DotNsAdd
     };
 }
 
-/**
- * Async because the discovered source reads the chain. The pinned source does
- * no IO, so a caller that only validates a name still pays nothing for it.
- */
 const walkCache: RuntimeCache<DotNsAddresses> = new WeakMap();
 
 /**
@@ -126,13 +123,70 @@ const walkCache: RuntimeCache<DotNsAddresses> = new WeakMap();
  */
 const WALK_KEY = "discovered";
 
+const networkCache: RuntimeCache<Environment> = new WeakMap();
+const NETWORK_KEY = "network";
+
+/** Reads `System.BlockHash(0)`, the genesis hash. Structural because `ContractRuntime` does not declare it. */
+type GenesisQueryApi = {
+    query: {
+        System: {
+            BlockHash: {
+                getValue: (block: number) => Promise<{ asHex(): string } | string | undefined>;
+            };
+        };
+    };
+};
+
+/**
+ * The network whose Asset Hub the runtime is connected to, found by its genesis
+ * hash. Fails when the runtime cannot read the genesis or no known network has it.
+ */
+async function readNetwork(runtime: ContractRuntime): Promise<Result<Environment, DotNsError>> {
+    const unknown = (detail: string) =>
+        err(
+            new DotNsError(
+                "UnknownNetwork",
+                `DotNS has no pinned addresses for this chain: ${detail}. Pass the addresses, or addressSource: "discovered"`,
+            ),
+        );
+    try {
+        const blockHash = (runtime.api as unknown as Partial<GenesisQueryApi>).query?.System
+            ?.BlockHash?.getValue;
+        if (typeof blockHash !== "function")
+            return unknown("the runtime cannot read System.BlockHash");
+        const genesis = asHex(await blockHash(0));
+        if (!genesis) return unknown("System.BlockHash(0) returned no hash");
+        const network = environmentOfGenesis("AssetHub", genesis);
+        return network ? ok(network) : unknown(`no known network has genesis ${genesis}`);
+    } catch (cause) {
+        return err(
+            new DotNsError("RegistryCall", "reading the chain's genesis hash failed", { cause }),
+        );
+    }
+}
+
+/**
+ * The addresses a call uses, with the caller's overrides on top: the pinned set
+ * of the network the runtime is connected to, or the gateway walk's. Each read
+ * is cached per runtime, so it costs one round trip per runtime.
+ */
 export async function resolveDotNsAddresses(
     opts: DotNsClientOptions,
 ): Promise<Result<DotNsAddresses, DotNsError>> {
-    if (opts.addressSource !== "discovered") return ok(withOverrides(DOTNS_ADDRESSES, opts));
-
-    // Cache the walk, not the merged set: two callers differing only in their
-    // overrides must share one walk and still each get their own answer.
+    // Cache the walk or the network, not the merged set: two callers differing
+    // only in their overrides must share one read and still each get their own result.
+    if (opts.addressSource !== "discovered") {
+        // A caller that passes every address needs no network, so a chain that is
+        // no known network's, such as a fork, still works.
+        const overrideAddresses = withOverrides({} as DotNsAddresses, opts);
+        if (Object.values(overrideAddresses).every((address) => address !== undefined)) {
+            return ok(overrideAddresses);
+        }
+        const network = await cachedPerRuntime(networkCache, opts.runtime, NETWORK_KEY, () =>
+            readNetwork(opts.runtime),
+        );
+        return network.ok ? ok(withOverrides(DOTNS_ADDRESSES[network.value], opts)) : network;
+    }
     const walked = await cachedPerRuntime(walkCache, opts.runtime, WALK_KEY, () =>
         discoverDotNsAddresses(opts),
     );
@@ -188,8 +242,8 @@ async function readAddress(
     return ok(value as HexString);
 }
 
-/** PAPI hands back H160 as a wrapper or a hex string depending on the major. */
-function asH160(value: unknown): HexString | null {
+/** PAPI hands back fixed-size bytes, such as an H160, as a wrapper or a hex string depending on the major. */
+function asHex(value: unknown): HexString | null {
     if (typeof value === "string") return value as HexString;
     if (value && typeof (value as { asHex?: unknown }).asHex === "function") {
         return (value as { asHex(): string }).asHex() as HexString;
@@ -224,7 +278,7 @@ export async function discoverDotNsAddresses(
                 "no DotnsGateway.DispatcherAddress storage on this runtime; pass opts.gatewayApi",
             );
         }
-        const dispatcher = asH160(await gateway.query.DotnsGateway.DispatcherAddress.getValue());
+        const dispatcher = asHex(await gateway.query.DotnsGateway.DispatcherAddress.getValue());
         if (!dispatcher || isZero(dispatcher)) {
             return discoveryFailed("DotnsGateway.DispatcherAddress is unset");
         }
@@ -301,10 +355,9 @@ export async function verifyDotNsAddresses(
     // walk depending on the source, with the caller's overrides on top either
     // way. A discovered client can still drift, through an override that
     // disagrees with the chain; it is only the pinned base that cannot apply.
-    const inUse = withOverrides(
-        opts.addressSource === "discovered" ? discovered.value : DOTNS_ADDRESSES,
-        opts,
-    );
+    const resolution = await resolveDotNsAddresses(opts);
+    if (!resolution.ok) return resolution;
+    const inUse = resolution.value;
     const drift = (Object.keys(inUse) as (keyof DotNsAddresses)[])
         .filter((role) => !sameAddress(inUse[role], discovered.value[role]))
         .map((role) => `${role}: using ${inUse[role]}, chain says ${discovered.value[role]}`);

@@ -1,6 +1,6 @@
 {
     "name": "@parity/product-sdk-auth",
-    "version": "0.6.2",
+    "version": "0.7.0",
     "description": "Authentication and session signing for Polkadot CLI apps — QR/mobile sign-in",
     "type": "module",
     "sideEffects": false,
@@ -40,6 +40,6 @@
     },
     "license": "Apache-2.0",
     "engines": {
-        "node": ">=22"
+        "node": ">=22.3"
     }
 }

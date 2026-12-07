@@ -441,26 +441,6 @@
           },
           "shakeRatio": null
         },
-        "./kusama-asset-hub": {
-          "file": "packages/descriptors/chains/kusama-asset-hub/generated/dist/index.js",
-          "ship": {
-            "raw": 1092040,
-            "gzip": 352063,
-            "brotli": 255546
-          },
-          "bundled": {
-            "raw": 1084665,
-            "gzip": 350893,
-            "brotli": 254523
-          },
-          "shaken": {
-            "raw": null,
-            "gzip": null,
-            "brotli": null,
-            "error": "no exports detected"
-          },
-          "shakeRatio": null
-        },
         "./paseo-asset-hub": {
           "file": "packages/descriptors/chains/paseo-asset-hub/generated/dist/index.js",
           "ship": {
