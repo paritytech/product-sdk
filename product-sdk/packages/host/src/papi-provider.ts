@@ -334,7 +334,8 @@ export function createHostPapiProvider(
          *
          * A follow that reached `Initialized` and then lost a read does not show that
          * the host is stable, so a follow's age does not count as steady while this
-         * is set, and only a read that succeeds brings the delay back.
+         * is set. A read that succeeds clears it, and so does a new follow reaching
+         * `Initialized`, so one lost read does not pace every later Stop.
          */
         let lostReadSinceSuccess = false;
         const interruptedFollows = new Map<string, { timer?: ReturnType<typeof setTimeout> }>();
@@ -406,20 +407,21 @@ export function createHostPapiProvider(
             lostReadSinceSuccess = false;
             const age = followAges.get(followSubscriptionId);
             if (age !== undefined) age.readSucceeded = true;
-            steady(followSubscriptionId);
+            // A read alone does not show the host is steady: a host that answers one
+            // read and then drops the follow would reset the backoff every cycle.
+            if (isSteady(followSubscriptionId)) steady(followSubscriptionId);
         }
         /**
-         * Whether a follow has shown the host is steady: a read on it succeeded, or
-         * it stayed up {@link STEADY_FOLLOW_MS} after `Initialized` with no read lost
-         * since one last succeeded.
+         * Whether a follow has shown the host is steady: it stayed up
+         * {@link STEADY_FOLLOW_MS} after `Initialized`, and either a read on it
+         * succeeded or no read was lost since one last succeeded.
          */
         function isSteady(followSubscriptionId: string): boolean {
             const age = followAges.get(followSubscriptionId);
             if (age === undefined) return false;
-            if (age.readSucceeded) return true;
             return (
                 age.initializedAt !== undefined &&
-                !lostReadSinceSuccess &&
+                (age.readSucceeded || !lostReadSinceSuccess) &&
                 Date.now() - age.initializedAt >= STEADY_FOLLOW_MS
             );
         }
@@ -814,7 +816,10 @@ export function createHostPapiProvider(
                     return;
                 const age = followAges.get(followSubscriptionId);
                 if (age !== undefined && item.tag !== "Stop") {
-                    if (item.tag === "Initialized") age.initializedAt ??= Date.now();
+                    if (item.tag === "Initialized") {
+                        age.initializedAt ??= Date.now();
+                        lostReadSinceSuccess = false;
+                    }
                     if (age.events === 0) {
                         // The node took this follow, so it is not refusing them.
                         transportRetryDelay = Math.min(transportRetryDelay, LONGEST_STOP_DELAY_MS);
@@ -968,6 +973,8 @@ export function createHostPapiProvider(
                 }
                 case "chainHead_v1_header": {
                     const [followSubscriptionId, hash] = params as [string, HexString];
+                    // A released follow gets nothing more, so its reads don't go to the host.
+                    if (releasedFollows.has(followSubscriptionId)) break;
                     if (heldForStop(id, followSubscriptionId)) break;
                     matchHostResult(
                         chain.getHeadHeader({ genesisHash, followSubscriptionId, hash }),
@@ -982,6 +989,7 @@ export function createHostPapiProvider(
                 }
                 case "chainHead_v1_body": {
                     const [followSubscriptionId, hash] = params as [string, HexString];
+                    if (releasedFollows.has(followSubscriptionId)) break;
                     if (heldForStop(id, followSubscriptionId)) break;
                     const bodyStart = startOperationRequest(id, followSubscriptionId);
                     matchHostResult(
@@ -999,6 +1007,7 @@ export function createHostPapiProvider(
                         Array<{ key: HexString; type: string }>,
                         HexString | undefined,
                     ];
+                    if (releasedFollows.has(followSubscriptionId)) break;
                     if (heldForStop(id, followSubscriptionId)) break;
                     const queryItems = items.map((item) => ({
                         key: item.key,
@@ -1031,6 +1040,7 @@ export function createHostPapiProvider(
                         string,
                         HexString,
                     ];
+                    if (releasedFollows.has(followSubscriptionId)) break;
                     if (heldForStop(id, followSubscriptionId)) break;
                     const callStart = startOperationRequest(id, followSubscriptionId);
                     matchHostResult(
@@ -1689,7 +1699,7 @@ if (import.meta.vitest) {
         });
     });
 
-    /** Answer a header read on `subscription`, which marks the follow steady. */
+    /** Answer a header read on `subscription`. */
     function readOn(conn: JsonRpcConnection, subscription: string, id = 900): void {
         conn.send({
             jsonrpc: "2.0",
@@ -1753,7 +1763,7 @@ if (import.meta.vitest) {
         }
     });
 
-    test("a read that succeeds resets the backoff; Initialized alone and other items do not", () => {
+    test("a follow up 10 s resets the backoff; Initialized, a read and other items alone do not", () => {
         vi.useFakeTimers();
         const f = interruptibleFollows();
         f.follow().observer.complete();
@@ -1777,12 +1787,24 @@ if (import.meta.vitest) {
         vi.advanceTimersByTime(1);
         expect(f.stops()).toBe(3);
 
+        // Nor does one that answers a read and then drops: a host that does that
+        // would otherwise loop at 250 ms.
         const fourth = f.follow();
         fourth.observer.next({ tag: "Initialized", value: { finalizedBlockHashes: ["0x01"] } });
         readOn(f.conn, fourth.subscription);
         fourth.observer.complete();
-        vi.advanceTimersByTime(250);
+        vi.advanceTimersByTime(1999);
+        expect(f.stops()).toBe(3);
+        vi.advanceTimersByTime(1);
         expect(f.stops()).toBe(4);
+
+        const fifth = f.follow();
+        fifth.observer.next({ tag: "Initialized", value: { finalizedBlockHashes: ["0x01"] } });
+        readOn(f.conn, fifth.subscription);
+        vi.advanceTimersByTime(STEADY_FOLLOW_MS);
+        fifth.observer.complete();
+        vi.advanceTimersByTime(250);
+        expect(f.stops()).toBe(5);
     });
 
     test("a genuine Stop item on a steady follow is forwarded at once and does not back off", () => {
@@ -1791,6 +1813,7 @@ if (import.meta.vitest) {
         const { observer, subscription } = f.follow();
         observer.next({ tag: "Initialized", value: { finalizedBlockHashes: ["0x01"] } });
         readOn(f.conn, subscription);
+        vi.advanceTimersByTime(STEADY_FOLLOW_MS);
         observer.next({ tag: "Stop" });
         expect(f.stops()).toBe(1);
         expect(f.unsubscribe).toHaveBeenCalledTimes(1);
@@ -1848,7 +1871,7 @@ if (import.meta.vitest) {
         const first = f.follow();
         first.observer.next({ tag: "Initialized", value: { finalizedBlockHashes: ["0x01"] } });
         readOn(f.conn, first.subscription);
-        vi.advanceTimersByTime(6000);
+        vi.advanceTimersByTime(STEADY_FOLLOW_MS);
         first.observer.next({ tag: "Stop" });
         vi.advanceTimersByTime(10);
         const second = f.follow();
@@ -1856,7 +1879,7 @@ if (import.meta.vitest) {
         f.unfollow(second.subscription);
 
         expect(lines).toEqual([
-            "warn: chainHead follow p:1 stopped by the host: up 6000 ms, 1 event, the last 6000 ms ago, 0 operations in flight",
+            "warn: chainHead follow p:1 stopped by the host: up 10000 ms, 1 event, the last 10000 ms ago, 0 operations in flight",
             "warn: chainHead follow p:2 restarted 10 ms after the stop",
             "warn: chainHead follow p:2 unfollowed: up 500 ms, no events, 0 operations in flight",
         ]);
@@ -2139,22 +2162,27 @@ if (import.meta.vitest) {
     test.each([
         ["body", "chainHead_v1_body"],
         ["header", "chainHead_v1_header"],
-    ])("after a %s read the host answers, refollows start again at 250 ms", (_label, method) => {
-        vi.useFakeTimers();
-        const f = followWithFailingReads();
-        loseAndRefollow(f, 2);
-        loseAndRefollow(f, 3);
-        f.conn.send({ jsonrpc: "2.0", id: 4, method, params: ["p:41", "0xhash"] });
-        f.messages.length = 0;
+    ])(
+        "after a %s read the host answers on a follow up 10 s, refollows start again at 250 ms",
+        (_label, method) => {
+            vi.useFakeTimers();
+            const f = followWithFailingReads();
+            loseAndRefollow(f, 2);
+            loseAndRefollow(f, 3);
+            f.conn.send({ jsonrpc: "2.0", id: 4, method, params: ["p:41", "0xhash"] });
+            // A read alone does not show the host is steady; staying up 10 s does.
+            vi.advanceTimersByTime(STEADY_FOLLOW_MS);
+            f.messages.length = 0;
 
-        f.observers.at(-1)?.error(new Error("transport closed"));
-        expectAfter(f.messages, 250, [stopEvent]);
-        refollow(f, 5);
-        f.observers.at(-1)?.error(new Error("transport closed"));
+            f.observers.at(-1)?.error(new Error("transport closed"));
+            expectAfter(f.messages, 250, [stopEvent]);
+            refollow(f, 5);
+            f.observers.at(-1)?.error(new Error("transport closed"));
 
-        // That refollow only initialized, which does not show the host is steady.
-        expectAfter(f.messages, 500, [stopEvent]);
-    });
+            // That refollow only initialized, which does not show the host is steady.
+            expectAfter(f.messages, 500, [stopEvent]);
+        },
+    );
 
     test("a read the host answers while the stop is pending does not bring the refollow pace back", () => {
         vi.useFakeTimers();
@@ -2413,10 +2441,11 @@ if (import.meta.vitest) {
                 method: "chainHead_v1_unfollow",
                 params: [subscription],
             });
-        /** Initialize the follow and answer a read on it, so a Stop on it is forwarded at once. */
+        /** Initialize the follow, answer a read on it and keep it up 10 s, so a Stop on it is forwarded at once. */
         const steady = (follow: { subscription: string; observer: FollowObserver }) => {
             follow.observer.next(initialized);
             readOn(conn, follow.subscription);
+            vi.advanceTimersByTime(STEADY_FOLLOW_MS);
         };
         return { conn, follow, unfollow, steady };
     }
@@ -2453,6 +2482,7 @@ if (import.meta.vitest) {
     });
 
     test("one connection that follows again after a Stop is no error", () => {
+        vi.useFakeTimers();
         const c = connectionOn("0xfeed");
         const first = c.follow();
         c.steady(first);
@@ -2475,6 +2505,7 @@ if (import.meta.vitest) {
     });
 
     test("a stop on either of two connections, answered with a refollow at once, is not reported again", () => {
+        vi.useFakeTimers();
         const first = connectionOn("0xfeed", { refollowOnStop: true });
         const one = first.follow();
         const second = connectionOn("0xfeed", { refollowOnStop: true });
@@ -2718,6 +2749,7 @@ if (import.meta.vitest) {
         }
         const steady = f.follow();
         steady.observer.next({ tag: "Initialized", value: { finalizedBlockHashes: ["0x01"] } });
+        vi.advanceTimersByTime(STEADY_FOLLOW_MS);
         readOn(f.conn, steady.subscription);
 
         expect(lines).toEqual([
@@ -2727,7 +2759,7 @@ if (import.meta.vitest) {
             "warn: chainHead follows on this connection keep failing: 5 ended in 120 s, the stop backoff is now 4000 ms",
             "warn: chainHead follows on this connection keep failing: 7 ended in 180 s, the stop backoff is now 4000 ms",
             "warn: chainHead follows on this connection keep failing: 9 ended in 240 s, the stop backoff is now 16000 ms",
-            "warn: chainHead follow p:11 is steady after 10 ended follows in 300 s",
+            "warn: chainHead follow p:11 is steady after 10 ended follows in 310 s",
         ]);
     });
 
@@ -2892,6 +2924,58 @@ if (import.meta.vitest) {
 
         expect(f.stops()).toBe(1);
     });
+
+    test("a lost read does not hold back a Stop on a later follow that stayed up 10 s", () => {
+        vi.useFakeTimers();
+        const f = interruptibleFollows({ errors: { getHeadHeader: lostFollow } });
+        const first = f.follow();
+        first.observer.next({ tag: "Initialized", value: { finalizedBlockHashes: ["0x01"] } });
+        readOn(f.conn, first.subscription);
+        vi.advanceTimersByTime(SHORTEST_STOP_DELAY_MS);
+        expect(f.stops()).toBe(1);
+
+        // No read on this follow, so only its own Initialized can clear the lost read.
+        const second = f.follow();
+        second.observer.next({ tag: "Initialized", value: { finalizedBlockHashes: ["0x01"] } });
+        vi.advanceTimersByTime(STEADY_FOLLOW_MS);
+        second.observer.next({ tag: "Stop" });
+
+        expect(f.stops()).toBe(2);
+    });
+
+    test.each([
+        ["header", "chainHead_v1_header", "getHeadHeader", ["0xhash"]],
+        ["body", "chainHead_v1_body", "getHeadBody", ["0xhash"]],
+        [
+            "storage",
+            "chainHead_v1_storage",
+            "getHeadStorage",
+            ["0xhash", [{ key: "0x00", type: "value" }], null],
+        ],
+        ["call", "chainHead_v1_call", "callHead", ["0xhash", "Core_version", "0x"]],
+    ])(
+        "a %s read on an abandoned follow does not reach the host and is not answered",
+        (_label, method, hostMethod, rest) => {
+            vi.useFakeTimers();
+            const calls: string[] = [];
+            const f = interruptibleFollows({ onCall: (name) => calls.push(name) });
+            f.follow();
+            vi.advanceTimersByTime(SHORTEST_STOP_DELAY_MS);
+            f.follow();
+            f.messages.length = 0;
+
+            f.conn.send({
+                jsonrpc: "2.0",
+                id: 80,
+                method,
+                params: ["p:1", ...(rest as unknown[])],
+            });
+            vi.advanceTimersByTime(60_000);
+
+            expect(calls).not.toContain(hostMethod);
+            expect(f.messages).toEqual([]);
+        },
+    );
 
     test("a read on an abandoned follow that the host fails is not answered", () => {
         vi.useFakeTimers();
