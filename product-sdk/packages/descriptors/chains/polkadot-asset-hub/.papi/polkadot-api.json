@@ -6,7 +6,7 @@
             "chain": "polkadot_asset_hub",
             "metadata": "../../.papi/metadata/polkadot_asset_hub.scale",
             "genesis": "0x68d56f15f85d3136970ec16946040bc1752654e906147f7e43e9d539d7c3de2f",
-            "codeHash": "0x9823475e1bf79f5eca675566c35013d1e266c53ac6ff1d3d107dc6dbbca440c8"
+            "codeHash": "0x5b3096591215e8965fcd3a1b20ebe4d982443dcc6262021bd597cdd84d4bd136"
         }
     }
 }
