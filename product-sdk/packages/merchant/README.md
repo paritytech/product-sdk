@@ -1,76 +1,106 @@
 # @parity/product-sdk-merchant
 
 Create a Polkadot Pay request and show its link as a QR code. The Polkadot App
-sends an encrypted payment to the Statement Store. The SDK opens matching
-payments and hands them back for collection; it does not move funds or mark
-orders paid.
+sends an encrypted payment to the Statement Store. The SDK opens it, hands it
+back once, and collects its coins through the host.
 
 ```ts
-import { getStatementStore } from "@parity/product-sdk-host";
-import { createPaymentRequest, subscribePayment } from "@parity/product-sdk-merchant";
+import { getPaymentManager, getStatementStore } from "@parity/product-sdk-host";
+import { collectPayment, createPaymentRequest, subscribePayment } from "@parity/product-sdk-merchant";
 
 const id = crypto.randomUUID().replaceAll("-", "");
 const request = createPaymentRequest({ id, amount: "4.50", name: "Coffee Corner" });
-const store = await getStatementStore();
-if (!store) throw new Error("The payment inbox is unavailable");
-
 // Save the request privately before showing request.link as a QR code.
-const subscription = subscribePayment(store, request, onCandidate, { onError: onPaymentError });
+
+const [store, manager] = await Promise.all([getStatementStore(), getPaymentManager()]);
+if (!store || !manager) throw new Error("Payments are unavailable in this host");
+
+const subscription = subscribePayment(
+    store,
+    request,
+    (payment) =>
+        collectPayment(manager, payment, {
+            amount: orderUnits,
+            onUpdate: ({ state }) => showSale(state), // "paid" is the only state that marks the sale paid
+            onError: onPaymentError,
+        }),
+    { onError: onPaymentError },
+);
 // On close: subscription.unsubscribe().
 ```
 
-`onCandidate` receives decrypted payments whose id and quoted amount match the
-request. It may be called again for the same payment, including after reopening.
-`onPaymentError` receives a coin-limit error or a subscription interruption.
 Use a fresh, opaque id for each sale. Reopen with the same `id`, `amount`, `name`
 and saved `privateKey` to keep the same link. Keep the key in private storage;
-never include it in the QR or logs.
+never include it in the QR or logs. `onPaymentError` receives a coin-limit
+error, a subscription interruption, or a collection the host refused.
 
-## Collect and confirm
+## Receive
+
+`subscribePayment` hands back each payment whose id and quoted amount match the
+request once. One payment can arrive as several different statements, so
+payments are told apart by their coins: a statement with no coins, a repeated
+coin, or a coin already handed back is skipped. A reopened subscription can hand
+back a payment again; collecting it again is safe (see below).
+
+## Collect
 
 Anyone who has seen the link can send a matching id and amount. That amount is
-only the sender's claim. Check the coins and track the amount actually settled
-in the asset expected by the order. Mark it paid only after the full amount has
-settled. Pending and short collections do not count as paid.
+only the sender's claim, so `collectPayment` asks the host to collect `amount`,
+the sale's amount in the purse asset's base units taken from the saved order,
+and reports how far it got:
 
-The host's payment manager can collect coins. `topUpId` below is the stable,
-persisted id for this collection attempt, not the payment link id.
+| State | Meaning | Mark the sale paid? |
+|---|---|---|
+| `collecting` | The host is waiting for the coins or moving them. | No |
+| `confirming` | The full amount was moved in a recent block, which can still be undone. | No |
+| `paid` | The full amount was moved for good. | Yes |
+| `short` | Less than the amount was moved; `collected` says how much. | No |
+| `failed` | Nothing was moved. | No |
 
-```ts
-import { getPaymentManager, toHex } from "@parity/product-sdk-host";
-
-const manager = await getPaymentManager();
-if (!manager) throw new Error("Payment collection is unavailable");
-
-await manager.topUp({
-    id: topUpId,
-    amount: expectedAssetUnits,
-    source: {
-        tag: "Coins",
-        value: { sr25519SecretKeys: payment.coins.map(toHex) },
-    },
-});
-const status = manager.subscribeTopUpStatus(topUpId, onCollectionStatus);
-```
-
-`expectedAssetUnits` comes from the saved order and the payment asset's units,
-not from the statement. A full `Claimed` result counts only when `finalized` is
-true. `ClaimedPartially` reports a short collection, not a fully paid sale.
-Starting `topUp` is not confirmation; if a persisted attempt is already known
-to the host, follow its status under the same id rather than creating a new one.
-
-Deduplicate by sale and by coin identities in your settlement ledger, not by
-statement bytes: different envelopes can describe the same v1 payment. Do not
-discard later candidates just because the sale id matches an earlier unpaid
-attempt. Reject an empty or internally duplicate coin set before collecting.
+`paid`, `short` and `failed` are final, and the collection stops by itself.
+Each state is reported once. The host collection id is derived from the sale
+id, the amount and the coins. Collecting the same payment again, for example
+after a restart, follows the first collection instead of starting another, and
+coins already collected for one sale never count towards another.
 
 ## Servers and protocol support
 
-The wire helpers (`buildPaymentLink`, `paymentTopic`, `decryptPayment` and
-the key helpers) work without a host, for example on a server using its own
-Statement Store transport. The package implements the X25519 v1 wire format
-used by the Polkadot App. It is not compatible with the older P-256/AES-GCM
-format still used on the payment server's `main` branch at the time of review.
+The package has two layers:
+
+- The payment format: `buildPaymentLink`, `paymentTopic`, `decryptPayment`,
+  the key helpers, `parseAmount` and the test vectors. These need no host and
+  run on any server.
+- `createPaymentRequest`, `subscribePayment` and `collectPayment` build on it
+  for products running inside a host. They take the host's Statement Store and
+  payment manager as arguments rather than importing them.
+
+A server collects with its own account and usually watches many sales over one
+connection, so it uses the format layer with its own listener:
+
+```ts
+import { decryptPayment, PaymentDecryptError, PaymentFormatError } from "@parity/product-sdk-merchant";
+
+// Subscribe to `paymentTopic(sale.id)` for every open sale, then for each statement's data:
+function onStatement(sale: SavedSale, data: Uint8Array) {
+    let payment;
+    try {
+        payment = decryptPayment({ data, privateKey: sale.privateKey });
+    } catch (error) {
+        if (error instanceof PaymentDecryptError || error instanceof PaymentFormatError) return; // not for this sale
+        throw error; // a PaymentCoinLimitError needs a decision; a PaymentInputError is a setup bug
+    }
+    if (payment.id !== sale.id || payment.amount !== sale.amount) return;
+    // Check the coins' value on chain, then collect them; deduplicate by coins as above.
+}
+```
+
+A server that watches one sale at a time can still use `subscribePayment`: any
+object whose `subscribe({ matchAll: [topic] }, callback)` calls back with
+`{ statements: [{ data: "0x…" }] }` will do.
+
+The package implements the X25519 v1 format used by the Polkadot App. It is not
+compatible with the older P-256/AES-GCM format still used on the payment
+server's `main` branch at the time of review.
 
 ## Amounts
 
@@ -96,7 +126,7 @@ request with the same link, pass its saved private key to `createPaymentRequest`
 | Error | Thrown when |
 |---|---|
 | `AmountError` | Amount is not payable. `reason` is `"format"`, `"zero"` or `"too_large"`. |
-| `PaymentInputError` | Local configuration is invalid, for example a bad id, key length or coin limit. Fix setup before listening. |
+| `PaymentInputError` | Local configuration is invalid, for example a bad id, key length or coin limit, or `collectPayment` got a non-positive amount or a payment with no or repeated coins. Fix setup before listening. |
 | `PaymentFormatError` | The incoming bytes are not in the v1 format. |
 | `PaymentDecryptError` | The incoming bytes cannot be opened with the supplied key. |
 | `PaymentCoinLimitError` | A candidate exceeds the merchant's configured coin cap. |

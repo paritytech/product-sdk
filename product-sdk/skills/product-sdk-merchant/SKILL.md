@@ -9,37 +9,38 @@ description: >
 # Taking a Polkadot Pay payment as a merchant
 
 `@parity/product-sdk-merchant` (also `@parity/product-sdk/merchant`) holds the
-merchant side of the X25519 v1 format. It does not move funds.
+merchant side of the X25519 v1 format. It moves funds only through the host's
+payment manager, in `collectPayment`.
 
-## Request and listen
+## Request, receive and collect (products in a host)
 
 1. Call `createPaymentRequest({ id, amount, name })` once per sale and save
    the returned private key in private storage before showing `request.link`
    as a QR code. Use a fresh, opaque id of ASCII letters and digits.
-2. Obtain `getStatementStore()` from `@parity/product-sdk-host`. If available,
-   call `subscribePayment(store, request, onCandidate, { onError })` and
-   unsubscribe when the sale is closed. Rebuild a saved request with its
-   original fields and `privateKey`; never generate a new key for that link.
-3. The candidate callback reports receipt only: id and quoted amount match,
-   but anyone who saw the link can send a matching statement.
-4. Use the merchant's settlement authority to collect the coins. In a product
-   that uses the host payment manager, await `getPaymentManager()` and call
-   `manager.topUp({ id, amount, source: { tag: "Coins", value: { sr25519SecretKeys } } })`
-   if it is available. Use the saved order's amount in the asset's base units,
-   a durable attempt id, and `0x`-prefixed hex strings for the coin bytes.
-   Follow that id via `subscribeTopUpStatus`; only enough finalized value
-   makes the sale paid. If the host already knows the id, follow rather than
-   resubmitting a new claim.
-5. Guard against duplicate coins and delivery in the settlement ledger, never
-   by comparing encrypted statement bytes. A new candidate for an unpaid
-   sale can still be useful. Reject empty or internally duplicate coin sets.
+2. Obtain `getStatementStore()` and `getPaymentManager()` from
+   `@parity/product-sdk-host`. If both are available, call
+   `subscribePayment(store, request, onPayment, { onError })` and unsubscribe
+   when the sale is closed. Rebuild a saved request with its original fields
+   and `privateKey`; never generate a new key for that link.
+3. `onPayment` receives each matching payment once per subscription, told apart
+   by its coins. It reports receipt only: anyone who saw the link can send a
+   matching statement.
+4. In `onPayment`, call `collectPayment(manager, payment, { amount, onUpdate, onError })`
+   with the saved order's amount in the purse asset's base units. Mark the sale
+   paid only on `{ state: "paid" }`. `confirming` can still be undone; `short`
+   and `failed` are final and not paid. Calling it again for the same payment
+   (for example after a reopen) follows the first collection.
 
-For an independent server transport, use `buildPaymentLink`, `paymentTopic`,
-and `decryptPayment` directly. Skip `PaymentFormatError` and
-`PaymentDecryptError` for unreadable messages. Handle `PaymentCoinLimitError`
-separately; a real payment may exceed the default 128-coin policy. An invalid
-saved key or a limit that is not a positive safe integer is a `PaymentInputError`,
-not an unreadable message.
+## Servers
+
+A server collects with its own account, so it uses only the format layer:
+`buildPaymentLink`, `paymentTopic` and `decryptPayment`, with its own
+Statement Store listener. Skip `PaymentFormatError` and `PaymentDecryptError`
+for unreadable messages. Handle `PaymentCoinLimitError` separately; a real
+payment may exceed the default 128-coin policy. An invalid saved key or a
+limit that is not a positive safe integer is a `PaymentInputError`, not an
+unreadable message. Deduplicate by coins, never by statement bytes, and check
+the coins' value on chain before collecting.
 
 ## Amounts never round
 
@@ -61,5 +62,6 @@ The synthetic `vectorsV1` also ship at
 
 ## What this package does not do
 
-- It does not keep keys, collect coins, check their value, or mark an order paid.
+- It does not keep keys or orders, and it does not mark an order paid; `collectPayment` reports `paid` and the product records it.
+- It does not collect on a server: servers sign their own transfers.
 - It uses the supplied Statement Store subscription. It does not add a background receiver or bypass host permissions.

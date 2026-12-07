@@ -60,8 +60,11 @@ export interface SubscribePaymentOptions extends DecodePaymentOptions {
 }
 
 /**
- * Deliver decrypted candidates that match the request's id and quoted amount.
- * Delivery can repeat, including on reopen. It does not prove collection or settlement.
+ * Deliver each decrypted payment that matches the request's id and quoted amount once.
+ * One payment can arrive in several encodings, so payments are told apart by their
+ * coins: a candidate with no coins, a repeated coin, or a coin already delivered is
+ * skipped. A reopened subscription can deliver a payment again; {@link collectPayment}
+ * follows the earlier collection in that case. Delivery does not prove settlement.
  */
 export function subscribePayment(
     store: PaymentStatementStore,
@@ -74,6 +77,7 @@ export function subscribePayment(
     const maxCoins = resolveMaxCoins(options.maxCoins);
     const topic: HexBytes = `0x${bytesToHex(paymentTopic(id))}`;
     let active = true;
+    const delivered = new Set<string>();
     const subscription = store.subscribe({ matchAll: [topic] }, ({ statements }) => {
         for (const { data } of statements) {
             if (!active) return;
@@ -89,7 +93,12 @@ export function subscribePayment(
                     throw error;
                 continue;
             }
-            if (payment.id === id && payment.amount === amount) onPayment(payment);
+            if (payment.id !== id || payment.amount !== amount) continue;
+            const coins = payment.coins.map((coin) => bytesToHex(coin));
+            if (coins.length === 0 || new Set(coins).size !== coins.length) continue;
+            if (coins.some((coin) => delivered.has(coin))) continue;
+            for (const coin of coins) delivered.add(coin);
+            onPayment(payment);
         }
     });
     const removeInterrupt = subscription.onInterrupt((reason) => {

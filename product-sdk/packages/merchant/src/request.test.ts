@@ -107,3 +107,23 @@ it("fails setup before subscribing if the stored merchant key is invalid", () =>
     );
     expect(box.store.subscribe).not.toHaveBeenCalled();
 });
+
+it("delivers a payment once however often it arrives, and skips reused or repeated coins", () => {
+    const request = createPaymentRequest(sample);
+    const box = inbox();
+    const onPayment = vi.fn();
+    subscribePayment(box.store, request, onPayment, { onError: vi.fn() });
+    const coins = [coin(1), coin(2)];
+    // Each encryption is fresh bytes for the same payment.
+    box.deliver(
+        sentPayment(request, { coins }),
+        sentPayment(request, { coins: [coin(2), coin(1)] }),
+    );
+    box.deliver(
+        sentPayment(request, { coins: [coin(2), coin(3)] }),
+        sentPayment(request, { coins: [coin(4), coin(4)] }),
+        sentPayment(request, { coins: [] }),
+        sentPayment(request, { coins: [coin(5)] }),
+    );
+    expect(onPayment.mock.calls.map(([payment]) => payment.coins)).toEqual([coins, [coin(5)]]);
+});

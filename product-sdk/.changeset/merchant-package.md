@@ -3,4 +3,4 @@
 "@parity/product-sdk": minor
 ---
 
-Add `@parity/product-sdk-merchant` (also `@parity/product-sdk/merchant`) to create Polkadot Pay requests and listen for payment candidates without wiring the link, topic, and decryption separately. Amounts are never rounded. Receipt does not prove settlement. Low-level wire helpers support independent transports, and `/testing` ships synthetic interoperability vectors and payer helpers.
+Add `@parity/product-sdk-merchant` (also `@parity/product-sdk/merchant`) to take Polkadot Pay payments in a host product: `createPaymentRequest` builds the link, `subscribePayment` hands back each matching payment once, and `collectPayment` collects its coins through the host and reports `collecting`, `confirming`, `paid`, `short` or `failed`. Collecting a payment again follows the first collection. Amounts are never rounded. The payment format helpers work without a host, for servers with their own listener, and `/testing` ships synthetic interoperability vectors and payer helpers.

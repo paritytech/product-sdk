@@ -1,8 +1,9 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Create and receive Polkadot Pay requests. Receiving a payment candidate
- * does not collect its coins or prove settlement.
+ * Create Polkadot Pay requests, receive the payments sent to them, and collect
+ * them through the host. Receiving a payment does not prove settlement; only a
+ * collection that reaches `paid` does.
  *
  * @packageDocumentation
  */
@@ -13,6 +14,13 @@ export {
     type Amount,
     type AmountErrorReason,
 } from "./amount.js";
+export {
+    collectPayment,
+    type CollectionUpdate,
+    type CollectPaymentOptions,
+    type PaymentCollector,
+    type PaymentTopUpStatus,
+} from "./collect.js";
 export {
     COIN_SECRET_BYTES,
     MAX_COINS_PER_PAYMENT,
