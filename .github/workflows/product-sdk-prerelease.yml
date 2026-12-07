@@ -149,7 +149,7 @@ jobs:
               with:
                   route: POST /repos/paritytech/npm_publish_automation/actions/workflows/publish.yml/dispatches
                   ref: main
-                  inputs: '${{ format(''{{ "repo": "{0}", "run_id": "{1}", "npm_tag": "{2}", "artifact_name": "prerelease-packages" }}'', github.repository, github.run_id, inputs.npm_tag) }}'
+                  inputs: '${{ format(''{{ "repo": "{0}", "run_id": "{1}", "npm_tag": "{2}", "artifact_name": "prerelease-packages", "trusted_publishing": "yes" }}'', github.repository, github.run_id, inputs.npm_tag) }}'
               env:
                   GITHUB_TOKEN: ${{ secrets.NPM_PUBLISH_AUTOMATION_TOKEN }}
 
