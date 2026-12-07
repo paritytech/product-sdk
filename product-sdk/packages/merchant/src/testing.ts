@@ -3,12 +3,49 @@
 /**
  * Test helpers for `@parity/product-sdk-merchant`.
  *
- * `encryptPayment` builds the statement data the Polkadot App would publish, so
- * a test can pay a link without a phone. `vectorsV1` is the shared test-vector
- * file every implementation of the payment format runs (merchant or payer, any
- * language); the same JSON is `src/vectors/v1.json` in the repository.
+ * Use `encryptPayment` to build statement data without a phone. The version 1
+ * fixture is also available as `@parity/product-sdk-merchant/vectors/v1.json`.
  *
  * @packageDocumentation
  */
+import vectors from "./vectors/v1.json" with { type: "json" };
+
+export {
+    decodeEncryptedPaymentV1,
+    decodePaymentDataV1,
+    encodeEncryptedPaymentV1,
+    encodePaymentDataV1,
+} from "./codec.js";
 export { encryptPayment, type EncryptPaymentParams } from "./encryption.js";
-export { default as vectorsV1 } from "./vectors/v1.json" with { type: "json" };
+
+export interface PaymentVectorsV1 {
+    version: number;
+    description: string;
+    cheque: {
+        description: string;
+        inputs: {
+            merchantPrivKey: string;
+            merchantPubKey: string;
+            ephemeralPrivKey: string;
+            nonce: string;
+        };
+        payload: { amount: string; timestampMs: string; coins: string[]; id: string };
+        intermediate: { sharedSecret: string; aeadKey: string };
+        wire: {
+            ephemeralPubKey: string;
+            plaintextScale: string;
+            ciphertextWithTag: string;
+            encryptedData: string;
+            envelopeBytes: string;
+        };
+    };
+    decryptFailures: { name: string; merchantPrivKey: string; envelopeBytes: string }[];
+    topics: { id: string; topic: string }[];
+    amounts: {
+        valid: { input: string; canonical: string }[];
+        invalid: { input: string; reason: string }[];
+    };
+    deeplinks: { id: string; amount: string; publicKey: string; name?: string; link: string }[];
+}
+
+export const vectorsV1: PaymentVectorsV1 = vectors;

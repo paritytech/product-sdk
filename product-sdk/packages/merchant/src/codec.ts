@@ -9,8 +9,11 @@
  */
 import { Bytes, Struct, Vector, str, u64 } from "@polkadot-api/substrate-bindings";
 
+import { PaymentCoinLimitError, PaymentInputError, ProductMerchantError } from "./errors.js";
+
 /** A coin secret key: a 64-byte sr25519 secret (32-byte scalar ‖ 32-byte nonce). */
 export const COIN_SECRET_BYTES = 64;
+const ENCODED_COIN_BYTES = 2 + COIN_SECRET_BYTES; // Two-byte SCALE length prefix.
 
 /** Length of the sender's ephemeral X25519 public key. */
 export const EPHEMERAL_KEY_BYTES = 32;
@@ -19,9 +22,9 @@ export const EPHEMERAL_KEY_BYTES = 32;
 export interface PaymentDataV1 {
     /** Canonical decimal with exactly two places, e.g. `"12.50"`. */
     amount: string;
-    /** Sender wall-clock time when it paid, in unix milliseconds. */
+    /** Sender wall-clock time, in Unix milliseconds. */
     timestamp: bigint;
-    /** Secret keys of the coins that pay, {@link COIN_SECRET_BYTES} each. */
+    /** Coin secret keys supplied by the sender, {@link COIN_SECRET_BYTES} bytes each. */
     coins: Uint8Array[];
     /** The payment id from the link. */
     id: string;
@@ -36,7 +39,7 @@ export interface EncryptedPaymentV1 {
 }
 
 /** Thrown when bytes do not match the payment format. */
-export class PaymentFormatError extends Error {
+export class PaymentFormatError extends ProductMerchantError {
     override readonly name = "PaymentFormatError";
 }
 
@@ -66,50 +69,63 @@ export const MAX_COINS_PER_PAYMENT = 128;
 
 /** Options for {@link decodePaymentDataV1}. */
 export interface DecodePaymentOptions {
-    /** Most coins to accept; defaults to {@link MAX_COINS_PER_PAYMENT}. */
+    /** Positive safe integer. Defaults to {@link MAX_COINS_PER_PAYMENT}. */
     maxCoins?: number;
+}
+
+export function resolveMaxCoins(maxCoins = MAX_COINS_PER_PAYMENT): number {
+    if (!Number.isSafeInteger(maxCoins) || maxCoins < 1) {
+        throw new PaymentInputError("maxCoins must be a positive safe integer");
+    }
+    return maxCoins;
 }
 
 /** Encode a payment. */
 export function encodePaymentDataV1(payment: PaymentDataV1): Uint8Array {
-    checkPaymentData(payment);
+    checkWireAmount(payment.amount);
+    for (const [i, coin] of payment.coins.entries()) {
+        checkCoinLength(coin.length, i);
+    }
     return paymentDataV1.enc(payment);
 }
 
 /**
- * Decode a payment. Every length is checked against the bytes left, and the
- * coin count against `maxCoins`, before anything is read; non-canonical lengths,
- * invalid UTF-8 and trailing bytes are refused.
+ * Decode a payment candidate. The cap is checked before any coin bytes are
+ * copied. Decoding does not verify settlement.
  *
- * @throws {PaymentFormatError}
+ * @throws {PaymentInputError} If `maxCoins` is not a positive safe integer.
+ * @throws {PaymentFormatError} If the parser encounters malformed data.
+ * @throws {PaymentCoinLimitError} If the candidate declares more coins than
+ * `maxCoins` and has enough bytes for that count. The rest is not validated.
  */
 export function decodePaymentDataV1(
     bytes: Uint8Array,
     options: DecodePaymentOptions = {},
 ): PaymentDataV1 {
-    const maxCoins = options.maxCoins ?? MAX_COINS_PER_PAYMENT;
+    return decodePaymentDataV1WithLimit(bytes, resolveMaxCoins(options.maxCoins));
+}
+
+/** Decode with a limit already validated by {@link resolveMaxCoins}. */
+export function decodePaymentDataV1WithLimit(bytes: Uint8Array, maxCoins: number): PaymentDataV1 {
     const reader = new StrictReader(bytes);
     const amount = reader.string();
+    checkWireAmount(amount);
     const timestamp = reader.u64();
     const count = reader.length();
+    // Each coin takes ENCODED_COIN_BYTES, and the id needs at least its length prefix.
+    reader.requireBytes(count * ENCODED_COIN_BYTES + 1);
     if (count > maxCoins) {
-        throw new PaymentFormatError(`more than ${maxCoins} coins (${count})`);
+        throw new PaymentCoinLimitError(count, maxCoins);
     }
     const coins: Uint8Array[] = [];
     for (let i = 0; i < count; i++) {
         const coinLength = reader.length();
-        if (coinLength !== COIN_SECRET_BYTES) {
-            throw new PaymentFormatError(
-                `coins[${i}] must be ${COIN_SECRET_BYTES} bytes (got ${coinLength})`,
-            );
-        }
+        checkCoinLength(coinLength, i);
         coins.push(reader.copy(coinLength));
     }
     const id = reader.string();
     reader.end();
-    const payment = { amount, timestamp, coins, id };
-    checkPaymentData(payment);
-    return payment;
+    return { amount, timestamp, coins, id };
 }
 
 /** Encode statement data. */
@@ -186,7 +202,7 @@ class StrictReader {
 
     /** The next `length` bytes, copied so they outlive the input. */
     copy(length: number): Uint8Array {
-        return this.take(length).slice();
+        return new Uint8Array(this.take(length));
     }
 
     end(): void {
@@ -197,28 +213,33 @@ class StrictReader {
         }
     }
 
-    private take(length: number): Uint8Array {
+    requireBytes(length: number): void {
         if (length > this.bytes.length - this.offset) {
             throw new PaymentFormatError("bytes end before the payment does");
         }
+    }
+
+    private take(length: number): Uint8Array {
+        this.requireBytes(length);
         const out = this.bytes.subarray(this.offset, this.offset + length);
         this.offset += length;
         return out;
     }
 }
 
-function checkPaymentData(payment: PaymentDataV1): void {
-    if (!WIRE_AMOUNT.test(payment.amount)) {
+function checkWireAmount(amount: string): void {
+    if (!WIRE_AMOUNT.test(amount)) {
         throw new PaymentFormatError(
-            `amount must look like "12.34" (got ${JSON.stringify(payment.amount)})`,
+            `amount must look like "12.34" (got ${JSON.stringify(amount)})`,
         );
     }
-    for (const [i, coin] of payment.coins.entries()) {
-        if (coin.length !== COIN_SECRET_BYTES) {
-            throw new PaymentFormatError(
-                `coins[${i}] must be ${COIN_SECRET_BYTES} bytes (got ${coin.length})`,
-            );
-        }
+}
+
+function checkCoinLength(length: number, index: number): void {
+    if (length !== COIN_SECRET_BYTES) {
+        throw new PaymentFormatError(
+            `coins[${index}] must be ${COIN_SECRET_BYTES} bytes (got ${length})`,
+        );
     }
 }
 

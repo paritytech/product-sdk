@@ -3,4 +3,4 @@
 "@parity/product-sdk": minor
 ---
 
-Add `@parity/product-sdk-merchant`, the merchant side of Polkadot Pay: build the payment link for a QR code, derive the Statement Store topic the Polkadot App pays to, and decrypt the payment it publishes. Amounts are never rounded. `@parity/product-sdk-merchant/testing` pays a link without a phone and ships the format's shared test vectors. Expose the package through `@parity/product-sdk/merchant`.
+Add `@parity/product-sdk-merchant` (also `@parity/product-sdk/merchant`) to create Polkadot Pay requests and listen for payment candidates without wiring the link, topic, and decryption separately. Amounts are never rounded. Receipt does not prove settlement. Low-level wire helpers support independent transports, and `/testing` ships synthetic interoperability vectors and payer helpers.

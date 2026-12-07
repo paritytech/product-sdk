@@ -14,9 +14,10 @@
         "./testing": {
             "types": "./dist/testing.d.ts",
             "import": "./dist/testing.js"
-        }
+        },
+        "./vectors/v1.json": "./src/vectors/v1.json"
     },
-    "files": ["dist"],
+    "files": ["dist", "src/vectors/v1.json"],
     "publishConfig": {
         "access": "public"
     },

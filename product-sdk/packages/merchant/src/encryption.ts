@@ -17,19 +17,21 @@ import { chachaDecrypt, deriveKey, randomBytes } from "@parity/product-sdk-crypt
 import {
     type DecodePaymentOptions,
     decodeEncryptedPaymentV1,
-    decodePaymentDataV1,
+    decodePaymentDataV1WithLimit,
     encodeEncryptedPaymentV1,
     encodePaymentDataV1,
     type PaymentDataV1,
+    resolveMaxCoins,
 } from "./codec.js";
-import { X25519_KEY_BYTES } from "./keys.js";
+import { PaymentInputError, ProductMerchantError } from "./errors.js";
+import { assertPaymentKeyLength } from "./keys.js";
 
 const NONCE_BYTES = 12;
 const TAG_BYTES = 16;
 const EMPTY = new Uint8Array(0);
 
 /** Thrown when a payment cannot be decrypted with the given key. */
-export class PaymentDecryptError extends Error {
+export class PaymentDecryptError extends ProductMerchantError {
     override readonly name = "PaymentDecryptError";
 }
 
@@ -42,16 +44,23 @@ export interface DecryptPaymentParams extends DecodePaymentOptions {
 }
 
 /**
- * Open the payment the App published for one of your links. Check that
- * `payment.id` and `payment.amount` match the link before collecting the coins:
- * anyone who has seen the link can publish to its topic. The derived key and
- * the decrypted bytes are zeroed before this returns; the returned coins are
- * copies the caller owns.
+ * Open a payment candidate the App published for one of your links. Anyone
+ * who has seen the link can publish to its topic. Check that `payment.id` and
+ * `payment.amount` match the link before collecting the coins, and treat the
+ * payment as paid only after you verify settlement.
  *
- * @throws {PaymentFormatError} If the data is not a payment, or carries more than `maxCoins` coins.
- * @throws {PaymentDecryptError} If the data was not encrypted for this key.
+ * The derived key and plaintext are zeroed before this returns. The caller
+ * owns the returned coin bytes.
+ *
+ * @throws {PaymentInputError} If the merchant private key or `maxCoins` is invalid.
+ * @throws {PaymentFormatError} If decoding encounters malformed data.
+ * @throws {PaymentDecryptError} If the encrypted data cannot be opened.
+ * @throws {PaymentCoinLimitError} If the candidate declares more coins than
+ * `maxCoins`. The rest of the payment is not validated.
  */
 export function decryptPayment(params: DecryptPaymentParams): PaymentDataV1 {
+    assertPaymentKeyLength(params.privateKey, "private");
+    const maxCoins = resolveMaxCoins(params.maxCoins);
     const envelope = decodeEncryptedPaymentV1(params.data);
     const blob = envelope.encryptedData;
     if (blob.length < NONCE_BYTES + TAG_BYTES) {
@@ -69,7 +78,7 @@ export function decryptPayment(params: DecryptPaymentParams): PaymentDataV1 {
         } catch (cause) {
             throw new PaymentDecryptError("ChaCha20-Poly1305 authentication failed", { cause });
         }
-        return decodePaymentDataV1(plaintext, { maxCoins: params.maxCoins });
+        return decodePaymentDataV1WithLimit(plaintext, maxCoins);
     } finally {
         key.fill(0);
         plaintext?.fill(0);
@@ -87,12 +96,14 @@ export interface EncryptPaymentParams {
     nonce?: Uint8Array;
 }
 
-/** The statement data the App publishes. Only test payers need this. */
+/** Build the statement data the App publishes, for tests only. */
 export function encryptPayment(params: EncryptPaymentParams): Uint8Array {
     const ephemeralPrivateKey = params.ephemeralPrivateKey ?? x25519.utils.randomPrivateKey();
+    assertPaymentKeyLength(ephemeralPrivateKey, "private");
+    assertPaymentKeyLength(params.publicKey, "public");
     const nonce = params.nonce ?? randomBytes(NONCE_BYTES);
     if (nonce.length !== NONCE_BYTES) {
-        throw new Error(`nonce must be ${NONCE_BYTES} bytes (got ${nonce.length})`);
+        throw new PaymentInputError(`nonce must be ${NONCE_BYTES} bytes (got ${nonce.length})`);
     }
     const key = aeadKey(ephemeralPrivateKey, params.publicKey);
     const sealed = chacha20poly1305(key, nonce).encrypt(encodePaymentDataV1(params.payment));
@@ -107,9 +118,6 @@ export function encryptPayment(params: EncryptPaymentParams): Uint8Array {
 
 /** HKDF-SHA256 over the X25519 agreement. Symmetric between the two sides. */
 export function aeadKey(privateKey: Uint8Array, peerPublicKey: Uint8Array): Uint8Array {
-    if (privateKey.length !== X25519_KEY_BYTES || peerPublicKey.length !== X25519_KEY_BYTES) {
-        throw new PaymentDecryptError(`X25519 keys must be ${X25519_KEY_BYTES} bytes`);
-    }
     let sharedSecret: Uint8Array;
     try {
         // noble refuses a low-order peer key instead of returning the all-zero secret.

@@ -1,6 +1,9 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 import { x25519 } from "@noble/curves/ed25519";
+import { isBytes } from "@noble/curves/utils";
+
+import { PaymentInputError } from "./errors.js";
 
 /** X25519 private keys, public keys and agreement outputs are all 32 bytes. */
 export const X25519_KEY_BYTES = 32;
@@ -25,11 +28,18 @@ export function generatePaymentKeypair(): PaymentKeypair {
  * The public key of a payment's private key, for rebuilding its link from a
  * stored private key.
  *
- * @throws If the private key is not 32 bytes.
+ * @throws {PaymentInputError} If the private key is not 32 bytes.
  */
 export function paymentPublicKey(privateKey: Uint8Array): Uint8Array {
-    if (privateKey.length !== X25519_KEY_BYTES) {
-        throw new Error(`private key must be ${X25519_KEY_BYTES} bytes (got ${privateKey.length})`);
-    }
+    assertPaymentKeyLength(privateKey, "private");
     return x25519.getPublicKey(privateKey);
+}
+
+export function assertPaymentKeyLength(key: Uint8Array, kind: "public" | "private"): void {
+    if (!isBytes(key)) throw new PaymentInputError(`${kind} key must be a Uint8Array`);
+    if (key.length !== X25519_KEY_BYTES) {
+        throw new PaymentInputError(
+            `${kind} key must be ${X25519_KEY_BYTES} bytes (got ${key.length})`,
+        );
+    }
 }

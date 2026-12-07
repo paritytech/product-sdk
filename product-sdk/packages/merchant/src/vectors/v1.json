@@ -160,7 +160,7 @@
             "amount": "12.5",
             "publicKey": "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
             "name": "Gav's Coffee Emporium",
-            "link": "polkadotapp://pay/cheque?id=pay01KYFRTF8HP29FPSYNAY0GN1Y6&amount=12.50&key=hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo&name=Gav%27s+Coffee+Emporium"
+            "link": "polkadotapp://pay/cheque?id=pay01KYFRTF8HP29FPSYNAY0GN1Y6&amount=12.50&key=hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo&name=Gav%27s%20Coffee%20Emporium"
         },
         {
             "id": "KASSA0042TXN100",

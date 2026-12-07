@@ -1,6 +1,8 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 
+import { ProductMerchantError } from "./errors.js";
+
 /** Largest amount one payment may ask for, in CASH (USD 1:1). */
 export const MAX_AMOUNT = 10000;
 
@@ -14,7 +16,7 @@ export type Amount = string & { readonly __brand: "Amount" };
 export type AmountErrorReason = "format" | "zero" | "too_large";
 
 /** Thrown by {@link parseAmount}. */
-export class AmountError extends Error {
+export class AmountError extends ProductMerchantError {
     override readonly name = "AmountError";
 
     constructor(

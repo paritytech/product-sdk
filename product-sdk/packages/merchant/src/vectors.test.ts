@@ -10,11 +10,12 @@ import { bytesToHex, hexToBytes } from "@parity/product-sdk-crypto";
 import { describe, expect, it } from "vitest";
 
 import { AmountError, parseAmount } from "./amount.js";
-import { encodePaymentDataV1, PaymentFormatError } from "./codec.js";
-import { aeadKey, decryptPayment, encryptPayment, PaymentDecryptError } from "./encryption.js";
+import { PaymentFormatError } from "./codec.js";
+import { aeadKey, decryptPayment, PaymentDecryptError } from "./encryption.js";
+import { PaymentCoinLimitError, PaymentInputError } from "./errors.js";
 import { paymentPublicKey } from "./keys.js";
 import { buildPaymentLink, paymentTopic } from "./link.js";
-import vectors from "./vectors/v1.json" with { type: "json" };
+import { encodePaymentDataV1, encryptPayment, vectorsV1 as vectors } from "./testing.js";
 
 const { cheque } = vectors;
 const merchantPrivateKey = hexToBytes(cheque.inputs.merchantPrivKey);
@@ -82,14 +83,18 @@ describe("merchant side opens it", () => {
         expect(opened.coins.map(bytesToHex)).toEqual(["03".repeat(64)]);
     });
 
-    it("passes maxCoins through to the decoder", () => {
+    it("reports when a valid payment exceeds the coin limit", () => {
+        expect.assertions(3);
         const data = hexToBytes(cheque.wire.envelopeBytes);
         expect(
             decryptPayment({ privateKey: merchantPrivateKey, data, maxCoins: 3 }).coins,
         ).toHaveLength(3);
-        expect(() => decryptPayment({ privateKey: merchantPrivateKey, data, maxCoins: 2 })).toThrow(
-            PaymentFormatError,
-        );
+        try {
+            decryptPayment({ privateKey: merchantPrivateKey, data, maxCoins: 2 });
+        } catch (error) {
+            expect(error).toBeInstanceOf(PaymentCoinLimitError);
+            expect(error).toMatchObject({ count: 3, maxCoins: 2 });
+        }
     });
 
     it.each(vectors.decryptFailures)("refuses: $name", (failure) => {
@@ -136,13 +141,42 @@ describe("amounts", () => {
 });
 
 describe("payment links", () => {
-    it.each(vectors.deeplinks)(
-        "builds the link for $id",
-        ({ id, amount, publicKey, link, ...rest }) => {
-            const name = "name" in rest ? rest.name : undefined;
-            expect(buildPaymentLink({ id, amount, publicKey: hexToBytes(publicKey), name })).toBe(
-                link,
-            );
-        },
-    );
+    it.each(vectors.deeplinks)("builds the link for $id", ({ publicKey, link, ...params }) => {
+        expect(buildPaymentLink({ ...params, publicKey: hexToBytes(publicKey) })).toBe(link);
+    });
+
+    it("encodes an iOS payee name with spaces, a literal plus, and Unicode", () => {
+        expect(
+            buildPaymentLink({
+                id: "sale42",
+                amount: "3",
+                publicKey: merchantPublicKey,
+                name: "Café + 茶",
+            }),
+        ).toBe(
+            "polkadotapp://pay/cheque?id=sale42&amount=3.00&key=hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo&name=Caf%C3%A9%20%2B%20%E8%8C%B6",
+        );
+    });
+
+    it.each([
+        "",
+        "sale-42",
+        "sale 42",
+        "café",
+        "sale42\n",
+        "sale42\r\n",
+        "sale42\u2028",
+        "sale42\0",
+    ])("rejects the invalid id %j in the link and topic", (id) => {
+        expect(() => buildPaymentLink({ id, amount: "3", publicKey: merchantPublicKey })).toThrow(
+            PaymentInputError,
+        );
+        expect(() => paymentTopic(id)).toThrow(PaymentInputError);
+    });
+
+    it("rejects a public key with the wrong length", () => {
+        expect(() =>
+            buildPaymentLink({ id: "sale42", amount: "3", publicKey: new Uint8Array(31) }),
+        ).toThrow(PaymentInputError);
+    });
 });

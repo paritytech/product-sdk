@@ -1,34 +1,76 @@
 # @parity/product-sdk-merchant
 
-The merchant side of Polkadot Pay. A merchant shows a payment link as a QR code. The Polkadot App pays it by publishing an encrypted payment to the Statement Store under the link's topic. The merchant opens that payment and collects its coins.
-
-This package builds the link, derives the topic, and opens the payment. It needs no host, so it runs in a product, on a payment server, or in a test script. Subscribing to the Statement Store, keeping the payment key, and collecting the coins stay with the caller.
+Create a Polkadot Pay request and show its link as a QR code. The Polkadot App
+sends an encrypted payment to the Statement Store. The SDK opens matching
+payments and hands them back for collection; it does not move funds or mark
+orders paid.
 
 ```ts
-import {
-    buildPaymentLink,
-    decryptPayment,
-    generatePaymentKeypair,
-    paymentTopic,
-} from "@parity/product-sdk-merchant";
+import { getStatementStore } from "@parity/product-sdk-host";
+import { createPaymentRequest, subscribePayment } from "@parity/product-sdk-merchant";
 
-const keypair = generatePaymentKeypair();
-const link = buildPaymentLink({
-    id: "sale42",
-    amount: "4.50",
-    publicKey: keypair.publicKey,
-    name: "Coffee Corner",
-});
-// Show `link` as a QR code, then subscribe to paymentTopic("sale42").
+const id = crypto.randomUUID().replaceAll("-", "");
+const request = createPaymentRequest({ id, amount: "4.50", name: "Coffee Corner" });
+const store = await getStatementStore();
+if (!store) throw new Error("The payment inbox is unavailable");
 
-// For each statement on that topic:
-const payment = decryptPayment({ privateKey: keypair.privateKey, data: statementData });
-if (payment.id === "sale42" && payment.amount === "4.50") {
-    // Collect payment.coins, e.g. with the host's paymentTopUp from Coins.
-}
+// Save the request privately before showing request.link as a QR code.
+const subscription = subscribePayment(store, request, onCandidate, { onError: onPaymentError });
+// On close: subscription.unsubscribe().
 ```
 
-Anyone who has seen the link can publish to its topic. Check the id and the amount before collecting, and expect statements that fail to decrypt.
+`onCandidate` receives decrypted payments whose id and quoted amount match the
+request. It may be called again for the same payment, including after reopening.
+`onPaymentError` receives a coin-limit error or a subscription interruption.
+Use a fresh, opaque id for each sale. Reopen with the same `id`, `amount`, `name`
+and saved `privateKey` to keep the same link. Keep the key in private storage;
+never include it in the QR or logs.
+
+## Collect and confirm
+
+Anyone who has seen the link can send a matching id and amount. That amount is
+only the sender's claim. Check the coins and track the amount actually settled
+in the asset expected by the order. Mark it paid only after the full amount has
+settled. Pending and short collections do not count as paid.
+
+The host's payment manager can collect coins. `topUpId` below is the stable,
+persisted id for this collection attempt, not the payment link id.
+
+```ts
+import { getPaymentManager, toHex } from "@parity/product-sdk-host";
+
+const manager = await getPaymentManager();
+if (!manager) throw new Error("Payment collection is unavailable");
+
+await manager.topUp({
+    id: topUpId,
+    amount: expectedAssetUnits,
+    source: {
+        tag: "Coins",
+        value: { sr25519SecretKeys: payment.coins.map(toHex) },
+    },
+});
+const status = manager.subscribeTopUpStatus(topUpId, onCollectionStatus);
+```
+
+`expectedAssetUnits` comes from the saved order and the payment asset's units,
+not from the statement. A full `Claimed` result counts only when `finalized` is
+true. `ClaimedPartially` reports a short collection, not a fully paid sale.
+Starting `topUp` is not confirmation; if a persisted attempt is already known
+to the host, follow its status under the same id rather than creating a new one.
+
+Deduplicate by sale and by coin identities in your settlement ledger, not by
+statement bytes: different envelopes can describe the same v1 payment. Do not
+discard later candidates just because the sale id matches an earlier unpaid
+attempt. Reject an empty or internally duplicate coin set before collecting.
+
+## Servers and protocol support
+
+The wire helpers (`buildPaymentLink`, `paymentTopic`, `decryptPayment` and
+the key helpers) work without a host, for example on a server using its own
+Statement Store transport. The package implements the X25519 v1 wire format
+used by the Polkadot App. It is not compatible with the older P-256/AES-GCM
+format still used on the payment server's `main` branch at the time of review.
 
 ## Amounts
 
@@ -36,31 +78,39 @@ Anyone who has seen the link can publish to its topic. Check the id and the amou
 
 ## Untrusted statements
 
-Anyone can publish to a payment's topic, so `decryptPayment` treats every statement as hostile:
-
-- Every SCALE length is checked against the bytes left before anything is read. Non-canonical lengths, invalid UTF-8 and trailing bytes are refused.
-- A payment may carry at most `MAX_COINS_PER_PAYMENT` (128) coins, each exactly 64 bytes. The largest payable amount needs at most 74 coins. Pass `maxCoins` to use a different cap.
-- The derived key and the decrypted bytes are zeroed before it returns. The coins it returns are copies you own.
-
-Duplicate coins and zero coins are your policy to check, along with the id and the amount.
+`decryptPayment` refuses non-canonical lengths, invalid UTF-8 and trailing
+bytes. Returned coins are independent of the input buffer. A merchant can set
+`maxCoins` to a positive safe integer. The default is 128, a local policy
+limit, not a protocol limit: a real payment using many small coins can exceed
+it. Adjust the cap before retrying only if the merchant is willing to handle
+more coins.
 
 ## Keys
 
-`generatePaymentKeypair` makes a fresh X25519 keypair per payment. If you store only the private key, `paymentPublicKey(privateKey)` gives back the public key to rebuild the link.
+`generatePaymentKeypair` creates a fresh keypair for one payment. To reopen a
+request with the same link, pass its saved private key to `createPaymentRequest`.
+`paymentPublicKey(privateKey)` is also available for low-level integrations.
 
 ## Errors
 
 | Error | Thrown when |
 |---|---|
-| `AmountError` | An amount is not payable. `reason` is `"format"`, `"zero"` or `"too_large"`. |
-| `PaymentFormatError` | Bytes are not a payment in this format, or carry more coins than allowed. |
-| `PaymentDecryptError` | A payment was not encrypted for the key you passed. |
+| `AmountError` | Amount is not payable. `reason` is `"format"`, `"zero"` or `"too_large"`. |
+| `PaymentInputError` | Local configuration is invalid, for example a bad id, key length or coin limit. Fix setup before listening. |
+| `PaymentFormatError` | The incoming bytes are not in the v1 format. |
+| `PaymentDecryptError` | The incoming bytes cannot be opened with the supplied key. |
+| `PaymentCoinLimitError` | A candidate exceeds the merchant's configured coin cap. |
+
+All extend `ProductMerchantError`. `subscribePayment` skips unreadable
+statements but surfaces a coin-limit error; it does not silently skip a bad
+merchant key or invalid limit.
 
 ## Testing
 
 `@parity/product-sdk-merchant/testing` exports:
 
-- `encryptPayment`, which builds the statement data the App would publish, so a test can pay a link without a phone;
-- `vectorsV1`, the shared test vectors for this format.
+- `encryptPayment` and the wire encoders/decoders to run tests without a phone;
+- `vectorsV1`, the synthetic reference vectors for this format.
 
-The same vectors are `src/vectors/v1.json` in the repository. They pin a complete payment with its intermediate values, statement data that must fail to open, topics, amounts and links. Every implementation of the format, merchant or payer, in any language, should pass them.
+The same JSON ships at `@parity/product-sdk-merchant/vectors/v1.json`. These
+vectors pin the wire bytes and are not recordings of payments from a phone.

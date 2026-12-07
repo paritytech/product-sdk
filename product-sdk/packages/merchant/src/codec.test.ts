@@ -1,5 +1,7 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
+import { Buffer } from "node:buffer";
+
 import { describe, expect, it } from "vitest";
 
 import { hexToBytes } from "@parity/product-sdk-crypto";
@@ -13,6 +15,8 @@ import {
     type PaymentDataV1,
     PaymentFormatError,
 } from "./codec.js";
+import { decryptPayment } from "./encryption.js";
+import { PaymentCoinLimitError, PaymentInputError } from "./errors.js";
 
 const coin = (fill: number) => new Uint8Array(64).fill(fill);
 
@@ -25,6 +29,15 @@ describe("PaymentDataV1", () => {
             id: "SN-1/TX-9",
         };
         expect(decodePaymentDataV1(encodePaymentDataV1(payment))).toEqual(payment);
+    });
+
+    it("keeps decoded coin bytes after the source Buffer is overwritten", () => {
+        const bytes = Buffer.from(
+            encodePaymentDataV1({ amount: "1.00", timestamp: 0n, coins: [coin(7)], id: "x" }),
+        );
+        const opened = decodePaymentDataV1(bytes);
+        bytes.fill(0);
+        expect(opened.coins).toEqual([coin(7)]);
     });
 
     it("keeps the largest u64 timestamp", () => {
@@ -114,12 +127,23 @@ describe("strict decoding", () => {
         },
     );
 
-    it("accepts MAX_COINS_PER_PAYMENT coins and refuses one more, or more than maxCoins", () => {
+    it("accepts the default coin limit and refuses one more", () => {
         expect(decodePaymentDataV1(encodeWith(MAX_COINS_PER_PAYMENT)).coins).toHaveLength(128);
         expect(() => decodePaymentDataV1(encodeWith(MAX_COINS_PER_PAYMENT + 1))).toThrow(
-            PaymentFormatError,
+            PaymentCoinLimitError,
         );
-        expect(() => decodePaymentDataV1(encodeWith(3), { maxCoins: 2 })).toThrow(
+    });
+
+    it("reports an over-limit count separately from malformed data", () => {
+        const valid = encodeWith(3);
+        expect(() => decodePaymentDataV1(valid, { maxCoins: 2 })).toThrow(
+            expect.objectContaining({
+                name: "PaymentCoinLimitError",
+                count: 3,
+                maxCoins: 2,
+            }),
+        );
+        expect(() => decodePaymentDataV1(valid.subarray(0, 25), { maxCoins: 2 })).toThrow(
             PaymentFormatError,
         );
     });
@@ -155,5 +179,24 @@ describe("strict decoding", () => {
         ]) {
             expect(() => decodeEncryptedPaymentV1(bytes)).toThrow(PaymentFormatError);
         }
+    });
+});
+
+describe("payment input validation", () => {
+    const data = new Uint8Array();
+    const privateKey = new Uint8Array(32).fill(7);
+
+    it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1])(
+        "refuses maxCoins %s before reading payment bytes",
+        (maxCoins) => {
+            expect(() => decodePaymentDataV1(data, { maxCoins })).toThrow(PaymentInputError);
+            expect(() => decryptPayment({ privateKey, data, maxCoins })).toThrow(PaymentInputError);
+        },
+    );
+
+    it("refuses an invalid merchant private key before reading statement data", () => {
+        expect(() => decryptPayment({ privateKey: new Uint8Array(31), data })).toThrow(
+            PaymentInputError,
+        );
     });
 });
