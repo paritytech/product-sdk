@@ -87,8 +87,8 @@ const LONGEST_REFUSED_STOP_DELAY_MS = 30_000;
 const REFUSALS_BEFORE_LONG_BACKOFF = 8;
 /**
  * How long a follow stays up after `Initialized` before it shows the host is
- * steady, when no read on it has succeeded. `Initialized` alone does not: a host
- * can end every follow just after it initializes.
+ * steady. Neither `Initialized` nor a read the host answers does on its own: a
+ * host can end every follow just after it initializes, or after one read.
  */
 const STEADY_FOLLOW_MS = 10_000;
 /** The least time between two warn summaries of a connection whose follows keep failing. */
@@ -461,8 +461,8 @@ export function createHostPapiProvider(
          * each replacement up to {@link LONGEST_STOP_DELAY_MS}.
          *
          * Apart from {@link transportRetryDelay}, because a client that keeps
-         * abandoning follows is broken while the host is fine: its new follows
-         * initialize and their reads succeed, which would keep resetting that one.
+         * abandoning follows is broken while the host is fine: its new follows stay
+         * up and their reads succeed, which would keep resetting that one.
          * Back to the shortest once the client unfollows, or once a follow lasts
          * {@link REPLACE_RESET_MS} before it is replaced.
          */
@@ -604,6 +604,8 @@ export function createHostPapiProvider(
             return {
                 ok: (response: { operation: OperationStartedResult }) => {
                     settle();
+                    // Answered after the follow was released: nothing more is sent for it.
+                    if (releasedFollows.has(followSubscriptionId)) return;
                     sendOperationStartedResponse(id, followSubscriptionId, response.operation);
                 },
                 err: (error: unknown) => {
@@ -827,6 +829,10 @@ export function createHostPapiProvider(
                     }
                     age.events += 1;
                     age.lastEventAt = Date.now();
+                    // polkadot-api reads right after `Initialized`, before the follow can
+                    // be steady, so a follow that recovered a run says so on its events.
+                    if (endedRun.count > 0 && isSteady(followSubscriptionId))
+                        steady(followSubscriptionId);
                 }
                 if (item.tag === "Stop" && !isSteady(followSubscriptionId)) {
                     // polkadot-api follows again as soon as it sees a stop, inside the
@@ -980,6 +986,7 @@ export function createHostPapiProvider(
                         chain.getHeadHeader({ genesisHash, followSubscriptionId, hash }),
                         method,
                         (response) => {
+                            if (releasedFollows.has(followSubscriptionId)) return;
                             readSucceeded(followSubscriptionId);
                             sendJsonRpcResponse(id, response.header ?? null);
                         },
@@ -1063,6 +1070,7 @@ export function createHostPapiProvider(
                         HexString | HexString[],
                     ];
                     const hashes = Array.isArray(hashOrHashes) ? hashOrHashes : [hashOrHashes];
+                    if (releasedFollows.has(followSubscriptionId)) break;
                     matchHostResult(
                         chain.unpinHead({ genesisHash, followSubscriptionId, hashes }),
                         method,
@@ -1073,6 +1081,7 @@ export function createHostPapiProvider(
                 }
                 case "chainHead_v1_continue": {
                     const [followSubscriptionId, operationId] = params as [string, string];
+                    if (releasedFollows.has(followSubscriptionId)) break;
                     matchHostResult(
                         chain.continueHead({ genesisHash, followSubscriptionId, operationId }),
                         method,
@@ -1083,6 +1092,7 @@ export function createHostPapiProvider(
                 }
                 case "chainHead_v1_stopOperation": {
                     const [followSubscriptionId, operationId] = params as [string, string];
+                    if (releasedFollows.has(followSubscriptionId)) break;
                     matchHostResult(
                         chain.stopHeadOperation({ genesisHash, followSubscriptionId, operationId }),
                         method,
@@ -2268,28 +2278,43 @@ if (import.meta.vitest) {
         ]);
     });
 
-    test("a read the host rejects after the follow stream drops waits for the stop and is not counted as lost", async () => {
+    test("a read the host rejects with a connection reset after the follow stream drops waits for the stop", async () => {
         vi.useFakeTimers();
         const { ConnectionResetError } = await import("@parity/truapi");
         const f = followWithFailingReads({
             rejections: { callHead: new ConnectionResetError() },
         });
-        f.observers.at(-1)?.next({
-            tag: "Initialized",
-            value: { finalizedBlockHashes: ["0x01"] },
-        });
-        f.messages.length = 0;
         f.read(2);
 
         f.observers.at(-1)?.error(new Error("transport closed"));
         await vi.advanceTimersByTimeAsync(0);
-        expectAfter(f.messages, 250, [stopEvent, heldAnswer(2)]);
-        refollow(f, 3);
-        // A follow's age counts as steady only while no read is counted as lost.
-        vi.advanceTimersByTime(STEADY_FOLLOW_MS);
-        f.observers.at(-1)?.error(new Error("transport closed"));
 
+        expectAfter(f.messages, 250, [stopEvent, heldAnswer(2)]);
+    });
+
+    test.each([
+        ["with no read answered on it is not steady", false, 500],
+        ["after a read on it was answered is still steady", true, 250],
+    ])("a follow up 10 s that then loses a read %s", (_label, answerFirst, delay) => {
+        vi.useFakeTimers();
+        const f = followWithFailingReads();
+        f.observers.at(-1)?.error(new Error("transport closed"));
         expectAfter(f.messages, 250, [stopEvent]);
+        refollow(f, 2);
+        if (answerFirst) {
+            f.conn.send({
+                jsonrpc: "2.0",
+                id: 3,
+                method: "chainHead_v1_header",
+                params: ["p:41", "0xhash"],
+            });
+        }
+        vi.advanceTimersByTime(STEADY_FOLLOW_MS);
+        f.messages.length = 0;
+
+        f.read(4);
+
+        expectAfter(f.messages, delay, [stopEvent, heldAnswer(4)]);
     });
 
     test("a read the host fails with any error after the follow stream drops waits for the stop", async () => {
@@ -2971,6 +2996,85 @@ if (import.meta.vitest) {
                 params: ["p:1", ...(rest as unknown[])],
             });
             vi.advanceTimersByTime(60_000);
+
+            expect(calls).not.toContain(hostMethod);
+            expect(f.messages).toEqual([]);
+        },
+    );
+
+    test("a follow that ends a run says it is steady on an event once it has been up 10 s, without a read", () => {
+        vi.useFakeTimers();
+        const f = interruptibleFollows();
+        for (let attempt = 0; attempt < 2; attempt++) {
+            f.follow().observer.error(refused());
+            vi.advanceTimersByTime(30_000);
+        }
+        const steady = f.follow();
+        steady.observer.next({ tag: "Initialized", value: { finalizedBlockHashes: ["0x01"] } });
+        vi.advanceTimersByTime(STEADY_FOLLOW_MS - 1);
+        steady.observer.next({ tag: "BestBlockChanged", value: { bestBlockHash: "0x01" } });
+        expect(lines.some((line) => line.includes("is steady"))).toBe(false);
+
+        vi.advanceTimersByTime(1);
+        steady.observer.next({ tag: "BestBlockChanged", value: { bestBlockHash: "0x02" } });
+
+        expect(lines.at(-1)).toMatch(/^warn: chainHead follow p:3 is steady after 2 ended follows/);
+    });
+
+    test("a read in flight when its follow is released is not answered, even when the host answers it", () => {
+        vi.useFakeTimers();
+        const answers: Array<() => unknown> = [];
+        const f = interruptibleFollows({
+            deferMatch: (method, resolve) => {
+                if (method !== "getHeadHeader" && method !== "callHead") return false;
+                answers.push(resolve);
+                return true;
+            },
+        });
+        f.follow();
+        f.conn.send({
+            jsonrpc: "2.0",
+            id: 70,
+            method: "chainHead_v1_header",
+            params: ["p:1", "0xhash"],
+        });
+        f.conn.send({
+            jsonrpc: "2.0",
+            id: 71,
+            method: "chainHead_v1_call",
+            params: ["p:1", "0xhash", "Core_version", "0x"],
+        });
+        vi.advanceTimersByTime(SHORTEST_STOP_DELAY_MS);
+        f.follow();
+        f.messages.length = 0;
+
+        for (const answer of answers) answer();
+
+        expect(answers).toHaveLength(2);
+        expect(f.messages).toEqual([]);
+    });
+
+    test.each([
+        ["unpin", "chainHead_v1_unpin", "unpinHead", ["0xhash"]],
+        ["continue", "chainHead_v1_continue", "continueHead", ["op1"]],
+        ["stopOperation", "chainHead_v1_stopOperation", "stopHeadOperation", ["op1"]],
+    ])(
+        "a %s on an abandoned follow does not reach the host and is not answered",
+        (_label, method, hostMethod, rest) => {
+            vi.useFakeTimers();
+            const calls: string[] = [];
+            const f = interruptibleFollows({ onCall: (name) => calls.push(name) });
+            f.follow();
+            vi.advanceTimersByTime(SHORTEST_STOP_DELAY_MS);
+            f.follow();
+            f.messages.length = 0;
+
+            f.conn.send({
+                jsonrpc: "2.0",
+                id: 81,
+                method,
+                params: ["p:1", ...(rest as unknown[])],
+            });
 
             expect(calls).not.toContain(hostMethod);
             expect(f.messages).toEqual([]);
