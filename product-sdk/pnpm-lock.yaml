@@ -898,6 +898,9 @@ importers:
       '@parity/truapi':
         specifier: 'catalog:'
         version: 0.33.0
+      polkadot-api:
+        specifier: 'catalog:'
+        version: 3.2.1(esbuild@0.28.1)(rxjs@7.8.2)
       viem:
         specifier: 'catalog:'
         version: 2.52.0(typescript@5.9.3)

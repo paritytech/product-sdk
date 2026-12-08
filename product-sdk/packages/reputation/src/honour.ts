@@ -43,7 +43,8 @@ export interface HonourSnapshot {
     blockNumber: number;
 }
 
-interface FinalizedBlocks {
+/** @internal Shared with `honour-counts.ts`; not exported from the package. */
+export interface FinalizedBlocks {
     raw: {
         individuality: {
             getFinalizedBlock(): Promise<{ hash: string; number: number }>;
@@ -166,13 +167,13 @@ async function readTallies(
     }
 }
 
-function checkSubjectId(subjectId: SubjectId): void {
+export function checkSubjectId(subjectId: SubjectId): void {
     if (typeof subjectId !== "string" || !HASH_32.test(subjectId)) {
         throw new ReputationInputError("Subject ID must contain 32 bytes of hexadecimal data");
     }
 }
 
-async function readFinalizedSnapshot(
+export async function readFinalizedSnapshot(
     chain: FinalizedBlocks,
     signal?: AbortSignal,
 ): Promise<HonourSnapshot> {
@@ -184,14 +185,18 @@ async function readFinalizedSnapshot(
     return snapshot;
 }
 
-function checkSnapshot(at: HonourSnapshot): HonourSnapshot {
+export function checkSnapshot(at: HonourSnapshot): HonourSnapshot {
     if (!validSnapshot(at)) {
         throw new ReputationInputError("Snapshot must contain a block hash and block number");
     }
     return { ...at };
 }
 
-function toTally(subjectId: SubjectId, rawScore: unknown, snapshot: HonourSnapshot): HonourTally {
+export function toTally(
+    subjectId: SubjectId,
+    rawScore: unknown,
+    snapshot: HonourSnapshot,
+): HonourTally {
     if (
         rawScore !== undefined &&
         (typeof rawScore !== "number" ||
@@ -221,7 +226,7 @@ function validSnapshot(value: unknown): value is HonourSnapshot {
 }
 
 // The finalized-block API has no signal argument. Stop waiting when the caller aborts.
-function abortable<T>(operation: Promise<T>, signal?: AbortSignal): Promise<T> {
+export function abortable<T>(operation: Promise<T>, signal?: AbortSignal): Promise<T> {
     if (!signal) return operation;
     return new Promise((resolve, reject) => {
         const onAbort = () => {
