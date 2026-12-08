@@ -78,15 +78,26 @@ reports its hash and number. You can pass a snapshot through `options.at` and an
 abort signal through `options.signal`. An absent tally has the pallet default
 score of -1. `hasStoredTally` distinguishes absence from a stored -1.
 
-`honourSubjectId` computes a subject's ID the same way the host does before it votes. It expects the product ID in the normalized form the host returns, trimmed and in lower case. An ID in another form hashes to a subject without votes:
+`honourSubjectId` computes a subject's ID the same way the host does before it votes. A subject is one of:
+
+- `DotNs`: a product or a person by dotNS name, such as `chess.dot`. ID: `blake2b-256("honour/subject/dotns:" ++ name)`.
+- `Tag`: a word anyone can vote on, shared by every product, such as `rust`. ID: `blake2b-256("honour/subject/tag:" ++ tag)`.
+- `Item`: something that belongs to a dotNS name, a product's or a person's, by that name's own ID for it, such as item `item-8f3a` of `market.dot`. ID: `blake2b-256("honour/subject/item:" ++ scope ++ "/" ++ id)`.
+
+dotNS names are expected in the normalized form the host returns, trimmed and in lower case; a name in another form hashes to a subject without votes. A tag must be 1 to 128 bytes of `a-z`, `0-9`, `-`, `_`, and an item ID 1 to 128 bytes of `a-z`, `0-9`, `-`, `.`, `_`, `/`. Other tags and item IDs are not normalized: `honourSubjectId` fails with `ReputationInputError`, as the host does not vote on them.
 
 ```ts
 import { honourSubjectId, readHonourTallies } from "@parity/product-sdk-reputation";
 import { asProductId } from "@parity/product-sdk-host";
 
+const subjects = [
+    { tag: "DotNs", value: asProductId("chess.dot") },
+    { tag: "Item", value: { scope: asProductId("market.dot"), id: "item-8f3a" } },
+    { tag: "Tag", value: "rust" },
+] as const;
 const ids = [];
-for (const name of ["chess.dot", "poker.dot"]) {
-    const id = honourSubjectId({ tag: "Product", value: asProductId(name) });
+for (const subject of subjects) {
+    const id = honourSubjectId(subject);
     if (!id.ok) throw id.error;
     ids.push(id.value);
 }
