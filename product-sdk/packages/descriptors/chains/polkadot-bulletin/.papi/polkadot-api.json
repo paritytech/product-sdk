@@ -6,7 +6,7 @@
             "wsUrl": "wss://bulletin-rpc.polkadot.io",
             "metadata": "../../.papi/metadata/polkadot_bulletin.scale",
             "genesis": "0x2761c95259d59e55ae3daf756c1413b46e45a5a2987299f8ef8e5d8e4776cbc4",
-            "codeHash": "0x2bf503635bef429d659e2669313f6f8ce37e95c67d076f2f90f565edb8bf4ba9"
+            "codeHash": "0xb8263e95e15ad1c2c6ef85d401b34e0a7712208aee7bf0b2d01ae05fb4e5beac"
         }
     }
 }
