@@ -66,6 +66,12 @@
  * the draw count from the same block, and the entry count must equal
  * `airdrops_scheduled` exactly or the whole sign-up fails, deposit included.
  *
+ * **`sign_up_with_account` is not for everyone on every runtime.** People runtimes
+ * before individuality-community#284 hold a deposit from a new or archived
+ * account. Later ones have no deposit: the call takes an active player only, the
+ * read names `NotActivePlayer` for anyone else, and a new or archived account
+ * signs up as a lite person (`signup-lite.ts`).
+ *
  * Both variants are buildable since People runtime 3004000; `signup-types.ts`
  * has the context the `Alias` proofs are verified in. The sign-up call itself is
  * `sign_up_with_account` only: `sign_up_with_alias` needs a statement-account
@@ -90,11 +96,13 @@ import {
 import { runGameRead, type GameChain } from "./game-read.js";
 import { participantsEntry } from "./participants.js";
 import { readAt, readPinned, type PinnedChain, type ReadAt } from "./pinned.js";
+import { readPlayDeposit } from "./play-deposit.js";
 import { playerKey } from "./player-key.js";
 import {
     readPlayerRegistration,
     type GamePlayersChain,
     type PlayerRegistrationState,
+    type UnsafeApiClient,
 } from "./players.js";
 import type { RingVRFProof } from "./origin-extension.js";
 import { airdropVrfTranscript, type VrfTranscriptItem } from "./signup-vrf.js";
@@ -115,6 +123,7 @@ const DRAW_ONLY = {
     RegistrationEnded: false,
     AlreadyRegistered: false,
     UnregisteredFromGame: false,
+    NotActivePlayer: false,
     AccountVrfsNeedAnAccount: true,
     NoDrawsScheduled: true,
     NotSr25519: true,
@@ -188,25 +197,35 @@ export async function readGameSignUpRequirement(
     options: ReadGameSignUpRequirementOptions,
 ): Promise<Result<GameSignUpRequirement, ProductIndividualityError>> {
     try {
-        return ok((await runSignUpRequirementRead(chain, options, options.at)).requirement);
+        return ok(
+            (await runSignUpRequirementRead(chain, options, options.at, "account")).requirement,
+        );
     } catch (cause) {
         return err(await normalizeChainError(cause, chain));
     }
 }
 
 /**
+ * The call a requirement answers for. The two part on an account with no player
+ * record: `sign_up_with_account_lite_invite` takes no other, and
+ * `sign_up_with_account` takes it only on a runtime with the play deposit.
+ */
+type SignUpCall = "account" | "lite-invite";
+
+/**
  * The throwing body of {@link readGameSignUpRequirement}, taking an optional
  * already-pinned snapshot so a composing read shares one block — the same
- * pattern as `runGameRead`. Exported for `readLiteSignUpRequirement`; not part
- * of the package surface.
+ * pattern as `runGameRead`. Exported for `readLiteSignUpRequirement`, which
+ * passes its own `call`; not part of the package surface.
  */
 export async function runSignUpRequirementRead(
     chain: GameChain & SignUpChain,
     options: ReadGameSignUpRequirementOptions,
-    pinnedAt?: BlockAt,
+    pinnedAt: BlockAt | undefined,
+    call: SignUpCall,
 ): Promise<{ requirement: GameSignUpRequirement; player: PlayerRegistrationState | undefined }> {
     return readPinned(chain, options.signal, pinnedAt, (snapshot) =>
-        readSignUpRequirementAt(chain, options, snapshot),
+        readSignUpRequirementAt(chain, options, snapshot, call),
     );
 }
 
@@ -215,6 +234,7 @@ async function readSignUpRequirementAt(
     chain: GameChain & SignUpChain,
     options: ReadGameSignUpRequirementOptions,
     snapshot: FinalizedSnapshot,
+    call: SignUpCall,
 ): Promise<{ requirement: GameSignUpRequirement; player: PlayerRegistrationState | undefined }> {
     const { registrant, signal } = options;
     const at = readAt(snapshot, signal);
@@ -257,6 +277,17 @@ async function readSignUpRequirementAt(
             },
             player,
         };
+    }
+
+    // `sign_up_with_account` seats an account with no player record only for a
+    // deposit. A person signs up with `sign_up_with_alias`, which takes a new one.
+    if (
+        call === "account" &&
+        registrant.tag === "Account" &&
+        player === undefined &&
+        (await readPlayDeposit(chain, at)) === null
+    ) {
+        blockers.push({ tag: "NotActivePlayer" });
     }
 
     const { index, phase, registrationEnds, airdropsScheduled } = game.game;
@@ -634,14 +665,16 @@ const VRF_PROOF_BYTES = 64;
 
 /**
  * Build `Game.sign_up_with_account`, unsigned. `Pays::No` on success, though a new
- * or archived player still pays a deposit.
+ * or archived player still pays a deposit where the runtime has one.
  *
  * `airdrops` takes either arm; the chain decides which one it accepts from this
  * player's recognition, so build the one `GameSignUpRequirement.variant` names.
  *
  * A returning player owes no deposit and can sign under `withScoreParticipant` to
  * skip the fee as well, which is how a zero-balance account signs up again. A new
- * or archived player owes the deposit, so sign plainly.
+ * or archived player owes the deposit, so sign plainly. People runtimes from
+ * individuality-community#284 on have no deposit and refuse that player with
+ * `Game.NotActivePlayer`: {@link readGameSignUpRequirement} says so first.
  *
  * @throws ProductIndividualityError on a wrong-width key, signature or proof, or
  *   an airdrop count that disagrees with `airdropsScheduled`. Checked because
@@ -769,11 +802,14 @@ export interface FeeEstimable {
  * Game.PlayDepositAmount: StorageDescriptor<[], bigint, false, never>
  * System.Account:         StorageDescriptor<[Key: SS58String], AccountInfo, false, never>
  * ```
+ *
+ * `Game.PlayDepositAmount` is gone from People runtimes built from
+ * individuality-community#284 on, so it is read through the raw client's unsafe
+ * API and is not part of the typed contract: see `play-deposit.ts`.
  */
 export type SignUpFundsChain = PinnedChain & {
     individuality: {
         query: {
-            Game: { PlayDepositAmount: { getValue(options: ReadAt): Promise<bigint> } };
             System: {
                 Account: {
                     getValue(account: string, options: ReadAt): Promise<{ data: { free: bigint } }>;
@@ -782,7 +818,7 @@ export type SignUpFundsChain = PinnedChain & {
         };
     };
     raw: {
-        individuality: {
+        individuality: UnsafeApiClient & {
             /** Where the chain publishes its token decimals and symbol. */
             getChainSpecData(): Promise<{ properties?: unknown }>;
         };
@@ -818,8 +854,12 @@ export interface SignUpFunds {
     /**
      * Held from a new or archived player at sign-up. A returning player owes none,
      * and an existing deposit keeps the amount it was created with.
+     *
+     * `null` on a runtime without the deposit sign-up (People runtimes from
+     * individuality-community#284 on): no amount seats a new or archived account
+     * there, only lite or full personhood does.
      */
-    deposit: bigint;
+    deposit: bigint | null;
     /**
      * Charged up front and refunded on success, so the account needs it to start
      * with. Nothing under `withScoreParticipant`. PAPI estimates it at the latest
@@ -843,7 +883,8 @@ export interface SignUpFunds {
  * The deposit, the free balance and the fee of a sign-up.
  *
  * The deposit and the balance come from one pinned finalized block, the fee from
- * wherever PAPI estimates it, see {@link SignUpFunds.estimatedFee}.
+ * wherever PAPI estimates it, see {@link SignUpFunds.estimatedFee}. The deposit is
+ * `null` on a runtime that has none, see {@link SignUpFunds.deposit}.
  */
 export async function readSignUpFunds(
     chain: SignUpFundsChain,
@@ -867,7 +908,7 @@ async function runSignUpFundsRead(
         const at = readAt(snapshot, signal);
 
         const [deposit, info, estimatedFee, spec] = await Promise.all([
-            query.Game.PlayDepositAmount.getValue(at),
+            readPlayDeposit(chain, at),
             query.System.Account.getValue(account, at),
             // A fixed nonce saves the nonce lookup PAPI runs before estimating, and
             // moves the length by a few bytes at most. The fake creator prices the
@@ -926,14 +967,26 @@ if (import.meta.vitest) {
         player_process: 100,
     };
 
+    /** Verbatim from polkadot-api 3.2.1, for a storage entry the runtime lacks. */
+    const NO_DEPOSIT_ENTRY = "Runtime entry Storage(Game.PlayDepositAmount) not found";
+
     function fakeChain(
         overrides: {
             game?: unknown;
             participant?: unknown;
             player?: unknown;
+            /**
+             * `null` is a runtime from individuality-community#284 on, without the
+             * entry. An `Error` is a read that fails.
+             */
+            deposit?: bigint | null | Error;
         } = {},
     ) {
-        const calls: { tx: unknown[]; keys: Record<string, unknown> } = { tx: [], keys: {} };
+        const calls: { tx: unknown[]; keys: Record<string, unknown>; depositReads: number } = {
+            tx: [],
+            keys: {},
+            depositReads: 0,
+        };
         const chain = {
             raw: {
                 individuality: {
@@ -943,6 +996,15 @@ if (import.meta.vitest) {
                     getUnsafeApi: () => ({
                         query: {
                             Game: {
+                                PlayDepositAmount: {
+                                    getValue: async () => {
+                                        calls.depositReads += 1;
+                                        const { deposit } = overrides;
+                                        if (deposit === null) throw new Error(NO_DEPOSIT_ENTRY);
+                                        if (deposit instanceof Error) throw deposit;
+                                        return deposit ?? 20_000_000_000n;
+                                    },
+                                },
                                 Players: {
                                     getValue: async (key: unknown) => {
                                         calls.keys.players = key;
@@ -1038,6 +1100,90 @@ if (import.meta.vitest) {
                 await readGameSignUpRequirement(chain, { registrant, now: 1_000, at: given }),
             );
             expect(value.at).toBe(given);
+        });
+
+        describe("on a runtime without the play deposit", () => {
+            // individuality-community#284: `sign_up_with_account` takes an active player only.
+            const ACTIVE = { registration: { type: "NotRegistered" } };
+
+            test("an account with no player record cannot use the account call", async () => {
+                const { chain } = fakeChain({ deposit: null });
+                const value = unwrapOk(
+                    await readGameSignUpRequirement(chain, { registrant, now: 1_000 }),
+                );
+
+                expect(value.canSignUp).toBe(false);
+                expect(value.canEnterDraws).toBe(false);
+                expect(value.blockers).toEqual([{ tag: "NotActivePlayer" }]);
+            });
+
+            test("names it beside a closed registration, ahead of the draw-only blockers", async () => {
+                const { chain } = fakeChain({ deposit: null });
+                const value = unwrapOk(
+                    await readGameSignUpRequirement(chain, {
+                        registrant,
+                        keyType: "ed25519",
+                        now: 2_000,
+                    }),
+                );
+
+                expect(value.blockers.map((blocker) => blocker.tag)).toEqual([
+                    "NotActivePlayer",
+                    "RegistrationEnded",
+                    "NotSr25519",
+                ]);
+            });
+
+            test("an active player signs up as before, and the deposit is not asked for", async () => {
+                const { chain, calls } = fakeChain({ deposit: null, player: ACTIVE });
+                const value = unwrapOk(
+                    await readGameSignUpRequirement(chain, { registrant, now: 1_000 }),
+                );
+
+                expect(value.canSignUp).toBe(true);
+                expect(value.canEnterDraws).toBe(true);
+                expect(value.blockers).toEqual([]);
+                expect(calls.depositReads).toBe(0);
+            });
+
+            test("a person is not held to it: `sign_up_with_alias` takes a new one", async () => {
+                const { chain, calls } = fakeChain({ deposit: null, participant: RECOGNIZED });
+                const value = unwrapOk(
+                    await readGameSignUpRequirement(chain, {
+                        registrant: { tag: "Alias", alias: ALIAS },
+                        now: 1_000,
+                    }),
+                );
+
+                expect(value.canSignUp).toBe(true);
+                expect(value.blockers).toEqual([]);
+                expect(calls.depositReads).toBe(0);
+            });
+
+            test("between games says only that no game is running", async () => {
+                const { chain } = fakeChain({ deposit: null, game: undefined });
+                const value = unwrapOk(
+                    await readGameSignUpRequirement(chain, { registrant, now: 1_000 }),
+                );
+                expect(value.blockers).toEqual([{ tag: "NoGameRunning" }]);
+            });
+        });
+
+        test("a runtime with the play deposit takes an account with no player record", async () => {
+            const { chain, calls } = fakeChain();
+            const value = unwrapOk(
+                await readGameSignUpRequirement(chain, { registrant, now: 1_000 }),
+            );
+            expect(value.canSignUp).toBe(true);
+            expect(calls.depositReads).toBe(1);
+        });
+
+        test("a deposit read that fails is a failed read, not a missing deposit", async () => {
+            const { chain } = fakeChain({ deposit: new Error("node down") });
+            const error = unwrapErr(
+                await readGameSignUpRequirement(chain, { registrant, now: 1_000 }),
+            );
+            expect((error.cause as Error).message).toBe("node down");
         });
 
         test("a recognized player enters the draws with the Alias arm", async () => {
@@ -1713,23 +1859,26 @@ if (import.meta.vitest) {
         const BLOCK = { hash: `0x${"99".repeat(32)}`, number: 321 };
 
         function fundsChain(
-            overrides: { properties?: unknown; failOn?: "deposit" | "account" | "spec" } = {},
+            overrides: {
+                properties?: unknown;
+                failOn?: "deposit" | "account" | "spec";
+                /** A runtime from individuality-community#284 on, without the entry. */
+                noDeposit?: boolean;
+            } = {},
         ) {
             const calls: Array<{ entry: string; at: string }> = [];
+            const playDeposit = {
+                getValue: async (options: ReadAt) => {
+                    options.signal?.throwIfAborted();
+                    calls.push({ entry: "PlayDepositAmount", at: options.at });
+                    if (overrides.failOn === "deposit") throw new Error("deposit unreachable");
+                    if (overrides.noDeposit) throw new Error(NO_DEPOSIT_ENTRY);
+                    return 2_000_000_000_000n;
+                },
+            };
             const chain: SignUpFundsChain = {
                 individuality: {
                     query: {
-                        Game: {
-                            PlayDepositAmount: {
-                                getValue: async (options) => {
-                                    options.signal?.throwIfAborted();
-                                    calls.push({ entry: "PlayDepositAmount", at: options.at });
-                                    if (overrides.failOn === "deposit")
-                                        throw new Error("deposit unreachable");
-                                    return 2_000_000_000_000n;
-                                },
-                            },
-                        },
                         System: {
                             Account: {
                                 getValue: async (account, options) => {
@@ -1746,6 +1895,10 @@ if (import.meta.vitest) {
                     individuality: {
                         getFinalizedBlock: async () => BLOCK,
                         getBestBlocks: async () => [BLOCK],
+                        // The deposit is read here, not from the typed API.
+                        getUnsafeApi: () => ({
+                            query: { Game: { PlayDepositAmount: playDeposit } },
+                        }),
                         getChainSpecData: async () => {
                             if (overrides.failOn === "spec") throw new Error("spec unreachable");
                             return {
@@ -1811,6 +1964,20 @@ if (import.meta.vitest) {
             const { chain } = fundsChain();
             const funds = unwrapOk(await readSignUpFunds(chain, { account: ACCOUNT }));
             expect(funds.estimatedFee).toBeNull();
+        });
+
+        test("has no deposit on a runtime without the entry, and still reads the rest", async () => {
+            // individuality-community#284 removed `Game.PlayDepositAmount`.
+            const { chain } = fundsChain({ noDeposit: true });
+            const { tx } = feeTx(125_000_000n);
+            expect(unwrapOk(await readSignUpFunds(chain, { account: ACCOUNT, tx }))).toEqual({
+                at: { blockHash: BLOCK.hash, blockNumber: BLOCK.number },
+                deposit: null,
+                estimatedFee: 125_000_000n,
+                free: 5_000_000_000_000n,
+                decimals: 10,
+                symbol: "PAS",
+            });
         });
 
         test("takes the first token of a multi-token chain spec", async () => {

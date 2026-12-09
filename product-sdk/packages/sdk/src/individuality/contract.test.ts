@@ -59,6 +59,7 @@ import type {
     NetworkSuffixChain,
     PapiIndividualityChain,
     ParticipantsEntry as SdkParticipantsEntry,
+    PlayDepositEntry as SdkPlayDepositEntry,
     ParticipantWatchChain,
     PlayerWatchChain,
     PlayersEntry as SdkPlayersEntry,
@@ -397,7 +398,8 @@ type RejectsBogusWatchClient = Assert<
 // Game sign-up.
 type PaseoSatisfiesSignUpContract = Assert<PaseoClient extends SignUpChain ? true : false>;
 
-// The cost read also takes the raw client, for the chain spec that names the token.
+// The cost read also takes the raw client, for the chain spec that names the token
+// and for the unsafe API it reads the play deposit through.
 type PaseoSatisfiesSignUpFundsContract = Assert<
     PaseoClient extends SignUpFundsChain ? true : false
 >;
@@ -406,6 +408,24 @@ type PreviewnetSatisfiesSignUpFundsContract = Assert<
 >;
 type RejectsBogusSignUpFundsClient = Assert<
     ClientWithoutIndividuality extends SignUpFundsChain ? false : true
+>;
+// `Game.PlayDepositAmount` is not in the typed contract: People runtimes from
+// individuality-community#284 on have no such entry, and descriptors refreshed from
+// one lose it. While a network's descriptors still carry it, it must be the entry the
+// unsafe read expects; once they do not, there is nothing left to compare.
+type TypedPlayDeposit<Client> = Client extends {
+    individuality: { query: { Game: { PlayDepositAmount: infer Entry } } };
+}
+    ? Entry
+    : SdkPlayDepositEntry;
+type PaseoPlayDepositMatchesUnsafeEntry = Assert<
+    TypedPlayDeposit<PaseoClient> extends SdkPlayDepositEntry ? true : false
+>;
+type PreviewnetPlayDepositMatchesUnsafeEntry = Assert<
+    TypedPlayDeposit<PreviewnetClient> extends SdkPlayDepositEntry ? true : false
+>;
+type DevnetPlayDepositMatchesUnsafeEntry = Assert<
+    TypedPlayDeposit<DevnetClient> extends SdkPlayDepositEntry ? true : false
 >;
 // The fee comes from the built sign-up itself, so a real PAPI transaction must fit.
 type SignUpTxIsFeeEstimable = Assert<
