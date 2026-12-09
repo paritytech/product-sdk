@@ -132,6 +132,7 @@ export const NOT_RETRYABLE_SIGN_UP: ReadonlySet<string> = new Set([
     "AnotherAccountInvited",
     "StatementAccountAlreadyInUse",
     "UnregisteredFromGame",
+    "NotActivePlayer",
     "Payment",
     "InsufficientBalance",
     "SigningRejected",

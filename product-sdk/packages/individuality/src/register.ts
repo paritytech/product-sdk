@@ -56,8 +56,9 @@ import { AccountId, type SS58String } from "polkadot-api";
 import { bytesToHex, utf8ToBytes } from "@parity/product-sdk-utils";
 import { toPersonhoodParticipant, type RawParticipant } from "./decode.js";
 import { normalizeChainError, ProductIndividualityError } from "./errors.js";
-import { readAt, readPinned, type PinnedChain, type ReadAt } from "./pinned.js";
-import { playerKey, type PlayerKey } from "./player-key.js";
+import { participantsEntry, type ScoreParticipantsChain } from "./participants.js";
+import { readAt, readPinned, type ReadAt } from "./pinned.js";
+import { playerKey } from "./player-key.js";
 import type { AirdropRegistrant } from "./airdrop-types.js";
 import type { FinalizedSnapshot, PersonhoodParticipant } from "./types.js";
 
@@ -199,18 +200,15 @@ export function registerPersonhoodTx<Tx>(
  * recalculates it from a population-tiered schedule at the start of each report
  * session, so it can move under a participant mid-season — which is why both
  * reads are pinned to one block.
+ *
+ * `Participants` changed shape across People runtimes, so it is read through the
+ * raw client's unsafe API: see `participants.ts`.
  */
-export interface RegistrationEligibilityChain extends PinnedChain {
+export interface RegistrationEligibilityChain extends ScoreParticipantsChain {
     individuality: {
         query: {
             Score: {
-                Participants: {
-                    /** Property syntax on purpose; see `player-key.ts`. */
-                    getValue: (
-                        key: PlayerKey,
-                        options: ReadAt,
-                    ) => Promise<RawParticipant | undefined>;
-                };
+                Participants: unknown;
                 PersonhoodThreshold: {
                     getValue(options: ReadAt): Promise<number>;
                 };
@@ -289,10 +287,7 @@ async function runRegistrationEligibilityRead(
         const at = readAt(snapshot, options.signal);
 
         const [rawParticipant, personhoodThreshold] = await Promise.all([
-            chain.individuality.query.Score.Participants.getValue(
-                playerKey(options.registrant),
-                at,
-            ),
+            participantsEntry(chain.raw.individuality).getValue(playerKey(options.registrant), at),
             chain.individuality.query.Score.PersonhoodThreshold.getValue(at),
         ]);
 
@@ -423,6 +418,7 @@ if (import.meta.vitest) {
             reachedPersonhood: false,
             hasEverReachedPersonhood: false,
             recognition: "NotRecognized",
+            newlyRecognized: false,
             lastAttendedGame: null,
             ...overrides,
         });
@@ -474,17 +470,24 @@ if (import.meta.vitest) {
                             number: 42,
                         }),
                         getBestBlocks: async () => [{ hash: `0x${"aa".repeat(32)}`, number: 42 }],
+                        getUnsafeApi: () => ({
+                            query: {
+                                Score: {
+                                    Participants: {
+                                        getValue: async (key: unknown) => {
+                                            keys.push(key);
+                                            return overrides.participant;
+                                        },
+                                    },
+                                },
+                            },
+                        }),
                     },
                 },
                 individuality: {
                     query: {
                         Score: {
-                            Participants: {
-                                getValue: async (key) => {
-                                    keys.push(key);
-                                    return overrides.participant;
-                                },
-                            },
+                            Participants: {},
                             PersonhoodThreshold: {
                                 getValue: async () => overrides.threshold ?? 3,
                             },
@@ -522,16 +525,19 @@ if (import.meta.vitest) {
             expect(value.readyToRegister).toBe(false);
         });
 
-        test("an already-recognized participant is not ready", async () => {
-            const { chain } = fakeChain({
-                participant: {
-                    ...RAW_READY,
-                    recognition: { type: "Recognized", value: 7n },
-                },
-            });
+        test.each<[string, RawParticipant["recognition"], boolean]>([
+            ["before individuality-community#270", { type: "Recognized", value: 7n }, false],
+            [
+                "right after register, from individuality-community#270 on",
+                { type: "Recognized", value: { id: 7n, newly_recognized: true } },
+                true,
+            ],
+        ])("an already-recognized participant is not ready, %s", async (_, recognition, newly) => {
+            const { chain } = fakeChain({ participant: { ...RAW_READY, recognition } });
             const value = unwrapOk(await readRegistrationEligibility(chain, { registrant }));
             expect(value.readyToRegister).toBe(false);
             expect(value.participant?.recognition).toBe("Recognized");
+            expect(value.participant?.newlyRecognized).toBe(newly);
         });
 
         test("keys the read by the account arm of AccountOrPerson", async () => {

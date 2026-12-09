@@ -26,9 +26,10 @@
  * ```
  *
  * The read is {@link readGameSignUpRequirement} plus the lite gates, all at one
- * pinned block, and its blockers are a superset of the account read's
- * (`LiteSignUpBlocker` in `signup-types.ts`). Three of its facts are easy to
- * get wrong from the pallet docs alone:
+ * pinned block, and its blockers are the account read's and the lite ones
+ * (`LiteSignUpBlocker` in `signup-types.ts`), less `NotActivePlayer`: this is
+ * the call that seats an account with no player record. Three of its facts are
+ * easy to get wrong from the pallet docs alone:
  *
  * - **`sign_up_inner` rejects an invited sign-up whenever a `Game.Players`
  *   entry exists**, before it reads the registration, and a finished game leaves
@@ -293,6 +294,8 @@ async function readLiteSignUpRequirementAt(
                     signal,
                 },
                 snapshot,
+                // The invite seats an account with no player record: no `NotActivePlayer`.
+                "lite-invite",
             ),
             runScoreContextRead(chain, { signal, tld: options.tld }, snapshot),
             query.PeopleLite.AccountToAlias.getValue(account, at),
@@ -499,6 +502,14 @@ if (import.meta.vitest) {
                                     },
                                 },
                             },
+                            Score: {
+                                Participants: {
+                                    getValue: async (key: unknown) => {
+                                        calls.keys.participants = key;
+                                        return overrides.participant;
+                                    },
+                                },
+                            },
                         },
                     }),
                 },
@@ -547,14 +558,6 @@ if (import.meta.vitest) {
                                 calls.keys.stmtAccount = key;
                                 calls.at.stmtAccount = options;
                                 return overrides.statementAlias;
-                            },
-                        },
-                    },
-                    Score: {
-                        Participants: {
-                            getValue: async (key: unknown) => {
-                                calls.keys.participants = key;
-                                return overrides.participant;
                             },
                         },
                     },
@@ -938,6 +941,31 @@ if (import.meta.vitest) {
             expect(value.canSignUp).toBe(true);
             expect(value.canEnterDraws).toBe(true);
             expect(value.variant).toBe("Alias");
+            expect(value.blockers).toEqual([]);
+        });
+
+        test("lite-clear and newly recognized enters the draws with the Account arm", async () => {
+            // From individuality-community#270 on the chain takes either arm from this
+            // player, and the `Alias` proofs may not be buildable yet.
+            const { chain } = fakeChain({
+                binding: BOUND,
+                invited: ACCOUNT,
+                participant: {
+                    score: 10,
+                    streak: { type: "Attended", value: 1 },
+                    attendance_history: 1,
+                    reached_personhood: true,
+                    has_ever_reached_personhood: true,
+                    recognition: { type: "Recognized", value: { id: 5n, newly_recognized: true } },
+                    last_attended_game: 6,
+                },
+            });
+            const value = unwrapOk(
+                await readLiteSignUpRequirement(chain, { account: ACCOUNT, now: 1_000 }),
+            );
+
+            expect(value.canEnterDraws).toBe(true);
+            expect(value.variant).toBe("Account");
             expect(value.blockers).toEqual([]);
         });
 

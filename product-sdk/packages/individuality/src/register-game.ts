@@ -5,8 +5,8 @@
  * {@link registerForGame} runs four steps:
  *
  * 1. **Seat**: which route the player takes ({@link readGameSeat}). Already
- *    registered is success; a closed game, a player who unregistered from it or
- *    an unfunded account signs nothing.
+ *    registered is success; a closed game, a player who unregistered from it, an
+ *    unfunded account or one with no route signs nothing.
  * 2. **Bind**: on the free route with no binding yet, {@link bindGameSeat}.
  * 3. **Draws**: the prize-draw entries. They never block the sign-up: without
  *    them it goes anyway, and says why.
@@ -183,7 +183,12 @@ export type RegisterForGameOutcome =
     /** Registration is not open by the chain's clock: no game, or past its registration. */
     | { kind: "not-open"; seat: GameSeat; report: GameRegistrationReport }
     /** The deposit route, and the account cannot pay. Nothing was signed. */
-    | { kind: "unfunded"; seat: GameSeat; missing: bigint; report: GameRegistrationReport };
+    | { kind: "unfunded"; seat: GameSeat; missing: bigint; report: GameRegistrationReport }
+    /**
+     * No route: the runtime has no deposit, and the account is neither an active
+     * player nor a lite person's to seat. Nothing was signed.
+     */
+    | { kind: "ineligible"; seat: GameSeat; report: GameRegistrationReport };
 
 /**
  * Sign the player up for the running game: seat, bind, draws, sign. Fails with a
@@ -380,8 +385,11 @@ async function runRegistration(
             const outcomeAfterBind = outcomeWithoutSigning(seat);
             if (outcomeAfterBind) return outcomeAfterBind;
         }
+        if (seat.path === "ineligible") return { kind: "ineligible", seat, report };
         if (seat.path === "unfunded") {
-            return { kind: "unfunded", seat, missing: seat.required - seat.funds.free, report };
+            // `required` is `null` only without a deposit, where no seat is unfunded.
+            const missing = (seat.required ?? 0n) - seat.funds.free;
+            return { kind: "unfunded", seat, missing, report };
         }
         const route = seat.path;
         report.route = route;
@@ -679,6 +687,32 @@ if (import.meta.vitest) {
             expect(calls).toEqual([]);
         });
 
+        /** No route, as a runtime without the play deposit seats anyone but a player or a lite person. */
+        const noRoute = () =>
+            seatOf({
+                path: "ineligible",
+                required: null,
+                funds: { free: 100n, deposit: null, estimatedFee: 0n } as GameSeat["funds"],
+            });
+
+        test("an account with no route ends without signing, whatever its balance", async () => {
+            const { submit, calls } = fakeSubmit();
+            const outcome = await run(capabilities({ submit }), { seat: async () => noRoute() });
+            expect(outcome.kind).toBe("ineligible");
+            expect(outcome.report.seat).toMatchObject({ path: "ineligible" });
+            expect(outcome.report.route).toBeUndefined();
+            expect(calls).toEqual([]);
+        });
+
+        test("a registered account with no route is still success", async () => {
+            const { submit, calls } = fakeSubmit();
+            const outcome = await run(capabilities({ submit }), {
+                seat: async () => ({ ...noRoute(), registered: true }),
+            });
+            expect(outcome.kind).toBe("already-registered");
+            expect(calls).toEqual([]);
+        });
+
         test("a host that cannot list the lite keys closes only the free route", async () => {
             const { submit, calls } = fakeSubmit();
             const seat = vi.fn(async () => seatOf());
@@ -831,6 +865,23 @@ if (import.meta.vitest) {
                 refusal: "pinned-elsewhere",
             });
             expect(calls[0]!.call).toBe("sign_up_with_account");
+        });
+
+        test("a bind refused for good leaves no route on a runtime without the deposit", async () => {
+            const { submit, calls } = fakeSubmit();
+            const seats = [
+                seatOf({ path: "free", ready: false }),
+                seatOf({ path: "ineligible", required: null }),
+            ];
+            const outcome = await run(capabilities({ submit, personhood }), {
+                seat: async () => seats.shift()!,
+                bind: async () => {
+                    throw new GameSeatBindError("pinned-elsewhere", "AnotherAccountInvited", OTHER);
+                },
+            });
+            expect(outcome.kind).toBe("ineligible");
+            expect(outcome.report.bind).toMatchObject({ outcome: "refused", permanent: true });
+            expect(calls).toEqual([]);
         });
 
         test("after a refused bind, a seat that is now registered or closed signs nothing", async () => {
