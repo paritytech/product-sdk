@@ -58,6 +58,7 @@ import type {
     PeopleAirdropsRegisterChain,
     NetworkSuffixChain,
     PapiIndividualityChain,
+    ParticipantsEntry as SdkParticipantsEntry,
     PlayDepositEntry as SdkPlayDepositEntry,
     ParticipantWatchChain,
     PlayerWatchChain,
@@ -163,9 +164,12 @@ type FromPapiSatisfiesContracts = Assert<
         ? true
         : false
 >;
-// A bare block source lacks the unsafe API the player reads use.
+// A bare block source lacks the unsafe API the player and participant reads use.
 type BlockSourceFailsPlayersContract = Assert<
     PapiIndividualityChain<PaseoClient["individuality"]> extends GamePlayersChain ? false : true
+>;
+type BlockSourceFailsParticipantsContract = Assert<
+    PapiIndividualityChain<PaseoClient["individuality"]> extends IndividualityChain ? false : true
 >;
 
 // Storage is the only way either chain resolves a suffix since the re-pin, so the
@@ -673,6 +677,23 @@ type ThresholdIsNotOptional = Assert<undefined extends ThresholdValue ? false : 
 type ParticipantsValue = Awaited<ReturnType<ScoreStorage["Participants"]["getValue"]>>;
 type ParticipantsIsOptional = Assert<undefined extends ParticipantsValue ? true : false>;
 
+// `Score.Participants` is read through the unsafe API too, so the typed entry stands
+// in for it as `Game.Players`' does: the same methods, emissions and key, and a value
+// `toPersonhoodParticipant` decodes, whichever `Recognized` shape the descriptors pin.
+type PaseoParticipantsMatchUnsafeEntry = Assert<
+    ScoreStorage["Participants"] extends SdkParticipantsEntry ? true : false
+>;
+type PreviewnetParticipantsMatchUnsafeEntry = Assert<
+    PreviewnetClient["individuality"]["query"]["Score"]["Participants"] extends SdkParticipantsEntry
+        ? true
+        : false
+>;
+type DevnetParticipantsMatchUnsafeEntry = Assert<
+    DevnetClient["individuality"]["query"]["Score"]["Participants"] extends SdkParticipantsEntry
+        ? true
+        : false
+>;
+
 type PolkadotClient = Awaited<ReturnType<typeof getChainAPI<"polkadot">>>;
 type PolkadotSatisfiesConsumers = Assert<PolkadotClient extends ConsumersChain ? true : false>;
 type PolkadotHasSuffixStorage = Assert<PolkadotClient extends NetworkSuffixChain ? true : false>;
@@ -720,6 +741,10 @@ type RejectsRegistrationWithoutGame = Assert<
 type RejectsPlayerWatchWithoutGame = Assert<
     ClientWithoutGame extends PlayerWatchChain ? false : true
 >;
+type RejectsParticipantWatchWithoutScore = Assert<
+    ClientWithoutScore extends ParticipantWatchChain ? false : true
+>;
+type RejectsClaimWithoutScore = Assert<ClientWithoutScore extends ClaimChain ? false : true>;
 
 // The zero-argument `getChainAPI()` may return any environment's client, and
 // Polkadot People does not run the Game pallet, so a Game read requires an explicit network.

@@ -22,7 +22,8 @@
  * if (!req.ok || !req.value.canSignUp) return;
  *
  * // The chain picks the variant from recognition: `Account` VRFs from the
- * // signing key, or `Alias` People-ring proofs for a recognized player.
+ * // signing key, or `Alias` People-ring proofs for a recognized player. It takes
+ * // either from a newly recognized one, and the read names `Account`.
  * let airdrops;
  * if (req.value.canEnterDraws && req.value.variant === "Account") {
  *     const vrfs = await mintAccountAirdropVrfs(vrfSigner, {
@@ -85,7 +86,7 @@ import { gameAirdropEventIds } from "./airdrop-ids.js";
 import type { AirdropRegistrant } from "./airdrop-types.js";
 import type { BlockAt, FinalizedSnapshot, PersonhoodParticipant } from "./types.js";
 import { productContext } from "./contexts.js";
-import { toPersonhoodParticipant, type RawParticipant } from "./decode.js";
+import { toPersonhoodParticipant } from "./decode.js";
 import {
     normalizeChainError,
     normalizeIndividualityError,
@@ -93,9 +94,10 @@ import {
     readConstant,
 } from "./errors.js";
 import { runGameRead, type GameChain } from "./game-read.js";
+import { participantsEntry } from "./participants.js";
 import { readAt, readPinned, type PinnedChain, type ReadAt } from "./pinned.js";
 import { readPlayDeposit } from "./play-deposit.js";
-import { playerKey, type PlayerKey } from "./player-key.js";
+import { playerKey } from "./player-key.js";
 import {
     readPlayerRegistration,
     type GamePlayersChain,
@@ -140,20 +142,15 @@ export type AirdropVrfsArg =
  * The sign-up call, plus the reads that decide what it may carry. Composed with
  * {@link GameChain}, which supplies the game. Matched by hand against the paseo
  * descriptors on 2026-08-21.
+ *
+ * `Score.Participants` is read through the raw client's unsafe API, like
+ * `Game.Players`: see `participants.ts`. The typed entry is what rejects a chain
+ * without the `Score` pallet.
  */
 export interface SignUpChain<Tx = unknown> extends GamePlayersChain {
     individuality: {
         constants: { Game: { airdrop_event_id_base(): Promise<string> } };
-        query: {
-            Score: {
-                Participants: {
-                    getValue: (
-                        key: PlayerKey,
-                        options: ReadAt,
-                    ) => Promise<RawParticipant | undefined>;
-                };
-            };
-        };
+        query: { Score: { Participants: unknown } };
         tx: {
             Game: {
                 sign_up_with_account(args: {
@@ -245,15 +242,15 @@ async function readSignUpRequirementAt(
 
     const [game, rawParticipant, player] = await Promise.all([
         runGameRead(chain, { signal }, snapshot),
-        chain.individuality.query.Score.Participants.getValue(key, at),
+        participantsEntry(chain.raw.individuality).getValue(key, at),
         readPlayerRegistration(chain, key, at),
     ]);
 
     // No `Score` record onboards as `NotRecognized`, the same default
     // `validate_register_for_airdrop` takes.
-    const recognized =
-        rawParticipant !== undefined &&
-        isRecognized(toPersonhoodParticipant(rawParticipant).recognition);
+    const participant =
+        rawParticipant === undefined ? null : toPersonhoodParticipant(rawParticipant);
+    const recognized = participant !== null && isRecognized(participant.recognition);
 
     const blockers: SignUpBlocker[] = [];
     if (player === "Registered") {
@@ -307,9 +304,18 @@ async function readSignUpRequirementAt(
     // no blocker: `Alias` is mintable since runtime 3004000, and whether this
     // product's host grants it the People key is not readable from the chain.
     //
+    // A newly recognized player is the exception: People runtimes built from
+    // individuality-community#270 on take either arm from one, because
+    // `register` only queues the member key for a ring and the `Alias` proofs
+    // may not be buildable yet. `Account` is, by an account whose key mints it.
+    const accountArmToo =
+        participant?.newlyRecognized === true &&
+        registrant.tag === "Account" &&
+        (options.keyType === undefined || options.keyType === "sr25519");
+    const variant: AirdropVrfVariant = recognized && !accountArmToo ? "Alias" : "Account";
+
     // Every draw-entry blocker lives in this one chain, below the count check,
     // so none of them can name a reason for a draw that does not exist.
-    const variant: AirdropVrfVariant = recognized ? "Alias" : "Account";
     if (airdropsScheduled === 0) {
         blockers.push({ tag: "NoDrawsScheduled" });
     } else if (!recognized && registrant.tag === "Alias") {
@@ -1006,6 +1012,14 @@ if (import.meta.vitest) {
                                     },
                                 },
                             },
+                            Score: {
+                                Participants: {
+                                    getValue: async (key: unknown) => {
+                                        calls.keys.participants = key;
+                                        return overrides.participant;
+                                    },
+                                },
+                            },
                         },
                     }),
                 },
@@ -1026,14 +1040,6 @@ if (import.meta.vitest) {
                         },
                         GameSchedules: { getValue: async () => [] },
                         StoredPhaseDurations: { getValue: async () => undefined },
-                    },
-                    Score: {
-                        Participants: {
-                            getValue: async (key: unknown) => {
-                                calls.keys.participants = key;
-                                return overrides.participant;
-                            },
-                        },
                     },
                 },
                 tx: {
@@ -1062,6 +1068,12 @@ if (import.meta.vitest) {
         recognition: { type: "Recognized", value: `0x${"cc".repeat(32)}` },
         last_attended_game: 6,
     };
+
+    /** `Recognized` as People runtimes from individuality-community#270 on store it. */
+    const recognizedFrom270 = (newly_recognized: boolean) => ({
+        ...RECOGNIZED,
+        recognition: { type: "Recognized", value: { id: 5n, newly_recognized } },
+    });
 
     describe("readGameSignUpRequirement", () => {
         test("an unrecognized player in registration can sign up and enter the draws", async () => {
@@ -1199,6 +1211,48 @@ if (import.meta.vitest) {
                 }),
             );
             expect(value.blockers).toEqual([]);
+        });
+
+        test("a newly recognized player enters the draws with the Account arm", async () => {
+            // The chain takes either arm until it next sets the attendance, and the
+            // member key `register` queued may not be in a ring to prove `Alias` with.
+            const { chain } = fakeChain({ participant: recognizedFrom270(true) });
+            const value = unwrapOk(
+                await readGameSignUpRequirement(chain, { registrant, now: 1_000 }),
+            );
+
+            expect(value.variant).toBe("Account");
+            expect(value.canSignUp).toBe(true);
+            expect(value.canEnterDraws).toBe(true);
+            expect(value.blockers).toEqual([]);
+        });
+
+        test("a player recognized before the last attendance stays on the Alias arm", async () => {
+            const { chain } = fakeChain({ participant: recognizedFrom270(false) });
+            const value = unwrapOk(
+                await readGameSignUpRequirement(chain, { registrant, now: 1_000 }),
+            );
+
+            expect(value.variant).toBe("Alias");
+            expect(value.canEnterDraws).toBe(true);
+        });
+
+        test("a newly recognized player who cannot mint Account VRFs keeps the Alias arm", async () => {
+            // The chain takes `Alias` from them too, and it is the only arm they can
+            // build: no sr25519 key, or no account origin for the account arm.
+            const cases = [
+                { registrant, keyType: "ed25519" as const },
+                { registrant: { tag: "Alias" as const, alias: ALIAS } },
+            ];
+            for (const options of cases) {
+                const { chain } = fakeChain({ participant: recognizedFrom270(true) });
+                const value = unwrapOk(
+                    await readGameSignUpRequirement(chain, { ...options, now: 1_000 }),
+                );
+
+                expect(value.variant).toBe("Alias");
+                expect(value.blockers).toEqual([]);
+            }
         });
 
         test("a suspended player is not recognized, so it stays on the account path", async () => {
