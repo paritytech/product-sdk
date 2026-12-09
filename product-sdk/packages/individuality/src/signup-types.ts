@@ -12,6 +12,13 @@
  * `is_recognized()` is true only for `Recognized` and `ExternallyRecognized`, so
  * `Suspended` takes `Account`.
  *
+ * **Exception: a newly recognized player.** `Score.register` only queues the
+ * member key for a ring, so the player may not be able to build `Alias` proofs
+ * yet. From individuality-community#270 on, the chain therefore accepts either
+ * variant until the game next records their attendance. The requirement read
+ * returns `Account` for this player, or `Alias` if they cannot mint `Account`
+ * VRFs.
+ *
  * **`Alias` is a People-ring proof per draw.** Since People runtime 3004000 the
  * chain verifies it in the product context
  * `blake2b_256("product/" ++ product_name ++ "." ++ tld ++ "/" ++ event_id)`
@@ -27,9 +34,13 @@
 import type { GamePhase } from "./game-types.js";
 import type { FinalizedSnapshot } from "./types.js";
 
-/** Which variant the chain demands of this player. Read it, never choose it. */
+/**
+ * Which variant this player enters the draws with: the one the chain demands,
+ * or `Account` for a newly recognized player, from whom it takes either. Read it,
+ * never choose it.
+ */
 export type AirdropVrfVariant =
-    /** Not recognized: sr25519 VRFs from the signing account's own key. */
+    /** Not recognized, or newly recognized: sr25519 VRFs from the signing account's own key. */
     | "Account"
     /** Recognized: People-ring membership proofs, one per draw. See the module doc. */
     | "Alias";

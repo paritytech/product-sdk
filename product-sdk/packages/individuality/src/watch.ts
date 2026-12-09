@@ -28,6 +28,7 @@ import { toPersonhoodParticipant, type RawParticipant } from "./decode.js";
 import { normalizeIndividualityError, ProductIndividualityError } from "./errors.js";
 import { toCurrentGame, type RawGameInfo } from "./game-decode.js";
 import type { CurrentGame } from "./game-types.js";
+import { participantsEntry } from "./participants.js";
 import type { PlayerKey } from "./player-key.js";
 import {
     playersEntry,
@@ -78,18 +79,8 @@ export interface PlayerWatchChain {
 }
 
 export interface ParticipantWatchChain {
-    individuality: {
-        query: {
-            Score: {
-                Participants: {
-                    watchValue: (
-                        key: PlayerKey,
-                        options: WatchAt,
-                    ) => WatchedValue<RawParticipant | undefined>;
-                };
-            };
-        };
-    };
+    individuality: { query: { Score: { Participants: unknown } } };
+    raw: { individuality: UnsafeApiClient };
 }
 
 /** Options for {@link watchPlayer} and {@link watchParticipant}. */
@@ -141,7 +132,7 @@ export function watchParticipant(
     onError: WatchErrorHandler,
 ): () => void {
     return watch(
-        chain.individuality.query.Score.Participants.watchValue(options.player, { at: "best" }),
+        participantsEntry(chain.raw.individuality).watchValue(options.player, { at: "best" }),
         (raw) => (raw === undefined ? null : toPersonhoodParticipant(raw)),
         onValue,
         onError,
@@ -237,14 +228,7 @@ if (import.meta.vitest) {
                         },
                         Players: {},
                     },
-                    Score: {
-                        Participants: {
-                            watchValue: (key, options) => {
-                                calls.push(["Participants", key, options]);
-                                return participants.value;
-                            },
-                        },
-                    },
+                    Score: { Participants: {} },
                 },
             },
             raw: {
@@ -256,6 +240,14 @@ if (import.meta.vitest) {
                                     watchValue: (key: PlayerKey, options: WatchAt) => {
                                         calls.push(["Players", key, options]);
                                         return players.value;
+                                    },
+                                },
+                            },
+                            Score: {
+                                Participants: {
+                                    watchValue: (key: PlayerKey, options: WatchAt) => {
+                                        calls.push(["Participants", key, options]);
+                                        return participants.value;
                                     },
                                 },
                             },
@@ -444,6 +436,35 @@ if (import.meta.vitest) {
                 block(12),
             );
             expect(onValue.mock.calls.map(([value]) => value?.score)).toEqual([4, 5]);
+        });
+
+        const recognized = (value: RawParticipant["recognition"]["value"]) =>
+            rawParticipant({ recognition: { type: "Recognized", value } });
+
+        test("follows a runtime upgrade to the recognition struct", () => {
+            const { chain, participants } = fakeChain();
+            const onValue = vi.fn();
+            watchParticipant(chain, { player: PLAYER }, onValue, vi.fn());
+            participants.emit(recognized(1n));
+            // What the new runtime's migration writes for the same participant: not a change.
+            participants.emit(recognized({ id: 1n, newly_recognized: false }), block(11));
+            expect(onValue.mock.calls.map(([value]) => value?.recognition)).toEqual(["Recognized"]);
+        });
+
+        test("delivers a registration as newly recognized, until the next attendance", () => {
+            const { chain, participants } = fakeChain();
+            const onValue = vi.fn();
+            watchParticipant(chain, { player: PLAYER }, onValue, vi.fn());
+            participants.emit(rawParticipant());
+            participants.emit(recognized({ id: 1n, newly_recognized: true }), block(11));
+            participants.emit(recognized({ id: 1n, newly_recognized: false }), block(12));
+            expect(
+                onValue.mock.calls.map(([value]) => [value?.recognition, value?.newlyRecognized]),
+            ).toEqual([
+                ["NotRecognized", false],
+                ["Recognized", true],
+                ["Recognized", false],
+            ]);
         });
 
         test("sends an unknown recognition to onError", () => {
