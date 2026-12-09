@@ -69,6 +69,14 @@ export type SignUpBlocker =
     /** `Game.Players[who]` is `Unregistered` → `Game.UnregisteredFromGame`, until the game ends. */
     | { tag: "UnregisteredFromGame" }
     /**
+     * No `Game.Players[who]` for an account, on a runtime without the play deposit
+     * (People runtimes from individuality-community#284 on) → `Game.NotActivePlayer`.
+     * `sign_up_with_account` takes an active player only there: a new or archived
+     * account signs up as a lite person, with `signUpWithLiteInviteTx`. Never in
+     * the lite read, whose call is the one that seats such an account.
+     */
+    | { tag: "NotActivePlayer" }
+    /**
      * Draws only. The account arm needs an account origin, the alias arm needs
      * recognition, so an unrecognized person satisfies neither. They can sign up.
      */

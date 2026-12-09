@@ -259,6 +259,11 @@ export type {
     UnsafeApiClient,
 } from "./players.js";
 
+// `Game.PlayDepositAmount` is gone from People runtimes built from
+// individuality-community#284 on, so the sign-up funds read it through the raw client's
+// unsafe API and report no deposit where the runtime has none.
+export type { PlayDepositChain, PlayDepositEntry } from "./play-deposit.js";
+
 // Best-block subscriptions over the same decoders as the pinned reads, for a UI that
 // follows the game live. Each returns its stop function and reports errors to `onError`.
 export { watchCurrentGame, watchParticipant, watchPlayer } from "./watch.js";
