@@ -235,6 +235,10 @@ Two traps the compiler cannot catch, both verified against the committed metadat
 
 Unknown `streak` or `recognition` variants throw `IndividualityDecodeError` rather than mapping to something plausible — the pallet is under active development, and a variant added by a runtime upgrade should fail loudly.
 
+> **`Score.Participants` IS READ THROUGH THE RAW CLIENT.** People runtimes from individuality-community#270 on store `Recognized { id, newly_recognized }` where older ones store `Recognized(id)`, and PAPI's typed API rejects either descriptor against the other runtime. `IndividualityChain`, `RegistrationEligibilityChain`, `ClaimChain`, `SignUpChain` and `ParticipantWatchChain` therefore read it through `raw.individuality.getUnsafeApi()`, and `toPersonhoodParticipant` decodes both shapes. `fromPapi(client, api)` and `@parity/product-sdk-chain-client` both put the `PolkadotClient` there; a chain built by hand needs it too.
+
+`PersonhoodParticipant.newlyRecognized` is that flag: `true` from the player's `Score.register` until the game next sets their attendance, and always `false` on an older runtime. It matters at game sign-up, below.
+
 ## Error Handling
 
 ```ts
@@ -403,13 +407,17 @@ await submitAndWatch(
 
 > **PASEO ONLY, AND DEVNET FAILS SILENTLY.** Devnet's call takes `airdrop`, singular, where paseo takes `airdrops`. PAPI encodes the object it is handed, so on devnet `airdrops` drops to `undefined` and the player signs up entering **no draw at all**, with no error on any channel. The umbrella contract test asserts a devnet client fails `GameChain & SignUpChain` so a re-pin breaks a build rather than a product.
 
+> **`sign_up_with_account` SEATS A NEW ACCOUNT ONLY WHERE THE RUNTIME HAS A DEPOSIT.** People runtimes before individuality-community#284 hold `Game.PlayDepositAmount` from a new or archived account. Later ones have no deposit, no invite tickets and no `Game.PlayDepositAmount`: the call takes an **active player** only (a `Game.Players` record exists) and refuses anyone else with `Game.NotActivePlayer`. A new or archived account signs up as a lite person with `signUpWithLiteInviteTx`, or as a full person with `sign_up_with_alias`. `readGameSignUpRequirement` names `NotActivePlayer` for an account registrant the call would refuse, and `readSignUpFunds` returns `deposit: null` on such a runtime; both read the entry through `raw.individuality.getUnsafeApi()`, so they answer with any descriptors.
+
 > **THE VARIANT IS NOT YOURS TO PICK.** The chain reads `Score` recognition and rejects the other with `InvalidAirdropVrfVariantForRecognition`: not recognized takes `Account`, recognized takes `Alias`. `is_recognized()` covers only `Recognized` and `ExternallyRecognized`, so a **`Suspended` player takes the account path**. Recognition is only half the gate: the account arm also destructures the origin, so a **person** who is not recognized satisfies neither arm and cannot enter any draw.
+
+> **A NEWLY RECOGNIZED PLAYER STILL ENTERS WITH `Account`.** `Score.register` only queues the member key for a ring, so right after it the player cannot build the `Alias` proofs. People runtimes from individuality-community#270 on therefore take either variant from a player whose `newlyRecognized` is set, until the game next sets their attendance. The requirement read names `Account` for them, and `registerForGame` signs VRF tickets accordingly. It names `Alias` only for a newly recognized player who cannot mint `Account` VRFs: an alias registrant, or a `keyType` other than `sr25519`. On an older runtime nobody is newly recognized, and a just-registered player gets `Alias` as before.
 
 > **A RECOGNIZED PLAYER ENTERS WITH PEOPLE-RING PROOFS, AND THE HOST DECIDES WHO MAY MINT THEM.** Since People runtime 3004000 the chain verifies each `Alias` proof in the product context `blake2b_256("product/" ++ product_name ++ "." ++ tld ++ "/" ++ event_id)`, `Game.product_name` being `dim2`, which is exactly what a host mints for `createRingVRFProof(peopleKey, { productId: "dim2.<tld>", suffix: Raw(eventId) }, peopleRing(genesis), message)`. `mintAliasAirdropVrfs` drives that: it signs the registration entry (`1u8 ++ account_id`, or `0u8 ++ alias`), checks the returned context against the one computed offline, and refuses proofs that disagree on `ring_index`/`revision`, since the arm carries one pair for all draws. The People member key belongs to `peopl.<tld>`; a product that is not the personhood product needs that product's manifest grant, and the host refuses a caller without one. No chain read sees that, so there is no blocker for it: the refusal arrives from the mint, on the `err` channel. Spell `productId` lower case, exactly; the chain hashes the raw string. (Before 3004000 the context was a static prefix no host could mint, and `AliasVrfsUnavailable` said so; that tag is gone.)
 
 > **`sign_up_with_alias` STILL CANNOT BE ASSEMBLED.** Its `sig`, the statement-account proof, is a bare `blake2_256` hash, and the signer factories' `signBytes` (`signRaw`) `<Bytes>`-wraps it. `accounts.signRawUnwatermarkedDeprecated(account, data)` and its `…WithLegacyAccount` twin sign the bytes unwrapped — that is the escape hatch People chain's `Resources.register_person` uses, and it needs a host on `@parity/truapi` 0.16.0+ — but `withAsPerson` only gives the origin, and that `sig` argument still has no source here. The example in the write section shows the origin, not a working flow.
 
-The eight reasons a sign-up or its draw entry can be blocked:
+The nine reasons a sign-up or its draw entry can be blocked:
 
 | Tag | Means |
 |---|---|
@@ -418,11 +426,12 @@ The eight reasons a sign-up or its draw entry can be blocked:
 | `RegistrationEnded` | Past `registrationEnds`, still in the phase: the offchain worker moves phases on its own schedule |
 | `AlreadyRegistered` | `Game.Players[who]` is `Registered` |
 | `UnregisteredFromGame` | `Game.Players[who]` is `Unregistered`: the player left this game, and cannot sign up again until it ends |
+| `NotActivePlayer` | No `Game.Players[who]` for an account, on a runtime without the play deposit: `sign_up_with_account` takes an active player only there. Never in the lite read, whose call seats exactly that account |
 | `AccountVrfsNeedAnAccount` | Draws only. A person who is not recognized: the account arm needs an account origin, the alias arm needs recognition, so the chain takes neither |
 | `NoDrawsScheduled` | Draws only. Nothing scheduled, so anything but `None` fails the count check |
 | `NotSr25519` | Draws only, and only if you passed `keyType` and the variant is `Account`. Another scheme cannot mint `Account` VRFs; the `Alias` arm's proofs come from the People key, so the account's scheme does not matter there |
 
-The first five stop the extrinsic; the last three stop only the draw entry. `canSignUp` and `canEnterDraws` are the split.
+The first six stop the extrinsic; the last three stop only the draw entry. `canSignUp` and `canEnterDraws` are the split.
 
 ### Sign-Up Gotchas
 
@@ -462,13 +471,14 @@ switch (outcome.value.kind) {
   case "unregistered-from-game": // left this game with `Game.unregister`: no sign-up until it ends
   case "not-open":               // no game, or past registration, by the chain's clock
   case "unfunded":               // deposit route, `missing` short
+  case "ineligible":             // no deposit on this runtime, and neither an active player nor a lite person
 }
 ```
 
 | Step | What runs | Notes |
 |---|---|---|
-| Seat | `readGameSeat`: `readLiteSignUpRequirement` + `readSignUpFunds` at best, judged by `Timestamp.Now`, folded by `deriveSeat` | Route `returning`, `free`, `deposit` or `unfunded`. Show it with `readGameSeat` alone |
-| Bind | `bindGameSeat`: a current binding resolves at once, and a stale one is bound again with a fresh proof (`registerForGame` never binds a stale one: the sign-up's revised leg re-points it); a lite person's own account, a binding in another context, a pinned seat or an underivable context are refused before any proof; otherwise `buildLiteAliasBindTx`, the `Game.LiteInvites` pin check, a raw submit | `AliasAccountAlreadySet` counts as bound. A bind no block holds after `timeoutMs` (120 s) fails with `Timeout` and `landingUnknown`. A permanent refusal seats the player on the account route instead |
+| Seat | `readGameSeat`: `readLiteSignUpRequirement` + `readSignUpFunds` at best, judged by `Timestamp.Now`, folded by `deriveSeat` | Route `returning`, `free` or `deposit`, or why there is none: `unfunded`, or `ineligible` on a runtime without the deposit (`funds.deposit` and `required` are `null` there), where only an active player or a lite person has a route. Show it with `readGameSeat` alone |
+| Bind | `bindGameSeat`: a current binding resolves at once, and a stale one is bound again with a fresh proof (`registerForGame` never binds a stale one: the sign-up's revised leg re-points it); a lite person's own account, a binding in another context, a pinned seat or an underivable context are refused before any proof; otherwise `buildLiteAliasBindTx`, the `Game.LiteInvites` pin check, a raw submit | `AliasAccountAlreadySet` counts as bound. A bind no block holds after `timeoutMs` (120 s) fails with `Timeout` and `landingUnknown`. A permanent refusal seats the player on the account route instead, which a runtime without the deposit has only for an active player: anyone else ends `ineligible` |
 | Draws | The requirement's `eventIds` and `airdropsScheduled`, each draw's status decoded with `statusTag`/`airdropPhase` at best; waits a block at a time for a draw not open yet, never into the last 15 s of registration | A refused ticket or proof is not asked for again: the sign-up goes without it, and `DrawOutcome.kind` says why |
 | Sign | `signUpWithLiteInviteTx` under `withLiteAlias` (`AliasWithAccountRevised` on a stale binding), or `signUpWithAccountTx` under `withScoreParticipant` / plain, handed to `submit` | Resolves at the best block by default, as `tx` does; pass `waitFor: "finalized"` when the answer must not be undone. `AlreadyRegistered` from the chain is success |
 

@@ -1,13 +1,17 @@
 name: "product-sdk: Changeset location"
 
-# A subdirectory of `.changeset/` never ships (@changesets/read does a
-# non-recursive readdir) but is read as a legacy v1 changeset: `changeset
-# version` throws ENOENT on the missing `sub/changes.md`, breaking every
-# release until someone deletes it -- or publishes the directory unreviewed,
-# if `changes.md` and `changes.json` are both in it.
+# Fails a PR that changes a published package without adding a changeset, and
+# a changeset the release doesn't read:
 #
-# A changeset added to `pending-changesets/`, by a PR opened before that
-# directory was removed, is never released.
+# - A subdirectory of `.changeset/` never ships (@changesets/read does a
+#   non-recursive readdir) but is read as a legacy v1 changeset: `changeset
+#   version` throws ENOENT on the missing `sub/changes.md`, breaking every
+#   release until someone deletes it -- or publishes the directory unreviewed,
+#   if `changes.md` and `changes.json` are both in it.
+# - `pending-changesets/` was removed, and the release doesn't read it.
+#
+# The job name predates the changeset requirement; the `main` ruleset requires
+# the check by that name.
 #
 # Deliberately NOT path-filtered on `product-sdk/**` like the other workflows:
 # a filtered workflow reports no status on PRs that don't match, which leaves a
@@ -40,8 +44,10 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           mapfile -t offenders < <(
-            git diff --no-renames --name-only --diff-filter=A "$BASE_SHA"...HEAD -- \
-              'product-sdk/.changeset/*/*' 'product-sdk/pending-changesets/*' | sort
+            {
+              git diff --no-renames --name-only --diff-filter=A "$BASE_SHA"...HEAD -- 'product-sdk/.changeset/*/*'
+              git ls-files -- 'product-sdk/pending-changesets/*'
+            } | sort -u
           )
           [ ${#offenders[@]} -eq 0 ] && exit 0
 
@@ -56,3 +62,52 @@ jobs:
           done
           echo "Changesets go directly in product-sdk/.changeset/. See product-sdk/RELEASES.md#authoring-a-changeset"
           exit 1
+
+      # The Version Packages PR consumes the changesets, so it never adds one.
+      - name: Decide whether the PR changes a package
+        id: packages
+        if: >-
+          !(github.head_ref == 'changeset-release/main'
+          && github.event.pull_request.head.repo.full_name == github.repository)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet "$BASE_SHA"...HEAD -- product-sdk/packages product-sdk/pnpm-workspace.yaml; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093 # v6
+        if: steps.packages.outputs.changed == 'true'
+        with:
+          version: 10
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: steps.packages.outputs.changed == 'true'
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: product-sdk/pnpm-lock.yaml
+
+      - if: steps.packages.outputs.changed == 'true'
+        run: pnpm install --frozen-lockfile
+        working-directory: product-sdk
+
+      - name: Require a changeset
+        if: steps.packages.outputs.changed == 'true'
+        working-directory: product-sdk
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          pnpm changeset status --since="$BASE_SHA" || {
+            echo "::error::changeset status failed, see its log above: a package changed without a changeset, or a changeset is invalid. Add one with \`pnpm changeset\`, or \`pnpm changeset --empty\` when the change doesn't need release notes. See product-sdk/RELEASES.md#when-does-a-pr-need-a-changeset"
+            exit 1
+          }
+          # The catalog sets the published packages' dependency ranges, and
+          # changeset status doesn't attribute a root file to any package.
+          if ! git diff --quiet "$BASE_SHA"...HEAD -- pnpm-workspace.yaml \
+            && git diff --quiet --diff-filter=A "$BASE_SHA"...HEAD -- '.changeset/*.md'; then
+            echo "::error file=product-sdk/pnpm-workspace.yaml,line=1::This PR changes pnpm-workspace.yaml without a changeset. Add one for the packages whose catalog dependencies changed, or \`pnpm changeset --empty\` when none did."
+            exit 1
+          fi

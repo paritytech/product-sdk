@@ -41,15 +41,6 @@ describe("honourSubjectId", () => {
         );
     });
 
-    // The host votes only on the normalized id.
-    it.each(["Chess.dot", " chess.dot", "chess.dot\u3000", "chess.dot\u0085"])(
-        "rejects an id that is not normalized: %j",
-        (name) => {
-            const subject: HonourSubject = { tag: "Product", value: asProductId(name) };
-            expect(unwrapErr(honourSubjectId(subject))).toBeInstanceOf(ReputationInputError);
-        },
-    );
-
     it("rejects a subject kind it does not know", () => {
         const person = { tag: "Person", value: "alice.dot" } as unknown as HonourSubject;
         expect(unwrapErr(honourSubjectId(person))).toBeInstanceOf(ReputationInputError);

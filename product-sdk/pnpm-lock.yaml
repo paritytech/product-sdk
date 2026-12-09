@@ -646,6 +646,12 @@ importers:
       '@parity/trinity-stack':
         specifier: 'catalog:'
         version: 0.4.0
+      '@polkadot-api/metadata-builders':
+        specifier: 'catalog:'
+        version: 0.15.2
+      '@polkadot-api/substrate-bindings':
+        specifier: 'catalog:'
+        version: 0.21.2
       typescript:
         specifier: ^5.8.3
         version: 5.9.3
