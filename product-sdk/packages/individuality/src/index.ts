@@ -259,6 +259,10 @@ export type {
     UnsafeApiClient,
 } from "./players.js";
 
+// `Score.Participants` changed shape across People runtimes too, and is read the same
+// way. `toPersonhoodParticipant` decodes either shape.
+export type { ParticipantsEntry, ScoreParticipantsChain } from "./participants.js";
+
 // Best-block subscriptions over the same decoders as the pinned reads, for a UI that
 // follows the game live. Each returns its stop function and reports errors to `onError`.
 export { watchCurrentGame, watchParticipant, watchPlayer } from "./watch.js";

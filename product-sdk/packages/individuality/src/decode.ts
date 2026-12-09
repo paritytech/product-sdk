@@ -72,15 +72,18 @@ export interface RawStreak {
 }
 
 /**
- * The raw `recognition` enum as PAPI decodes it:
- * `Enum<{ ExternallyRecognized; NotRecognized; Suspended: bigint; Recognized: bigint }>`.
+ * The raw `recognition` enum as PAPI decodes it, in both shapes the People
+ * runtimes store:
+ * `Enum<{ ExternallyRecognized; NotRecognized; Suspended: bigint; Recognized: bigint }>`,
+ * and `Recognized: { id: bigint; newly_recognized: boolean }` from
+ * individuality-community#270 on.
  *
- * The payload is a revision id on two of the four variants and absent on the
- * other two. The domain does not carry it.
+ * `Suspended` and `Recognized` carry a personal id and the other two carry
+ * nothing. The domain keeps only `newly_recognized`.
  */
 export interface RawRecognition {
     type: string;
-    value?: bigint;
+    value?: bigint | { id: bigint; newly_recognized: boolean };
 }
 
 /**
@@ -133,10 +136,19 @@ function recognitionTag(type: string): PersonhoodParticipant["recognition"] {
 }
 
 /**
+ * `newly_recognized` of a `Recognized` participant. A runtime from before
+ * individuality-community#270 stores no flag, which reads as `false`: the value
+ * that runtime's migration writes for every participant it finds recognized.
+ */
+function isNewlyRecognized({ type, value }: RawRecognition): boolean {
+    return type === "Recognized" && typeof value === "object" && value.newly_recognized === true;
+}
+
+/**
  * Map a raw PAPI participant to the domain shape the derivation consumes.
  *
- * The recognition payload (a revision id) is discarded, the game-economy fields
- * are dropped, and a missing `last_attended_game` becomes `null` rather than
+ * The recognition's personal id is discarded, the game-economy fields are
+ * dropped, and a missing `last_attended_game` becomes `null` rather than
  * `undefined` so the domain type has one absent value, not two.
  */
 export function toPersonhoodParticipant(raw: RawParticipant): PersonhoodParticipant {
@@ -149,6 +161,7 @@ export function toPersonhoodParticipant(raw: RawParticipant): PersonhoodParticip
         reachedPersonhood: raw.reached_personhood,
         hasEverReachedPersonhood: raw.has_ever_reached_personhood,
         recognition: recognitionTag(raw.recognition.type),
+        newlyRecognized: isNewlyRecognized(raw.recognition),
         lastAttendedGame: raw.last_attended_game ?? null,
     };
 }
@@ -230,6 +243,7 @@ if (import.meta.vitest) {
                 reachedPersonhood: true,
                 hasEverReachedPersonhood: true,
                 recognition: "Recognized",
+                newlyRecognized: false,
                 lastAttendedGame: 7_777,
             });
         });
@@ -259,6 +273,32 @@ if (import.meta.vitest) {
                 expect(toPersonhoodParticipant(rawParticipant({ recognition }))).toEqual(
                     expect.objectContaining({ recognition: expected }),
                 );
+            }
+        });
+
+        test("reads Recognized in the shape either runtime stores", () => {
+            // individuality-community#270 turned the personal id into `{ id, newly_recognized }`.
+            const cases: Array<[RawRecognition, boolean]> = [
+                [{ type: "Recognized", value: 5n }, false],
+                [{ type: "Recognized", value: { id: 5n, newly_recognized: false } }, false],
+                [{ type: "Recognized", value: { id: 5n, newly_recognized: true } }, true],
+            ];
+            for (const [recognition, newlyRecognized] of cases) {
+                expect(toPersonhoodParticipant(rawParticipant({ recognition }))).toEqual(
+                    expect.objectContaining({ recognition: "Recognized", newlyRecognized }),
+                );
+            }
+        });
+
+        test("only a Recognized participant is newly recognized", () => {
+            for (const recognition of [
+                { type: "ExternallyRecognized" },
+                { type: "NotRecognized" },
+                { type: "Suspended", value: 9n },
+            ]) {
+                expect(
+                    toPersonhoodParticipant(rawParticipant({ recognition })).newlyRecognized,
+                ).toBe(false);
             }
         });
 
