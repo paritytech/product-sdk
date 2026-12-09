@@ -72,7 +72,9 @@
  *
  * THE DISPATCH FEE IS PRICED ON THE PROGRAM THAT GOES OUT. The fee grows with the transaction's
  * length, so a probe can price it short. The submit prices the program it sends and
- * builds it again when the figure moved.
+ * builds it again when the figure moved. On the tiers that pay it in the deposit asset the fee's
+ * margin stays on the account while the rest still covers the target (`convertibleOf`), so a
+ * charge a little above the price is paid from the margin.
  *
  * A TRAP IS FOUND FROM STORAGE. The program names the account as the claimer of whatever it
  * leaves in People's holding. While the submit is in a block and People shows nothing arrived,
@@ -98,6 +100,7 @@ import {
     CashConversionError,
     CashConversionInputError,
     FundingHeldError,
+    FundingPriceError,
     FundingShortfallError,
     FundingTrappedError,
     ProgramRejectedError,
@@ -505,6 +508,11 @@ export interface TickInput {
      */
     claimRegistered?: boolean;
     now: () => number;
+    /**
+     * Whether the conversion may still go out. Asked right before anything of the submit is
+     * recorded, so a run stopped during the tick sends nothing and leaves no submit to settle.
+     */
+    maySubmit?: () => boolean;
     /** The submit's hash and block, reported at inclusion. */
     onTx?: (info: { txHash: string; block: number }) => void;
     /** Runs right before the broadcast, once `state` holds what a tick that never hears the answer needs. */
@@ -580,6 +588,9 @@ async function submitConversion(
         throw new CashConversionError(
             `${what} not sent: the nonce moved during the tick, an earlier submit landed`,
         );
+    }
+    if (input.maySubmit?.() === false) {
+        throw new CashConversionError(`${what} not sent: the run was stopped during the tick`);
     }
     state.nonceAtSubmit = nonce;
     state.peopleAtXcm = balances.cashOnPeople;
@@ -720,8 +731,11 @@ async function settleInclusion(
     state.inclusionHash = null;
 }
 
-/** What the gate found: the deposit the conversion needs, and the fees it priced on the way, if it got that far. */
-type Gate = { depositNeeded: bigint; fees: AssetLegFees | null };
+/**
+ * What the gate found: the deposit the conversion needs, what of the deposit asset the target
+ * alone takes, and the fees it priced on the way, if it got that far.
+ */
+type Gate = { depositNeeded: bigint; forTarget: bigint; fees: AssetLegFees | null };
 
 /**
  * The conversion gate: the deposit the conversion needs right now to land `buyNow`. A deposit
@@ -747,7 +761,11 @@ async function gateOf(
             quoteExactOut(api, NATIVE, network.cash.location, buyNow),
             "pool quote",
         );
-        return { depositNeeded: nativeNeeded + terms.keepNativeForFees, fees: null };
+        return {
+            depositNeeded: nativeNeeded + terms.keepNativeForFees,
+            forTarget: nativeNeeded,
+            fees: null,
+        };
     }
     const frozen = owedWhole ? terms.quotedDeposit : undefined;
     // At the magnitude the program will carry: everything the account holds.
@@ -761,25 +779,37 @@ async function gateOf(
         dryRunFrom: input.address,
     };
     if (route.tier === "dotusd") {
-        if (balances.deposit < buyNow) return { depositNeeded: buyNow, fees: null };
+        if (balances.deposit < buyNow) {
+            return { depositNeeded: buyNow, forTarget: buyNow, fees: null };
+        }
         const fees = await read(
             estimateDotUsdProgramFees({ ...probe, depositUnderlying: balances.deposit }),
             "dotUSD program fee estimate",
         );
-        return { depositNeeded: frozen ?? assetDepositNeeded(buyNow, fees), fees };
+        return {
+            depositNeeded: frozen ?? assetDepositNeeded(buyNow, fees),
+            forTarget: buyNow,
+            fees,
+        };
     }
     if (route.tier === "psm") {
         const floor = sizePsmMint(buyNow, route).externalIn;
-        if (balances.deposit < floor) return { depositNeeded: floor, fees: null };
+        if (balances.deposit < floor) return { depositNeeded: floor, forTarget: floor, fees: null };
         const fees = await read(
             estimatePsmBatchFees({ ...probe, route, depositExternal: balances.deposit }),
             "psm batch fee estimate",
         );
-        return { depositNeeded: frozen ?? psmDepositNeeded(buyNow, route, fees), fees };
+        return {
+            depositNeeded: frozen ?? psmDepositNeeded(buyNow, route, fees),
+            forTarget: floor,
+            fees,
+        };
     }
     const asset = assetOf(route);
     const quote = await read(quoteAssetForCash(api, network, asset, buyNow), "asset pool quote");
-    if (balances.deposit < quote.assetIn) return { depositNeeded: quote.assetIn, fees: null };
+    if (balances.deposit < quote.assetIn) {
+        return { depositNeeded: quote.assetIn, forTarget: quote.assetIn, fees: null };
+    }
     const fees = await read(
         estimateAssetProgramFees({
             ...probe,
@@ -790,7 +820,11 @@ async function gateOf(
         }),
         "asset program fee estimate",
     );
-    return { depositNeeded: frozen ?? assetDepositNeeded(quote.assetIn, fees), fees };
+    return {
+        depositNeeded: frozen ?? assetDepositNeeded(quote.assetIn, fees),
+        forTarget: quote.assetIn,
+        fees,
+    };
 }
 
 /** The asset an asset-fed pool route is fed with. The tick has checked the terms against the route by now. */
@@ -810,6 +844,8 @@ interface Conversion {
     balances: FundingBalances;
     /** The CASH to buy: what People still lacks of the target, and the buffer. */
     buyNow: bigint;
+    /** What of the deposit asset `buyNow` alone takes, as the gate priced it. */
+    forTarget: bigint;
     earmark: bigint;
 }
 
@@ -855,7 +891,7 @@ function pricedBy<Quote>(quote: Quote | null): Quote {
 /** A quote under the target would fail the whole program and cost a dispatch fee, so it waits for the next tick instead. */
 function clearingTarget(cashOut: bigint, buyNow: bigint): bigint {
     if (cashOut < buyNow) {
-        throw new CashConversionError(
+        throw new FundingPriceError(
             `pool quote ${cashOut} for the spend is below the target ${buyNow}; waiting for the price`,
         );
     }
@@ -931,17 +967,17 @@ async function swapThroughNativePool(conversion: Conversion): Promise<void> {
 }
 
 /**
- * The pool tier fed with an asset: everything the dispatch fee and what is held back leave, through
- * both pools. The program is built with the gate's dispatch figure, then priced itself and built
- * again if the fee moved: the amounts shift by the difference and keep their length, so once is
- * enough.
+ * The pool tier fed with an asset: everything the dispatch fee with its margin and what is held
+ * back leave, through both pools. The program is built with the gate's dispatch figure, then
+ * priced itself and built again if the fee moved: the amounts shift by the difference and keep
+ * their length, so once is enough.
  */
 async function swapThroughAssetPool(
     conversion: Conversion,
     route: AssetPoolRoute,
     fees: AssetLegFees,
 ): Promise<void> {
-    const { input, balances, buyNow, earmark } = conversion;
+    const { input, balances, buyNow, forTarget, earmark } = conversion;
     const { api, network } = input;
     const read = reader(input);
     const asset = route.external;
@@ -953,6 +989,7 @@ async function swapThroughAssetPool(
             deposit: balances.deposit,
             dispatchFee,
             heldBack: fees.heldBackExternal,
+            needed: forTarget,
         });
         const quoted = pricedBy(
             await read(quoteCashForAsset(api, network, asset, spend), "pool quotes"),
@@ -987,11 +1024,11 @@ async function swapThroughAssetPool(
 }
 
 /**
- * The dotUSD tier: send everything the dispatch fee and what is held back leave. Nothing is
- * exchanged, so there is no quote to take and no price to wait for.
+ * The dotUSD tier: send everything the dispatch fee with its margin and what is held back leave.
+ * Nothing is exchanged, so there is no quote to take and no price to wait for.
  */
 async function sendDotUsd(conversion: Conversion, fees: AssetLegFees): Promise<void> {
-    const { input, balances, earmark } = conversion;
+    const { input, balances, forTarget, earmark } = conversion;
     const { api, network } = input;
     const cash = network.cash.location;
     const what = "dotUSD program";
@@ -1001,6 +1038,7 @@ async function sendDotUsd(conversion: Conversion, fees: AssetLegFees): Promise<v
             deposit: balances.deposit,
             dispatchFee,
             heldBack: fees.heldBackExternal,
+            needed: forTarget,
         });
         return buildDotUsdFundingProgram({
             withdrawUnderlying: send + fees.feeAllowanceExternal,
@@ -1024,17 +1062,17 @@ async function sendDotUsd(conversion: Conversion, fees: AssetLegFees): Promise<v
 }
 
 /**
- * The PSM tier: mint everything the dispatch fee and what is held back leave and send the CASH, in
- * one batch, after the dry run of the whole batch. A refusal by the PSM surfaces at the dry run,
- * with nothing spent, and counts towards the hold; every other failure is the next tick's to
- * retry.
+ * The PSM tier: mint everything the dispatch fee with its margin and what is held back leave and
+ * send the CASH, in one batch, after the dry run of the whole batch. A refusal by the PSM surfaces
+ * at the dry run, with nothing spent, and counts towards the hold; every other failure is the
+ * next tick's to retry.
  */
 async function mintThroughPsm(
     conversion: Conversion,
     route: PsmRoute,
     fees: AssetLegFees,
 ): Promise<void> {
-    const { input, state, balances, earmark } = conversion;
+    const { input, state, balances, forTarget, earmark } = conversion;
     const { api, network } = input;
     const what = "psm batch";
     const refused = (dispatchError: unknown) => {
@@ -1055,6 +1093,7 @@ async function mintThroughPsm(
             deposit: balances.deposit,
             dispatchFee,
             heldBack: fees.heldBackExternal,
+            needed: forTarget,
         });
         return buildPsmBatch(api, {
             route,
@@ -1225,7 +1264,7 @@ async function tick(input: TickInput, state: TickState): Promise<TickOutcome> {
     const earmark = destinationEarmark(buyNow, terms.remoteFeeBuffer);
     const gate: Gate = needsGate
         ? await gateOf(input, balances, buyNow, buyNow === buyAmount, earmark)
-        : { depositNeeded: 0n, fees: null };
+        : { depositNeeded: 0n, forTarget: 0n, fees: null };
 
     if (!state.xcmSubmitted && state.nonceAtSubmit !== null) {
         await settleLostSubmit(input, state, balances, gate.depositNeeded, state.nonceAtSubmit);
@@ -1250,7 +1289,14 @@ async function tick(input: TickInput, state: TickState): Promise<TickOutcome> {
     }
     if (effective !== "convert") return { step: effective, balances, submitted: false };
 
-    const conversion: Conversion = { input, state, balances, buyNow, earmark };
+    const conversion: Conversion = {
+        input,
+        state,
+        balances,
+        buyNow,
+        forTarget: gate.forTarget,
+        earmark,
+    };
     if (route.tier === "dotusd") {
         await sendDotUsd(conversion, pricedFees(gate, "dotUSD"));
     } else if (route.tier === "psm") {

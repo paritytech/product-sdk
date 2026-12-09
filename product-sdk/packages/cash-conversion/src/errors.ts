@@ -137,6 +137,18 @@ export class FundingHeldError extends CashConversionError {
 }
 
 /**
+ * Does not end a run: the deposit passed the gate, but the pool's quote for what the fees leave
+ * of it is under the target. Nothing was submitted, and a later tick converts once the price
+ * covers the target.
+ */
+export class FundingPriceError extends CashConversionError {
+    constructor(message: string, options?: ErrorOptions) {
+        super(message, options);
+        this.name = "FundingPriceError";
+    }
+}
+
+/**
  * `cause` as an error: itself when it is one, so a caller can still tell its class, and a
  * `CashConversionError` carrying it when a rejection gave something else.
  */

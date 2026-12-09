@@ -354,6 +354,28 @@ describe("convertibleOf", () => {
         }
     });
 
+    it("keeps the dispatch fee's margin out too while the rest still covers what the target takes", () => {
+        // The fee of 2,257 with its margin is 2,483.
+        const afterFee = 12_000_000n - 2_257n - fees.heldBack;
+        const afterMargin = 12_000_000n - 2_483n - fees.heldBack;
+        const carve = (needed: bigint) => convertibleOf({ ...fees, deposit: 12_000_000n, needed });
+        expect(carve(11_000_000n)).toBe(afterMargin);
+        expect(carve(afterMargin)).toBe(afterMargin);
+        // A tighter deposit gives up as much of the margin as the target takes.
+        expect(carve(afterMargin + 1n)).toBe(afterMargin + 1n);
+        expect(carve(afterFee)).toBe(afterFee);
+        // And never the priced fee: what the fee leaves is all there is.
+        expect(carve(afterFee + 1n)).toBe(afterFee);
+    });
+
+    it("refuses a deposit the fee and what is held back leave nothing of, whatever the target takes", () => {
+        const exact = fees.dispatchFee + fees.heldBack;
+        expect(convertibleOf({ ...fees, deposit: exact + 1n, needed: 5n })).toBe(1n);
+        expect(() => convertibleOf({ ...fees, deposit: exact, needed: 5n })).toThrow(
+            DepositBelowFeesError,
+        );
+    });
+
     it("names no dispatch fee where none is charged yet, as in a fee estimate", () => {
         expect(() =>
             convertibleOf({ what: "fee estimate", deposit: 5n, dispatchFee: 0n, heldBack: 5n }),

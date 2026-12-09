@@ -32,6 +32,7 @@ export {
     CashConversionInputError,
     DepositBelowFeesError,
     FundingHeldError,
+    FundingPriceError,
     FundingShortfallError,
     FundingTrappedError,
     NoCashTransferError,

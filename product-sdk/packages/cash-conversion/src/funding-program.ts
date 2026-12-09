@@ -244,21 +244,31 @@ export function withFeeMargin(fee: bigint): bigint {
  * What a deposit leaves to convert once the dispatch fee is charged and `heldBack` stays out of
  * the conversion: an asset's min_balance, which keeps the account alive, with the allowance for
  * the program's own fees. Throws `DepositBelowFeesError`, named by `what`, when that is nothing.
+ *
+ * With `needed`, the dispatch fee's margin stays out as well while the rest still covers it. The
+ * fee is priced at one block and charged at a later one, so a charge a little above the price is
+ * paid from the margin and not from what keeps the account alive. A tighter deposit gives up as
+ * much of the margin as `needed` takes, and never the priced fee.
  */
 export function convertibleOf(args: {
     what: string;
     deposit: bigint;
     dispatchFee: bigint;
     heldBack: bigint;
+    /** What the target takes of the asset, where the fee's margin is to stay on the account. */
+    needed?: bigint;
 }): bigint {
-    const convertible = args.deposit - args.dispatchFee - args.heldBack;
-    if (convertible <= 0n) {
+    const afterFee = args.deposit - args.dispatchFee - args.heldBack;
+    if (afterFee <= 0n) {
         const dispatch = args.dispatchFee === 0n ? "" : `the dispatch fee ${args.dispatchFee} and `;
         throw new DepositBelowFeesError(
             `${args.what}: ${args.deposit} does not cover ${dispatch}the ${args.heldBack} held back for fees`,
         );
     }
-    return convertible;
+    if (args.needed === undefined) return afterFee;
+    const afterMargin = args.deposit - withFeeMargin(args.dispatchFee) - args.heldBack;
+    if (afterMargin >= args.needed) return afterMargin;
+    return afterFee < args.needed ? afterFee : args.needed;
 }
 
 type Fungible = { id: Location; fun: { type: "Fungible"; value: bigint } };

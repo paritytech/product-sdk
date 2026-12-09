@@ -77,10 +77,10 @@ const beyondSpend = (fees: DepositFees): bigint =>
 
 /**
  * The deposit an account must hold so `spend` of the asset reaches the conversion: the
- * min_balance that stays on the account, and one cushion over every fee. The cushion is asked for
- * and not held back, so what the fees leave of it is converted too: a deposit of this size still
- * converts `spend` when the pool has moved against the dispatch fee by up to the cushion, and
- * converts the surplus when it has not.
+ * min_balance that stays on the account, and one cushion over every fee. The dispatch fee's share
+ * of the cushion stays on the account while the rest still covers the target (`convertibleOf`),
+ * so a deposit of this size still converts `spend` when the pool has moved against the dispatch
+ * fee by up to the cushion.
  */
 export function assetDepositNeeded(spend: bigint, fees: DepositFees): bigint {
     return spend + beyondSpend(fees);
