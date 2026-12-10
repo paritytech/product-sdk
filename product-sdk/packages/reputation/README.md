@@ -5,7 +5,7 @@ Read Honour tallies from a connected People chain.
 
 The caller supplies the chains, contract addresses, schema IDs, and recipient IDs.
 The package does not resolve names or classify recipients as people or apps.
-Attestation recipients are H160 addresses. An Honour subject is a product, identified by its dotNS name, and its score is keyed by a 32-byte subject ID.
+Attestation recipients are H160 addresses. An Honour subject is a dotNS name, a tag or an item of a dotNS name, and its score is keyed by a 32-byte subject ID.
 
 ```ts
 import { createContractRuntimeFromClient } from "@parity/product-sdk-contracts";
@@ -84,10 +84,10 @@ score of -1. `hasStoredTally` distinguishes absence from a stored -1.
 - `Tag`: a word anyone can vote on, shared by every product, such as `rust`. ID: `blake2b-256("honour/subject/tag:" ++ tag)`.
 - `Item`: something that belongs to a dotNS name, a product's or a person's, by that name's own ID for it, such as item `item-8f3a` of `market.dot`. ID: `blake2b-256("honour/subject/item:" ++ scope ++ "/" ++ id)`.
 
-dotNS names are expected in the normalized form the host returns, trimmed and in lower case; a name in another form hashes to a subject without votes. On a stack with its own TLD, such as `paseo`, the host votes on a `.dot` name under that TLD, so pass `chess.paseo` there, not `chess.dot`. A tag must be 1 to 128 bytes of `a-z`, `0-9`, `-`, `_`, and an item ID 1 to 128 bytes of `a-z`, `0-9`, `-`, `.`, `_`, `/`. Other tags and item IDs are not normalized: `honourSubjectId` fails with `ReputationInputError`, as the host does not vote on them.
+dotNS names are expected in the normalized form the host returns, trimmed and in lower case; a name in another form hashes to a subject without votes. On a stack with its own TLD, such as `paseo`, the host votes on a `.dot` name under that TLD, in a `DotNs` subject and in an item's `scope` alike, so pass `chess.paseo` there, not `chess.dot`. The host refuses a name under any other TLD. `STACK_TLDS` from `@parity/product-sdk-descriptors/stacks` gives the TLD of each environment. A tag must be 1 to 128 bytes of `a-z`, `0-9`, `-`, `_`, and an item ID 1 to 128 bytes of `a-z`, `0-9`, `-`, `.`, `_`, `/`. Other tags and item IDs are not normalized: `honourSubjectId` fails with `ReputationInputError`, as the host does not vote on them.
 
 ```ts
-import { honourSubjectId, readHonourTallies } from "@parity/product-sdk-reputation";
+import { honourSubjectId, readHonourTallies, type SubjectId } from "@parity/product-sdk-reputation";
 import { asProductId } from "@parity/product-sdk-host";
 
 const subjects = [
@@ -95,7 +95,7 @@ const subjects = [
     { tag: "Item", value: { scope: asProductId("market.dot"), id: "item-8f3a" } },
     { tag: "Tag", value: "rust" },
 ] as const;
-const ids = [];
+const ids: SubjectId[] = [];
 for (const subject of subjects) {
     const id = honourSubjectId(subject);
     if (!id.ok) throw id.error;
