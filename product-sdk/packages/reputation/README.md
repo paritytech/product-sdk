@@ -84,7 +84,7 @@ score of -1. `hasStoredTally` distinguishes absence from a stored -1.
 - `Tag`: a word anyone can vote on, shared by every product, such as `rust`. ID: `blake2b-256("honour/subject/tag:" ++ tag)`.
 - `Item`: something that belongs to a dotNS name, a product's or a person's, by that name's own ID for it, such as item `item-8f3a` of `market.dot`. ID: `blake2b-256("honour/subject/item:" ++ scope ++ "/" ++ id)`.
 
-dotNS names are expected in the normalized form the host returns, trimmed and in lower case; a name in another form hashes to a subject without votes. A tag must be 1 to 128 bytes of `a-z`, `0-9`, `-`, `_`, and an item ID 1 to 128 bytes of `a-z`, `0-9`, `-`, `.`, `_`, `/`. Other tags and item IDs are not normalized: `honourSubjectId` fails with `ReputationInputError`, as the host does not vote on them.
+dotNS names are expected in the normalized form the host returns, trimmed and in lower case; a name in another form hashes to a subject without votes. On a stack with its own TLD, such as `paseo`, the host votes on a `.dot` name under that TLD, so pass `chess.paseo` there, not `chess.dot`. A tag must be 1 to 128 bytes of `a-z`, `0-9`, `-`, `_`, and an item ID 1 to 128 bytes of `a-z`, `0-9`, `-`, `.`, `_`, `/`. Other tags and item IDs are not normalized: `honourSubjectId` fails with `ReputationInputError`, as the host does not vote on them.
 
 ```ts
 import { honourSubjectId, readHonourTallies } from "@parity/product-sdk-reputation";
