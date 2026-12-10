@@ -254,10 +254,10 @@ import { submitAndWatch } from "@parity/product-sdk-tx";
 
 // 1. Bind an auth client to your product's config (inject per-product values).
 const authClient = createAuthClient({
-  dappId: "playground",              // the CLI's id; the session lives in ~/.polkadot-apps/playground/{core,product}
+  dappId: "playground",              // the CLI's id; the session lives in ~/.polkadot-apps/playground/<stack>/{core,product}, e.g. playground/paseo-next-v2/
   productId: "playground.dot",       // dotNS id the CLI acts as; derives the product account
   derivationIndex: 0,                // 0 = default product account
-  network: "paseo-next-v2",          // optional; the default. Or a TerminalNetworks entry / custom network
+  network: "paseo-next-v2",          // optional; the default. Or another TerminalNetworks name, a stack link, https descriptor URL or .json file
 });
 
 // 2. Get a transaction creator: the dev SURI if provided, else the persisted QR session.
@@ -302,7 +302,7 @@ import { renderLoginStatus, renderLogoutStatus, renderQrCode } from "@parity/pro
 
 Mirror image of the login flow: find the paired session, disconnect it (notifies
 the mobile app), and clear the session's `core/` and `product/` folders in
-`~/.polkadot-apps/<dappId>/`.
+`~/.polkadot-apps/<dappId>/<stack>/`.
 
 ```ts
 const handle = await authClient.findSession();

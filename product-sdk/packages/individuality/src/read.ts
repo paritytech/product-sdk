@@ -21,14 +21,17 @@
  * ```
  */
 import { Enum } from "polkadot-api";
-import { err, normalizeError, ok, type Result } from "@parity/result";
+import { err, ok, type Result } from "@parity/result";
 import { derivePersonhoodState, missesInWindow } from "./derive.js";
 import {
     decodeAbsenceGracePolicy,
     toPersonhoodParticipant,
     type RawParticipant,
 } from "./decode.js";
-import { ProductIndividualityError } from "./errors.js";
+import { normalizeChainError, ProductIndividualityError } from "./errors.js";
+import { participantsEntry } from "./participants.js";
+import type { PlayerKey } from "./player-key.js";
+import type { UnsafeApiClient } from "./players.js";
 import type {
     FinalizedSnapshot,
     PersonhoodMetrics,
@@ -47,7 +50,7 @@ export interface RawAccountAlias {
  * The chain surface this read needs — deliberately structural, not a pinned
  * descriptor.
  *
- * Anything exposing these six entries satisfies it: a real
+ * Anything exposing these six entries and the raw client satisfies it: a real
  * `ChainClient<{ individuality: … }>` from `getChainAPI`, a future People Lite
  * deployment, or a hand-rolled test double. The same approach as
  * `PeopleUsernameQueryApi` in `@parity/product-sdk`'s `identity/dotns.ts`, and
@@ -84,6 +87,9 @@ export interface RawAccountAlias {
  *
  * A descriptor regeneration that changes any of them now fails `pnpm typecheck`
  * rather than passing silently.
+ *
+ * `Score.Participants` changed shape across People runtimes, so it is read through
+ * `raw.individuality.getUnsafeApi()` instead of the typed entry: see `participants.ts`.
  */
 export interface IndividualityChain {
     individuality: {
@@ -94,12 +100,8 @@ export interface IndividualityChain {
                 };
             };
             Score: {
-                Participants: {
-                    getValue(
-                        key: { type: string; value: unknown },
-                        options: ReadAt,
-                    ): Promise<RawParticipant | undefined>;
-                };
+                /** Not read: see the note above. */
+                Participants: unknown;
                 PersonhoodThreshold: {
                     getValue(options: ReadAt): Promise<number>;
                 };
@@ -128,7 +130,7 @@ export interface IndividualityChain {
         };
     };
     raw: {
-        individuality: {
+        individuality: UnsafeApiClient & {
             getFinalizedBlock(): Promise<{ hash: string; number: number }>;
         };
     };
@@ -210,9 +212,9 @@ export async function readPersonhoodState(
     } catch (cause) {
         // Every failure lands here: decode errors thrown by the mappers, the
         // early abort in runRead, and any transport rejection from a pull.
-        // normalizeError passes an existing package error through unchanged, so
+        // normalizeChainError passes an existing package error through unchanged, so
         // callers can still narrow with isErrorOf.
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 
@@ -277,6 +279,7 @@ async function readPersonhoodAt(
     signal: AbortSignal | undefined,
 ): Promise<PersonhoodResult> {
     const query = chain.individuality.query;
+    const participants = participantsEntry(chain.raw.individuality);
     const at: ReadAt = { at: snapshot.blockHash, signal };
 
     // An account input *skips* the username lookup rather than adding a read to
@@ -306,7 +309,7 @@ async function readPersonhoodAt(
         personhoodThreshold,
         absenceGraceRatio,
     ] = await Promise.all([
-        query.Score.Participants.getValue(Enum("Account", owner), at),
+        participants.getValue(Enum("Account", owner), at),
         query.People.AccountToAlias.getValue(owner, at),
         query.PeopleLite.AccountToAlias.getValue(owner, at),
         query.PeopleLite.LitePeople.getValue(owner, at),
@@ -327,9 +330,7 @@ async function readPersonhoodAt(
     // enum, so one lookup cannot cover both.
     const rawParticipant =
         accountParticipant ??
-        (alias == null
-            ? null
-            : await query.Score.Participants.getValue(Enum("Person", alias.ca.alias), at));
+        (alias == null ? null : await participants.getValue(Enum("Person", alias.ca.alias), at));
 
     const participant: PersonhoodParticipant | null =
         rawParticipant == null ? null : toPersonhoodParticipant(rawParticipant);
@@ -435,14 +436,7 @@ if (import.meta.vitest) {
                         },
                     },
                     Score: {
-                        Participants: {
-                            async getValue(key, options) {
-                                record(`Participants:${key.type}`, key, options);
-                                return key.type === "Account"
-                                    ? state.accountParticipant
-                                    : state.personParticipant;
-                            },
-                        },
+                        Participants: {},
                         PersonhoodThreshold: {
                             async getValue(options) {
                                 record("PersonhoodThreshold", undefined, options);
@@ -486,6 +480,20 @@ if (import.meta.vitest) {
                         blockFetches += 1;
                         return BLOCK;
                     },
+                    getUnsafeApi: () => ({
+                        query: {
+                            Score: {
+                                Participants: {
+                                    async getValue(key: PlayerKey, options: ReadAt) {
+                                        record(`Participants:${key.type}`, key, options);
+                                        return key.type === "Account"
+                                            ? state.accountParticipant
+                                            : state.personParticipant;
+                                    },
+                                },
+                            },
+                        },
+                    }),
                 },
             },
         };
@@ -809,8 +817,22 @@ if (import.meta.vitest) {
                 reachedPersonhood: false,
                 hasEverReachedPersonhood: true,
                 recognition: "Recognized",
+                newlyRecognized: false,
                 lastAttendedGame: 99,
             });
+        });
+
+        test("reads the record a People runtime from individuality-community#270 on stores", async () => {
+            // The typed entry rejects that runtime: `Recognized` carries a struct there.
+            const { chain } = fakeChain({
+                accountParticipant: raw({
+                    recognition: { type: "Recognized", value: { id: 5n, newly_recognized: true } },
+                }),
+            });
+            const result = unwrapOk(await readPersonhoodState(chain, { account: ALICE }));
+            if (result.tag !== "Resolved") throw new Error("expected Resolved");
+            expect(result.state.tag).toBe("Member");
+            expect(result.participant?.newlyRecognized).toBe(true);
         });
 
         test("carries a null record when the account has none", async () => {

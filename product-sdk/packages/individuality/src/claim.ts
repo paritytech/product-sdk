@@ -19,34 +19,28 @@
  * **Persist the ticket when you claim.** Once the row is gone it is the only local
  * evidence separating "claimed" from "never won" ({@link confirmClaim}).
  */
-import { err, normalizeError, ok, type Result } from "@parity/result";
+import { err, ok, type Result } from "@parity/result";
 import { readAirdropEventId, runDrawRead, type AirdropChain } from "./airdrop-read.js";
 import type { AirdropRegistrant } from "./airdrop-types.js";
 import { deriveClaimEligibility } from "./claim-derive.js";
 import type { ClaimEligibilityResult, ClaimOutcome } from "./claim-types.js";
 import { airdropPhase, statusTag, toRawRegistrationEntry } from "./airdrop-decode.js";
 import { toPersonhoodParticipant, type RawParticipant } from "./decode.js";
-import { ProductIndividualityError } from "./errors.js";
-import { readAt, readPinned, type PinnedChain, type ReadAt } from "./pinned.js";
+import { normalizeChainError, ProductIndividualityError } from "./errors.js";
+import { participantsEntry, type ScoreParticipantsChain } from "./participants.js";
+import { readAt, readPinned } from "./pinned.js";
+import { playerKey } from "./player-key.js";
 import type { PersonhoodParticipant } from "./types.js";
 
 /**
  * The `Game.claim_airdrop` call, plus the `Score.Participants` read the check
- * needs. Composed with `AirdropChain`, which supplies the draw.
+ * needs, which goes through the raw client's unsafe API (see `participants.ts`).
+ * Composed with `AirdropChain`, which supplies the draw.
  */
-export interface ClaimChain<Tx = unknown> extends PinnedChain {
+export interface ClaimChain<Tx = unknown> extends ScoreParticipantsChain {
     individuality: {
         constants: { Game: { airdrop_event_id_base(): Promise<string> } };
-        query: {
-            Score: {
-                Participants: {
-                    getValue(
-                        key: { type: string; value: unknown },
-                        options: ReadAt,
-                    ): Promise<RawParticipant | undefined>;
-                };
-            };
-        };
+        query: { Score: { Participants: unknown } };
         tx: {
             Game: {
                 claim_airdrop(args: {
@@ -78,16 +72,6 @@ export interface ReadClaimEligibilityOptions extends ClaimTarget {
     signal?: AbortSignal;
 }
 
-/** The `Score.Participants` key for a registrant. */
-function participantKey(registrant: AirdropRegistrant): { type: string; value: unknown } {
-    // `AccountOrPerson` names the account variant `Account` and the alias one
-    // `Person`, where `Airdrop`'s registration entry calls the second `Alias`.
-    // Same identity, two spellings, and the wrong one silently reads nothing.
-    return registrant.tag === "Account"
-        ? { type: "Account", value: registrant.accountAddress }
-        : { type: "Person", value: registrant.alias };
-}
-
 /**
  * Check whether one prize can be claimed, from one pinned finalized block. The six
  * gates span the draw, the score record and the asset list, so reading them apart
@@ -100,7 +84,7 @@ export async function readClaimEligibility(
     try {
         return ok(await runClaimEligibilityRead(chain, options));
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 
@@ -117,7 +101,7 @@ async function runClaimEligibilityRead(
 
         const [draw, rawParticipant] = await Promise.all([
             runDrawRead(chain, { eventId, registrant, signal }, snapshot),
-            chain.individuality.query.Score.Participants.getValue(participantKey(registrant), at),
+            participantsEntry(chain.raw.individuality).getValue(playerKey(registrant), at),
         ]);
 
         const participant: PersonhoodParticipant | null =
@@ -186,7 +170,7 @@ export async function confirmClaim(
     try {
         return ok(await runConfirmClaim(chain, options));
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 
@@ -277,14 +261,6 @@ if (import.meta.vitest) {
                     Game: { airdrop_event_id_base: async () => GAME_AIRDROP_EVENT_ID_BASE },
                 },
                 query: {
-                    Score: {
-                        Participants: {
-                            getValue: async (key: unknown) => {
-                                keys.push({ entry: "Participants", key });
-                                return state.participant;
-                            },
-                        },
-                    },
                     Airdrop: {
                         Events: {
                             getValue: async (id: string) => {
@@ -340,7 +316,23 @@ if (import.meta.vitest) {
                     },
                 },
             },
-            raw: { individuality: { getFinalizedBlock: async () => BLOCK } },
+            raw: {
+                individuality: {
+                    getFinalizedBlock: async () => BLOCK,
+                    getUnsafeApi: () => ({
+                        query: {
+                            Score: {
+                                Participants: {
+                                    getValue: async (key: unknown) => {
+                                        keys.push({ entry: "Participants", key });
+                                        return state.participant;
+                                    },
+                                },
+                            },
+                        },
+                    }),
+                },
+            },
         } as unknown as AirdropChain & ClaimChain;
         return { chain, keys: () => keys, built: () => built };
     }
@@ -361,6 +353,25 @@ if (import.meta.vitest) {
             expect(result.ticket).toBe(TICKET);
             expect(result.eventId).toBe(EVENT_ID);
             expect(result.at).toEqual({ blockHash: BLOCK.hash, blockNumber: BLOCK.number });
+        });
+
+        test("a winner recognized on a People runtime from individuality-community#270 on is claimable", async () => {
+            // The typed entry rejects that runtime: `Recognized` carries a struct there.
+            const { chain } = fakeChain({
+                participant: rawParticipant({
+                    recognition: { type: "Recognized", value: { id: 1n, newly_recognized: true } },
+                }),
+                ticket: TICKET,
+            });
+            const result = unwrapOk(
+                await readClaimEligibility(chain, {
+                    gameIndex: 41,
+                    airdropIndex: 0,
+                    registrant: { tag: "Account", accountAddress: ALICE },
+                    now: END - 60,
+                }),
+            );
+            expect(result.claimable).toBe(true);
         });
 
         test("keys the score read by Account for an account registrant", async () => {
@@ -477,6 +488,7 @@ if (import.meta.vitest) {
                 ...chain,
                 raw: {
                     individuality: {
+                        ...chain.raw.individuality,
                         getFinalizedBlock: async () => {
                             throw new Error("node down");
                         },

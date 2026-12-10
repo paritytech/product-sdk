@@ -131,6 +131,8 @@ export const NOT_RETRYABLE_SIGN_UP: ReadonlySet<string> = new Set([
     "InvalidAirdropVrfVariantForRecognition",
     "AnotherAccountInvited",
     "StatementAccountAlreadyInUse",
+    "UnregisteredFromGame",
+    "NotActivePlayer",
     "Payment",
     "InsufficientBalance",
     "SigningRejected",

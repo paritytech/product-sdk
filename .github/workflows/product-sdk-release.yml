@@ -1,44 +1,174 @@
 name: "product-sdk: Release"
 
-# Triggered after a successful CI run on `main`. `workflow_run` is flagged by
-# zizmor as dangerous because of how PRs from forks can game it; we are safe
-# because (a) `branches: [main]` gates the trigger to the main branch, where
-# PRs from forks cannot push, and (b) the `bot` step below short-circuits on
-# the version-bump commit so the release loop can't recurse.
+# Publishes the commit that merging the Version Packages PR creates. From the
+# Actions tab, it runs the release gate on `main` and publishes `main`.
+# Steps: product-sdk/RELEASES.md#how-a-release-goes-out
 on:
-    workflow_run:
-        workflows: ["product-sdk: CI"]
-        types: [completed]
+    push:
         branches: [main]
+        paths: ["product-sdk/**"]
+    workflow_dispatch:
 
-# Default workflow scope: read-only. The release job below requests
-# `contents: write` explicitly for pushing version-bump commits + tags.
 permissions:
     contents: read
-
-concurrency:
-    group: product-sdk-release
-    cancel-in-progress: false
 
 defaults:
     run:
         working-directory: product-sdk
 
 jobs:
-    release:
-        if: github.event.workflow_run.conclusion == 'success'
+    plan:
+        name: Decide the release
+        runs-on: parity-default
+        permissions:
+            contents: read
+            pull-requests: read
+            checks: read
+        outputs:
+            sha: ${{ steps.plan.outputs.sha }}
+            gate: ${{ steps.plan.outputs.gate }}
+        steps:
+            - name: Decide whether to publish
+              id: plan
+              working-directory: ${{ github.workspace }}
+              env:
+                  EVENT: ${{ github.event_name }}
+                  REF: ${{ github.ref }}
+                  SHA: ${{ github.sha }}
+                  REPOSITORY: ${{ github.repository }}
+                  VERSION_BRANCH: changeset-release/main
+                  GATE_CHECK: "product-sdk: Release PR gate"
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  set -euo pipefail
+                  if [ "$EVENT" = workflow_dispatch ]; then
+                    if [ "$REF" != refs/heads/main ]; then
+                      echo "::error::Run this from main, not $REF"
+                      exit 1
+                    fi
+                    echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+                    echo "gate=true" >> "$GITHUB_OUTPUT"
+                    exit 0
+                  fi
+
+                  pull=$(gh api "repos/$REPOSITORY/commits/$SHA/pulls" --jq ".[]
+                    | select(.merge_commit_sha == \"$SHA\" and .head.ref == \"$VERSION_BRANCH\" and .head.repo.full_name == \"$REPOSITORY\")
+                    | \"\(.number) \(.head.sha)\"")
+                  if [ -z "$pull" ]; then
+                    echo "::notice::$SHA isn't the merge of the Version Packages PR, so nothing is published"
+                    exit 0
+                  fi
+                  read -r pr head <<<"$pull"
+
+                  read_sdk_tree() { gh api "repos/$REPOSITORY/contents?ref=$1" --jq '.[] | select(.name == "product-sdk") | .sha'; }
+                  merged_tree=$(read_sdk_tree "$SHA")
+                  gated_tree=$(read_sdk_tree "$head")
+                  if [ "$merged_tree" != "$gated_tree" ]; then
+                    echo "::error::product-sdk/ in $SHA differs from #$pr's last commit, the one its release gate tested: main changed before the PR was updated. This run doesn't publish anything: run this workflow from the Actions tab to gate main and publish it."
+                    exit 1
+                  fi
+                  # A run that skips the check, after another label or a dispatch, leaves a skipped one.
+                  gate=$(gh api -X GET "repos/$REPOSITORY/commits/$head/check-runs" -f check_name="$GATE_CHECK" -f filter=latest \
+                    --jq '[.check_runs[] | select(.conclusion != "skipped")][0].conclusion // "missing"')
+                  if [ "$gate" != success ]; then
+                    echo "::error::\"$GATE_CHECK\" is $gate on #$pr ($head). This run doesn't publish anything: rerun the gate on the PR, then this run."
+                    exit 1
+                  fi
+                  echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+    pack:
+        name: Pack the release
+        needs: plan
+        if: needs.plan.outputs.sha != ''
+        runs-on: parity-default
+        timeout-minutes: 30
+        permissions:
+            contents: read
+        outputs:
+            packages: ${{ steps.unpublished.outputs.packages }}
+        steps:
+            - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+              with:
+                  ref: ${{ needs.plan.outputs.sha }}
+                  persist-credentials: false
+
+            - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093 # v6
+              with:
+                  version: 10
+
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+              with:
+                  node-version: "22"
+                  registry-url: "https://registry.npmjs.org"
+                  cache: "pnpm"
+                  cache-dependency-path: product-sdk/pnpm-lock.yaml
+
+            # A rerun after a publish finds nothing left, and stops here.
+            - name: List the versions npm doesn't have
+              id: unpublished
+              run: |
+                  set -euo pipefail
+                  packages=""
+                  for manifest in packages/*/package.json; do
+                    [ "$(jq -r '.private // false' "$manifest")" = true ] && continue
+                    spec="$(jq -r '.name' "$manifest")@$(jq -r '.version' "$manifest")"
+                    [ -n "$(npm view "$spec" version 2>/dev/null)" ] || packages="$packages $spec"
+                  done
+                  packages="${packages# }"
+                  echo "packages=$packages" >> "$GITHUB_OUTPUT"
+                  echo "::notice::to publish: ${packages:-nothing}"
+
+            - if: steps.unpublished.outputs.packages != ''
+              run: pnpm install --frozen-lockfile
+
+            - if: steps.unpublished.outputs.packages != ''
+              run: pnpm build
+
+            # npm_publish_automation skips the versions npm already has.
+            - name: Pack packages
+              if: steps.unpublished.outputs.packages != ''
+              run: |
+                  mkdir -p "$RUNNER_TEMP/packages"
+                  for dir in packages/*/; do
+                    if [ -f "$dir/package.json" ]; then
+                      (cd "$dir" && pnpm pack --pack-destination "$RUNNER_TEMP/packages")
+                    fi
+                  done
+
+            - name: Upload package artifacts
+              if: steps.unpublished.outputs.packages != ''
+              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+              with:
+                  name: packages
+                  path: ${{ runner.temp }}/packages/*.tgz
+
+    # Only a run from the Actions tab: a Version Packages PR passed the gate before it merged.
+    gate:
+        needs: [plan, pack]
+        if: needs.plan.outputs.gate == 'true' && needs.pack.outputs.packages != ''
+        permissions:
+            contents: read
+        uses: ./.github/workflows/product-sdk-release-gate.yml
+        with:
+            packages: artifact:packages
+            advisory: false
+
+    publish:
+        name: Publish
+        needs: [plan, pack, gate]
+        if: >-
+            !cancelled() && needs.pack.result == 'success' && needs.pack.outputs.packages != '' &&
+            (needs.gate.result == 'success' || (needs.gate.result == 'skipped' && needs.plan.outputs.gate != 'true'))
         runs-on: parity-default
         environment: main
+        concurrency:
+            group: product-sdk-publish
+            cancel-in-progress: false
         permissions:
-            # Required to push the `chore: version packages` commit + per-package
-            # release tags. Token comes from the App below; this permission scope
-            # applies if/when a step falls back to `secrets.GITHUB_TOKEN`.
-            contents: write
+            contents: read
         steps:
             - name: Generate GitHub App token
               id: app-token
-              # Constrain the App token's installation permissions to what this
-              # job actually does: push version commits + tags to `main`.
               uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1
               with:
                   app-id: ${{ secrets.APP_ID }}
@@ -47,122 +177,29 @@ jobs:
 
             - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
               with:
+                  ref: ${{ needs.plan.outputs.sha }}
                   fetch-depth: 0
                   token: ${{ steps.app-token.outputs.token }}
-                  # The token IS persisted intentionally — subsequent git push
-                  # operations (version-bump commit + tags) need it.
+                  # Persisted on purpose: the tag step pushes.
                   persist-credentials: true
 
-            # Skip if the triggering commit was a version bump by the bot. The
-            # subject matters too: product-sdk-truapi-bump.yml PRs are opened
-            # by the same bot, so their squash merge carries its author.
-            - name: Check if bot commit
-              id: bot
-              run: |
-                  author=$(git log -1 --format='%an')
-                  subject=$(git log -1 --format='%s')
-                  if [ "$author" = "product-sdk-release-bot[bot]" ] && [ "$subject" = "chore: version packages" ]; then
-                    echo "skip=true" >> $GITHUB_OUTPUT
-                  else
-                    echo "skip=false" >> $GITHUB_OUTPUT
-                  fi
-
-            # Check for pending changesets before doing anything expensive
-            - name: Check for changesets
-              id: changesets
-              run: |
-                  if ls .changeset/*.md 2>/dev/null | grep -qv README.md; then
-                    echo "found=true" >> $GITHUB_OUTPUT
-                  else
-                    echo "found=false" >> $GITHUB_OUTPUT
-                  fi
-
-            - if: steps.bot.outputs.skip != 'true' && steps.changesets.outputs.found == 'true'
-              uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093 # v6
-              with:
-                  version: 10
-
-            - if: steps.bot.outputs.skip != 'true' && steps.changesets.outputs.found == 'true'
-              uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-              with:
-                  node-version: "22"
-                  registry-url: "https://registry.npmjs.org"
-                  cache: "pnpm"
-                  cache-dependency-path: product-sdk/pnpm-lock.yaml
-
-            - if: steps.bot.outputs.skip != 'true' && steps.changesets.outputs.found == 'true'
-              run: pnpm install --frozen-lockfile
-
-            # Version packages (consumes changesets, bumps versions)
-            - name: Version packages
-              if: steps.bot.outputs.skip != 'true' && steps.changesets.outputs.found == 'true'
-              run: pnpm changeset version
-
-            # Build all publishable packages
-            - name: Build packages
-              if: steps.bot.outputs.skip != 'true' && steps.changesets.outputs.found == 'true'
-              run: pnpm build
-
-            # Format everything right before committing
-            - name: Format
-              if: steps.bot.outputs.skip != 'true' && steps.changesets.outputs.found == 'true'
-              run: pnpm format
-
-            # Commit version bumps. `secrets.APP_ID` is a numeric App ID we own
-            # (not user input) — interpolated through an env var to keep
-            # zizmor's `template-injection` audit clean and to avoid any future
-            # shell-quoting surprises.
-            - name: Commit version changes
-              if: steps.bot.outputs.skip != 'true' && steps.changesets.outputs.found == 'true'
+            - name: Tag the published versions
               env:
-                  APP_ID: ${{ secrets.APP_ID }}
+                  PACKAGES: ${{ needs.pack.outputs.packages }}
               run: |
-                  git config user.name "product-sdk-release-bot[bot]"
-                  git config user.email "${APP_ID}+product-sdk-release-bot[bot]@users.noreply.github.com"
-                  git add -A
-                  git diff --cached --quiet || git commit -m "chore: version packages"
-                  git pull --rebase
-                  git push
-
-            # Create git tags for versioned packages
-            - name: Create and push tags
-              if: steps.bot.outputs.skip != 'true' && steps.changesets.outputs.found == 'true'
-              run: |
-                  for pkg in packages/*/package.json; do
-                    name=$(jq -r '.name' "$pkg")
-                    version=$(jq -r '.version' "$pkg")
-                    tag="${name}@${version}"
-                    if ! git tag -l "$tag" | grep -q .; then
-                      git tag "$tag"
-                    fi
+                  set -euo pipefail
+                  for tag in $PACKAGES; do
+                    git rev-parse -q --verify "refs/tags/$tag" > /dev/null || git tag "$tag"
                   done
-                  git push --tags
+                  git push origin --tags
 
-            # Pack all workspace packages for publishing
-            - name: Pack packages
-              if: steps.bot.outputs.skip != 'true' && steps.changesets.outputs.found == 'true'
-              run: |
-                  mkdir -p artifacts
-                  for dir in packages/*/; do
-                    if [ -f "$dir/package.json" ]; then
-                      (cd "$dir" && pnpm pack --pack-destination ../../artifacts/)
-                    fi
-                  done
-
-            - name: Upload package artifacts
-              if: steps.bot.outputs.skip != 'true' && steps.changesets.outputs.found == 'true'
-              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-              with:
-                  name: packages
-                  path: product-sdk/artifacts/*.tgz
-
-            # Dispatch to npm_publish_automation for publishing
+            # Named, because the gate of a run from the Actions tab uploads artifacts too,
+            # and without a name npm_publish_automation takes the newest one.
             - name: Publish via npm_publish_automation
-              if: steps.bot.outputs.skip != 'true' && steps.changesets.outputs.found == 'true'
               uses: octokit/request-action@02f5e7c637a73a3b12ed81015fa7fb5f11cc5d7d # v2.x
               with:
                   route: POST /repos/paritytech/npm_publish_automation/actions/workflows/publish.yml/dispatches
                   ref: main
-                  inputs: '${{ format(''{{ "repo": "{0}", "run_id": "{1}" }}'', github.repository, github.run_id) }}'
+                  inputs: '${{ format(''{{ "repo": "{0}", "run_id": "{1}", "artifact_name": "packages", "trusted_publishing": "yes" }}'', github.repository, github.run_id) }}'
               env:
                   GITHUB_TOKEN: ${{ secrets.NPM_PUBLISH_AUTOMATION_TOKEN }}

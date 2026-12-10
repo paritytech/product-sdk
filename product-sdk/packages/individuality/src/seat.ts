@@ -10,15 +10,23 @@
  *   balance. Ready once the lite alias is bound (a stale binding counts).
  * - `"deposit"`: anyone else who can pay the deposit and the fee.
  * - `"unfunded"`: anyone else who cannot. Nothing can be signed.
+ * - `"ineligible"`: anyone else, on a runtime without the deposit. Nothing can be
+ *   signed, whatever the balance.
+ *
+ * People runtimes from individuality-community#284 on have no deposit: there
+ * `sign_up_with_account` takes an active player only, so whoever an older
+ * runtime seats as `"deposit"` or `"unfunded"` is `"ineligible"`.
+ * {@link SignUpFunds.deposit} is `null` on such a runtime, and that is what
+ * decides.
  *
  * The full person's `sign_up_with_alias` is never chosen yet. Game-phase
  * blockers do not change the route; {@link GameSeat} carries them separately.
  *
  * Ported from jollity-next `packages/protocol/src/seat.ts`.
  */
-import { err, normalizeError, ok, type Result } from "@parity/result";
+import { err, ok, type Result } from "@parity/result";
 
-import { ProductIndividualityError } from "./errors.js";
+import { normalizeChainError, type ProductIndividualityError } from "./errors.js";
 import type { GameChain } from "./game-read.js";
 import type { ReadAt } from "./pinned.js";
 import type { ScoreContextChain } from "./rings.js";
@@ -38,7 +46,7 @@ import type { BlockAt } from "./types.js";
 export type SeatRoute = "returning" | "free" | "deposit";
 
 /** What a product shows: a route, or why none is open to this account. */
-export type SeatPath = SeatRoute | "unfunded";
+export type SeatPath = SeatRoute | "unfunded" | "ineligible";
 
 /** What the chain and the host say about the player. */
 export interface SeatFacts {
@@ -46,8 +54,11 @@ export interface SeatFacts {
     blockers: readonly LiteSignUpBlocker[];
     /** The account's free balance. */
     free: bigint;
-    /** What the deposit route needs up front. See {@link seatRequired}. */
-    required: bigint;
+    /**
+     * What the deposit route needs up front, or `null` on a runtime without the
+     * deposit. See {@link seatRequired}.
+     */
+    required: bigint | null;
     /**
      * The host holds a lite-personhood key for this person, and nothing has
      * closed the lite route for the session (a bind refused for good does).
@@ -70,6 +81,11 @@ export interface Seat {
 
 /** An active player record exists: the returning player's account route. */
 const RETURNING = "AlreadyPlaying";
+/** A player record the running game holds, which the chain reports in place of {@link RETURNING}. */
+const IN_THE_RUNNING_GAME: ReadonlySet<LiteSignUpBlocker["tag"]> = new Set([
+    "AlreadyRegistered",
+    "UnregisteredFromGame",
+]);
 /** The lite gate the bind clears. */
 const UNBOUND = "AliasNotBound";
 /** The lite gates that close the lite route for this account for good. */
@@ -93,11 +109,13 @@ export const DEFAULT_FEE_HEADROOM = 2;
 /**
  * What the deposit route needs up front: the deposit, plus the fee times
  * `feeHeadroom`. An estimate the runtime could not make counts as no fee.
+ * `null` on a runtime without the deposit, where there is no such route.
  */
 export function seatRequired(
     funds: Pick<SignUpFunds, "deposit" | "estimatedFee">,
     feeHeadroom: number = DEFAULT_FEE_HEADROOM,
-): bigint {
+): bigint | null {
+    if (funds.deposit === null) return null;
     return funds.deposit + (funds.estimatedFee ?? 0n) * BigInt(feeHeadroom);
 }
 
@@ -112,6 +130,9 @@ export function deriveSeat(facts: SeatFacts): Seat {
         path = "returning";
     } else if (facts.litePerson && ![...tags].some((tag) => LITE_CLOSED.has(tag))) {
         path = "free";
+    } else if (facts.required === null) {
+        // No deposit on this runtime: the account call is the active player's alone.
+        path = [...tags].some((tag) => IN_THE_RUNNING_GAME.has(tag)) ? "returning" : "ineligible";
     } else {
         path = facts.free >= facts.required ? "deposit" : "unfunded";
     }
@@ -123,14 +144,16 @@ export function deriveSeat(facts: SeatFacts): Seat {
 export interface GameSeat extends Seat {
     /** `AlreadyRegistered`: this account is signed up for the running game. */
     registered: boolean;
+    /** `UnregisteredFromGame`: this account left the running game. */
+    unregisteredFromGame: boolean;
     /**
      * Registration is open: none of `NoGameRunning`, `NotInRegistration`,
      * `RegistrationEnded`, judged by the chain's clock at the best block, never
      * the device's.
      */
     open: boolean;
-    /** What the deposit route needs up front; see {@link seatRequired}. */
-    required: bigint;
+    /** What the deposit route needs up front, or `null` without one; see {@link seatRequired}. */
+    required: bigint | null;
     requirement: LiteSignUpRequirement;
     funds: SignUpFunds;
 }
@@ -217,13 +240,14 @@ export async function readGameSeat(
         return ok({
             ...seat,
             registered: tags.includes("AlreadyRegistered"),
+            unregisteredFromGame: tags.includes("UnregisteredFromGame"),
             open: !tags.some((tag) => NOT_OPEN.has(tag)),
             required,
             requirement: requirement.value,
             funds,
         });
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 
@@ -278,6 +302,48 @@ if (import.meta.vitest) {
         test("ignores the lite gates of someone who is not a lite person", () => {
             expect(deriveSeat(facts(["AliasNotBound"], 30_000_000_000n)).path).toBe("deposit");
             expect(deriveSeat(facts(["StaleAlias"], 0n)).path).toBe("unfunded");
+        });
+    });
+
+    describe("deriveSeat: a runtime without the deposit", () => {
+        const RICH = 30_000_000_000n;
+        const noDeposit = (tags: string[], free = RICH, litePerson = false) =>
+            facts(tags, free, { required: null, litePerson });
+
+        test("nobody the chain knows has no route, whatever the balance or the phase", () => {
+            expect(deriveSeat(noDeposit([])).path).toBe("ineligible");
+            expect(deriveSeat(noDeposit([], 0n)).path).toBe("ineligible");
+            expect(deriveSeat(noDeposit(["NoGameRunning"])).path).toBe("ineligible");
+            expect(deriveSeat(noDeposit(["AliasNotBound"])).path).toBe("ineligible");
+        });
+
+        test("keeps the returning and the free route", () => {
+            expect(deriveSeat(noDeposit(["AlreadyPlaying"], 0n)).path).toBe("returning");
+            expect(deriveSeat(noDeposit(["AliasNotBound"], 0n, true))).toEqual({
+                path: "free",
+                ready: false,
+            });
+            expect(deriveSeat(noDeposit(["StaleAlias"], 0n, true)).path).toBe("free");
+        });
+
+        test("a lite person whose lite route is closed has no route", () => {
+            expect(deriveSeat(noDeposit(["AnotherAccountInvited"], RICH, true)).path).toBe(
+                "ineligible",
+            );
+            expect(deriveSeat(noDeposit(["AliasBoundElsewhere"], 0n, true)).path).toBe(
+                "ineligible",
+            );
+        });
+
+        test("a player record in the running game is the returning player's", () => {
+            // The chain names these in place of `AlreadyPlaying`, and the account
+            // call takes them again next game.
+            expect(deriveSeat(noDeposit(["AlreadyRegistered"])).path).toBe("returning");
+            expect(deriveSeat(noDeposit(["UnregisteredFromGame"], 0n)).path).toBe("returning");
+        });
+
+        test("is ready: nothing is waiting on a bind", () => {
+            expect(deriveSeat(noDeposit([]))).toEqual({ path: "ineligible", ready: true });
         });
     });
 
@@ -379,6 +445,11 @@ if (import.meta.vitest) {
 
         test("takes another headroom", () => {
             expect(seatRequired({ deposit: 100n, estimatedFee: 7n }, 3)).toBe(121n);
+        });
+
+        test("is nothing on a runtime without the deposit", () => {
+            expect(seatRequired({ deposit: null, estimatedFee: 7n })).toBeNull();
+            expect(seatRequired({ deposit: null, estimatedFee: null })).toBeNull();
         });
     });
 }

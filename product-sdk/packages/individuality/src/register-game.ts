@@ -5,7 +5,8 @@
  * {@link registerForGame} runs four steps:
  *
  * 1. **Seat**: which route the player takes ({@link readGameSeat}). Already
- *    registered is success; a closed game or an unfunded account signs nothing.
+ *    registered is success; a closed game, a player who unregistered from it, an
+ *    unfunded account or one with no route signs nothing.
  * 2. **Bind**: on the free route with no binding yet, {@link bindGameSeat}.
  * 3. **Draws**: the prize-draw entries. They never block the sign-up: without
  *    them it goes anyway, and says why.
@@ -19,7 +20,7 @@
  * Ported from jollity-next `packages/game-chain/src/engine.ts`.
  */
 import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
-import { err, normalizeError, ok, type Result } from "@parity/result";
+import { err, ok, type Result } from "@parity/result";
 
 import { withLiteAlias } from "./as-lite-alias-signer.js";
 import { withScoreParticipant } from "./as-score-participant-signer.js";
@@ -37,7 +38,7 @@ import {
     type DrawEntries,
     type DrawRequirement,
 } from "./draw-entries.js";
-import { ProductIndividualityError } from "./errors.js";
+import { normalizeChainError, type ProductIndividualityError } from "./errors.js";
 import {
     asRegistrationError,
     errorDetail,
@@ -177,10 +178,17 @@ export type RegisterForGameOutcome =
     | { kind: "registered"; route: SeatRoute; draws: DrawOutcome; report: GameRegistrationReport }
     /** Signed up already, by this product or another. */
     | { kind: "already-registered"; report: GameRegistrationReport }
+    /** Unregistered from the running game: no sign-up until it ends. Nothing was signed. */
+    | { kind: "unregistered-from-game"; seat: GameSeat; report: GameRegistrationReport }
     /** Registration is not open by the chain's clock: no game, or past its registration. */
     | { kind: "not-open"; seat: GameSeat; report: GameRegistrationReport }
     /** The deposit route, and the account cannot pay. Nothing was signed. */
-    | { kind: "unfunded"; seat: GameSeat; missing: bigint; report: GameRegistrationReport };
+    | { kind: "unfunded"; seat: GameSeat; missing: bigint; report: GameRegistrationReport }
+    /**
+     * No route: the runtime has no deposit, and the account is neither an active
+     * player nor a lite person's to seat. Nothing was signed.
+     */
+    | { kind: "ineligible"; seat: GameSeat; report: GameRegistrationReport };
 
 /**
  * Sign the player up for the running game: seat, bind, draws, sign. Fails with a
@@ -195,7 +203,7 @@ export async function registerForGame(
     try {
         return ok(await runRegistration(chain, capabilities, options, CHAIN_STEPS));
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 
@@ -302,9 +310,16 @@ async function runRegistration(
                 path: seat.path,
                 ready: seat.ready,
                 registered: seat.registered,
+                unregisteredFromGame: seat.unregisteredFromGame,
                 open: seat.open,
             };
             options.onSeat?.(seat);
+        };
+        const outcomeWithoutSigning = (seat: GameSeat): RegisterForGameOutcome | undefined => {
+            if (seat.registered) return { kind: "already-registered", report };
+            if (seat.unregisteredFromGame) return { kind: "unregistered-from-game", seat, report };
+            if (!seat.open) return { kind: "not-open", seat, report };
+            return undefined;
         };
         const readSeat = (litePerson: boolean) =>
             steps.seat(chain, {
@@ -337,8 +352,8 @@ async function runRegistration(
         }
         recordSeat(seat);
         end("seat");
-        if (seat.registered) return { kind: "already-registered", report };
-        if (!seat.open) return { kind: "not-open", seat, report };
+        const earlyOutcome = outcomeWithoutSigning(seat);
+        if (earlyOutcome) return earlyOutcome;
 
         // ── 2. bind
         if (seat.path === "free" && !seat.ready) {
@@ -367,11 +382,14 @@ async function runRegistration(
             end("bind");
             // The bind can take a while (the proof prompt): the game may have closed,
             // or another product signed the player up, in the meantime.
-            if (seat.registered) return { kind: "already-registered", report };
-            if (!seat.open) return { kind: "not-open", seat, report };
+            const outcomeAfterBind = outcomeWithoutSigning(seat);
+            if (outcomeAfterBind) return outcomeAfterBind;
         }
+        if (seat.path === "ineligible") return { kind: "ineligible", seat, report };
         if (seat.path === "unfunded") {
-            return { kind: "unfunded", seat, missing: seat.required - seat.funds.free, report };
+            // `required` is `null` only without a deposit, where no seat is unfunded.
+            const missing = (seat.required ?? 0n) - seat.funds.free;
+            return { kind: "unfunded", seat, missing, report };
         }
         const route = seat.path;
         report.route = route;
@@ -569,6 +587,7 @@ if (import.meta.vitest) {
             path: "deposit",
             ready: true,
             registered: false,
+            unregisteredFromGame: false,
             open: true,
             required: 10n,
             requirement: { blockers: [] },
@@ -643,6 +662,17 @@ if (import.meta.vitest) {
             expect(calls).toEqual([]);
         });
 
+        test("a player who unregistered from the game ends without signing", async () => {
+            // Signing anyway pays the fee for `Game.UnregisteredFromGame`.
+            const { submit, calls } = fakeSubmit();
+            const outcome = await run(capabilities({ submit }), {
+                seat: async () => seatOf({ unregisteredFromGame: true }),
+            });
+            expect(outcome.kind).toBe("unregistered-from-game");
+            expect(outcome.report.seat).toMatchObject({ unregisteredFromGame: true });
+            expect(calls).toEqual([]);
+        });
+
         test("an account that cannot pay says how much is missing", async () => {
             const { submit, calls } = fakeSubmit();
             const outcome = await run(capabilities({ submit }), {
@@ -654,6 +684,32 @@ if (import.meta.vitest) {
                     }),
             });
             expect(outcome).toMatchObject({ kind: "unfunded", missing: 18n });
+            expect(calls).toEqual([]);
+        });
+
+        /** No route, as a runtime without the play deposit seats anyone but a player or a lite person. */
+        const noRoute = () =>
+            seatOf({
+                path: "ineligible",
+                required: null,
+                funds: { free: 100n, deposit: null, estimatedFee: 0n } as GameSeat["funds"],
+            });
+
+        test("an account with no route ends without signing, whatever its balance", async () => {
+            const { submit, calls } = fakeSubmit();
+            const outcome = await run(capabilities({ submit }), { seat: async () => noRoute() });
+            expect(outcome.kind).toBe("ineligible");
+            expect(outcome.report.seat).toMatchObject({ path: "ineligible" });
+            expect(outcome.report.route).toBeUndefined();
+            expect(calls).toEqual([]);
+        });
+
+        test("a registered account with no route is still success", async () => {
+            const { submit, calls } = fakeSubmit();
+            const outcome = await run(capabilities({ submit }), {
+                seat: async () => ({ ...noRoute(), registered: true }),
+            });
+            expect(outcome.kind).toBe("already-registered");
             expect(calls).toEqual([]);
         });
 
@@ -811,6 +867,23 @@ if (import.meta.vitest) {
             expect(calls[0]!.call).toBe("sign_up_with_account");
         });
 
+        test("a bind refused for good leaves no route on a runtime without the deposit", async () => {
+            const { submit, calls } = fakeSubmit();
+            const seats = [
+                seatOf({ path: "free", ready: false }),
+                seatOf({ path: "ineligible", required: null }),
+            ];
+            const outcome = await run(capabilities({ submit, personhood }), {
+                seat: async () => seats.shift()!,
+                bind: async () => {
+                    throw new GameSeatBindError("pinned-elsewhere", "AnotherAccountInvited", OTHER);
+                },
+            });
+            expect(outcome.kind).toBe("ineligible");
+            expect(outcome.report.bind).toMatchObject({ outcome: "refused", permanent: true });
+            expect(calls).toEqual([]);
+        });
+
         test("after a refused bind, a seat that is now registered or closed signs nothing", async () => {
             for (const [after, kind] of [
                 [seatOf({ registered: true }), "already-registered"],
@@ -853,18 +926,14 @@ if (import.meta.vitest) {
             expect(outcome.report.signUp).toEqual({ outcome: "already-registered" });
         });
 
-        test("a closed registration fails the sign step, not retryable", async () => {
-            const { submit } = fakeSubmit({ ok: false, code: "NoRegistration" });
+        test.each([
+            ["a closed registration", "NoRegistration"],
+            ["an unregistered player, until the game ends", "UnregisteredFromGame"],
+        ])("%s fails the sign step, not retryable", async (_, code) => {
+            const { submit } = fakeSubmit({ ok: false, code });
             const error = await failure(run(capabilities({ submit })));
-            expect(error).toMatchObject({
-                stage: "sign",
-                code: "NoRegistration",
-                retryable: false,
-            });
-            expect(error.report?.signUp).toMatchObject({
-                outcome: "failed",
-                code: "NoRegistration",
-            });
+            expect(error).toMatchObject({ stage: "sign", code, retryable: false });
+            expect(error.report?.signUp).toMatchObject({ outcome: "failed", code });
         });
 
         test("a declined signature is never retryable", async () => {

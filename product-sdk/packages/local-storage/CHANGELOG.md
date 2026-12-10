@@ -1,5 +1,25 @@
 # @parity/product-sdk-local-storage
 
+## 0.3.30
+
+### Patch Changes
+
+- @parity/product-sdk-host@0.37.1
+
+## 0.3.29
+
+### Patch Changes
+
+- Updated dependencies [9a82d4a]
+  - @parity/product-sdk-host@0.37.0
+
+## 0.3.28
+
+### Patch Changes
+
+- Updated dependencies [e686f3f]
+  - @parity/product-sdk-host@0.36.0
+
 ## 0.3.27
 
 ### Patch Changes

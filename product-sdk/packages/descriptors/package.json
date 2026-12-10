@@ -1,11 +1,19 @@
 {
     "name": "@parity/product-sdk-descriptors",
-    "version": "0.14.0",
+    "version": "0.16.0",
     "description": "PAPI-generated chain descriptors for Polkadot ecosystem",
     "license": "Apache-2.0",
     "type": "module",
     "sideEffects": false,
     "exports": {
+        "./stacks": {
+            "types": "./stacks/index.d.ts",
+            "import": "./stacks/index.js"
+        },
+        "./stacks/signed": {
+            "types": "./.trinity/index.d.ts",
+            "import": "./.trinity/index.js"
+        },
         "./devnet-asset-hub": {
             "types": "./chains/devnet-asset-hub/generated/dist/index.d.ts",
             "import": "./chains/devnet-asset-hub/generated/dist/index.js"
@@ -17,10 +25,6 @@
         "./devnet-individuality": {
             "types": "./chains/devnet-individuality/generated/dist/index.d.ts",
             "import": "./chains/devnet-individuality/generated/dist/index.js"
-        },
-        "./kusama-asset-hub": {
-            "types": "./chains/kusama-asset-hub/generated/dist/index.d.ts",
-            "import": "./chains/kusama-asset-hub/generated/dist/index.js"
         },
         "./paseo-asset-hub": {
             "types": "./chains/paseo-asset-hub/generated/dist/index.d.ts",
@@ -38,6 +42,14 @@
             "types": "./chains/polkadot-asset-hub/generated/dist/index.d.ts",
             "import": "./chains/polkadot-asset-hub/generated/dist/index.js"
         },
+        "./polkadot-bulletin": {
+            "types": "./chains/polkadot-bulletin/generated/dist/index.d.ts",
+            "import": "./chains/polkadot-bulletin/generated/dist/index.js"
+        },
+        "./polkadot-individuality": {
+            "types": "./chains/polkadot-individuality/generated/dist/index.d.ts",
+            "import": "./chains/polkadot-individuality/generated/dist/index.js"
+        },
         "./previewnet-asset-hub": {
             "types": "./chains/previewnet-asset-hub/generated/dist/index.d.ts",
             "import": "./chains/previewnet-asset-hub/generated/dist/index.js"
@@ -54,17 +66,34 @@
     "scripts": {
         "generate": "./scripts/generate.sh",
         "build": "./scripts/build.sh",
-        "clean": "rm -rf chains/*/generated/dist chains/*/generated/src chains/*/generated/generated.json"
+        "stacks:update": "trinity-stack update",
+        "clean": "rm -rf chains/*/generated/dist chains/*/generated/src chains/*/generated/generated.json stacks/generated"
     },
     "dependencies": {
         "polkadot-api": "catalog:"
     },
+    "peerDependencies": {
+        "@parity/trinity-stack": "catalog:"
+    },
+    "peerDependenciesMeta": {
+        "@parity/trinity-stack": {
+            "optional": true
+        }
+    },
     "devDependencies": {
+        "@parity/trinity-stack": "catalog:",
+        "@polkadot-api/metadata-builders": "catalog:",
+        "@polkadot-api/substrate-bindings": "catalog:",
         "typescript": "^5.8.3"
     },
     "files": [
         "chains/*/generated/dist/**/*.js",
         "chains/*/generated/dist/**/*.d.ts",
-        "chains/*/.papi/**/*"
+        "chains/*/.papi/**/*",
+        "stacks/index.js",
+        "stacks/index.d.ts",
+        "stacks/generated/*",
+        ".trinity/index.js",
+        ".trinity/index.d.ts"
     ]
 }

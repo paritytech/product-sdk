@@ -11,15 +11,18 @@
 // otherwise answer for each other.
 import { type AbiEntry, type ContractRuntime, createContract } from "@parity/product-sdk-contracts";
 import { createFakeContractRuntime, fakeDryRunResult } from "@parity/product-sdk-contracts/testing";
+import { STACK_GENESIS } from "@parity/product-sdk-descriptors/stacks";
 import { describe, expect, test } from "vitest";
 import {
-    DOTNS_ADDRESSES,
+    DOTNS_ADDRESSES as PINNED_BY_NETWORK,
     DOTNS_POP_CONTROLLER_ABI,
     DOTNS_PROTOCOL_REGISTRY_ABI,
     DOTNS_ROOT_GATEWAY_DISPATCHER_ABI,
 } from "./dotns-abis.js";
 import {
+    DOTNS_CONTENT_RESOLVER_KEY,
     DOTNS_REGISTRY_KEYS,
+    resolveDotNsContentResolver,
     sameAddress,
     type DotNsAddresses,
     type DotNsGatewayQueryApi,
@@ -29,6 +32,9 @@ import {
 } from "./dotns-addresses.js";
 
 const ZERO = "0x0000000000000000000000000000000000000000";
+
+/** The pinned set the runtimes below select: they all report Paseo's Asset Hub genesis. */
+const DOTNS_ADDRESSES = PINNED_BY_NETWORK.paseo;
 
 /** A distinct H160, so a test can never pass by confusing two roles. */
 const addr = (byte: string) => `0x${byte.repeat(20)}` as const;
@@ -76,6 +82,7 @@ function walkChain(options: WalkOptions = {}) {
     const registry = options.protocolRegistry ?? DISCOVERED.protocolRegistry;
 
     const runtime = createFakeContractRuntime({
+        genesisHash: STACK_GENESIS.paseo.AssetHub,
         abi: WALK_ABIS,
         onQuery: ({ dest, functionName, args }) => {
             const at = dest.toLowerCase();
@@ -143,6 +150,9 @@ describe("DOTNS_REGISTRY_KEYS", () => {
     test("the resolver key is `resolver`, not `contentResolver`", () => {
         const contentResolver = `0x${Buffer.from("contentResolver").toString("hex").padEnd(64, "0")}`;
         expect(DOTNS_REGISTRY_KEYS.resolver).not.toBe(contentResolver);
+        // The content resolver has its own key, outside the pinned table.
+        expect(DOTNS_CONTENT_RESOLVER_KEY).toBe(contentResolver);
+        expect(Object.values(DOTNS_REGISTRY_KEYS)).not.toContain(DOTNS_CONTENT_RESOLVER_KEY);
     });
 
     test("every discoverable address has a key, and every key an address", () => {
@@ -257,7 +267,7 @@ describe("discoverDotNsAddresses", () => {
     });
 
     test("a runtime without the pallet fails legibly instead of throwing", async () => {
-        // Polkadot and Kusama Asset Hub have no DotnsGateway pallet at all.
+        // Models an Asset Hub whose runtime has no DotnsGateway pallet.
         const { runtime } = walkChain();
         const r = await discoverDotNsAddresses({ runtime });
         expect(r.ok).toBe(false);
@@ -268,16 +278,73 @@ describe("discoverDotNsAddresses", () => {
 });
 
 describe("resolveDotNsAddresses", () => {
-    test("defaults to the pinned table and reads nothing", async () => {
-        const runtime = {} as ContractRuntime; // any read would throw
-        expect(await resolveDotNsAddresses({ runtime })).toEqual({
+    test("defaults to the pinned set of the network the runtime is on", async () => {
+        // Each network runs its own deployment, so the set must follow the
+        // runtime's genesis rather than default to one network's.
+        for (const network of ["polkadot", "devnet"] as const) {
+            const runtime = createFakeContractRuntime({
+                genesisHash: STACK_GENESIS[network].AssetHub,
+            });
+            expect(await resolveDotNsAddresses({ runtime })).toEqual({
+                ok: true,
+                value: { ...PINNED_BY_NETWORK[network] },
+            });
+        }
+    });
+
+    test("a chain that is no known network's Asset Hub has no pinned set", async () => {
+        const runtime = createFakeContractRuntime({ genesisHash: `0x${"ab".repeat(32)}` });
+        const r = await resolveDotNsAddresses({ runtime });
+        expect(r.ok).toBe(false);
+        if (r.ok) return;
+        expect(r.error.reason).toBe("UnknownNetwork");
+        expect(r.error.message).toContain(`0x${"ab".repeat(32)}`);
+    });
+
+    test("every address passed works on a chain that is no known network's", async () => {
+        const runtime = createFakeContractRuntime({ genesisHash: `0x${"ab".repeat(32)}` });
+        const overrides = {
+            registryAddress: addr("c1"),
+            reverseResolverAddress: addr("c2"),
+            resolverAddress: addr("c3"),
+            registrarControllerAddress: addr("c4"),
+            popRulesAddress: addr("c5"),
+            protocolRegistryAddress: addr("c6"),
+        };
+        expect(await resolveDotNsAddresses({ runtime, ...overrides })).toEqual({
             ok: true,
-            value: { ...DOTNS_ADDRESSES },
+            value: {
+                registry: addr("c1"),
+                reverseResolver: addr("c2"),
+                resolver: addr("c3"),
+                registrarController: addr("c4"),
+                popRules: addr("c5"),
+                protocolRegistry: addr("c6"),
+            },
         });
     });
 
+    test("a genesis read that returns no hash has no pinned set", async () => {
+        const fake = createFakeContractRuntime();
+        const System = { BlockHash: { getValue: async () => undefined } };
+        const runtime = { ...fake, api: { ...fake.api, query: { ...fake.api.query, System } } };
+        const r = await resolveDotNsAddresses({ runtime });
+        expect(r.ok).toBe(false);
+        if (r.ok) return;
+        expect([r.error.reason, r.error.message]).toEqual([
+            "UnknownNetwork",
+            'DotNS has no pinned addresses for this chain: System.BlockHash(0) returned no hash. Pass the addresses, or addressSource: "discovered"',
+        ]);
+    });
+
+    test("a runtime that cannot read its genesis has no pinned set", async () => {
+        const r = await resolveDotNsAddresses({ runtime: createFakeContractRuntime() });
+        expect(r.ok).toBe(false);
+        if (!r.ok) expect(r.error.reason).toBe("UnknownNetwork");
+    });
+
     test("a per-field override wins over the pinned table", async () => {
-        const runtime = {} as ContractRuntime;
+        const runtime = createFakeContractRuntime({ genesisHash: STACK_GENESIS.paseo.AssetHub });
         const r = await resolveDotNsAddresses({ runtime, registryAddress: addr("c1") });
         expect(r).toEqual({
             ok: true,
@@ -369,6 +436,7 @@ describe("verifyDotNsAddresses", () => {
     const agreeing = (overrides: Partial<DotNsAddresses> = {}) => {
         const answers = { ...DOTNS_ADDRESSES, ...overrides };
         const runtime = createFakeContractRuntime({
+            genesisHash: STACK_GENESIS.paseo.AssetHub,
             abi: WALK_ABIS,
             onQuery: ({ dest, functionName, args }) => {
                 const at = dest.toLowerCase();
@@ -532,5 +600,69 @@ describe("the new ABI fragments round-trip", () => {
                 DISCOVERED.popRules,
             ),
         ).toBe(true);
+    });
+});
+
+describe("resolveDotNsContentResolver", () => {
+    const CONTENT_RESOLVER = addr("c1");
+
+    /** A protocol registry at the pinned address answering `get` for the content resolver key. */
+    function registryAnswering(answer: unknown) {
+        return createFakeContractRuntime({
+            genesisHash: STACK_GENESIS.paseo.AssetHub,
+            abi: DOTNS_PROTOCOL_REGISTRY_ABI,
+            onQuery: ({ dest, functionName, args }) => {
+                if (
+                    functionName === "get" &&
+                    dest.toLowerCase() === DOTNS_ADDRESSES.protocolRegistry.toLowerCase()
+                ) {
+                    return String(args?.[0]) === DOTNS_CONTENT_RESOLVER_KEY ? answer : ZERO;
+                }
+                return undefined;
+            },
+        });
+    }
+
+    test("reads the content resolver from the protocol registry, once per runtime", async () => {
+        const runtime = registryAnswering(CONTENT_RESOLVER);
+        const first = await resolveDotNsContentResolver({ runtime });
+        const second = await resolveDotNsContentResolver({ runtime });
+        expect(first.ok && sameAddress(first.value, CONTENT_RESOLVER)).toBe(true);
+        expect(second).toEqual(first);
+        expect(runtime.calls.filter((c) => c.functionName === "get")).toHaveLength(1);
+    });
+
+    test("an unset content resolver is null, not a failure", async () => {
+        const r = await resolveDotNsContentResolver({ runtime: registryAnswering(ZERO) });
+        expect(r).toEqual({ ok: true, value: null });
+    });
+
+    test("a supplied zero address is null, as the chain's is", async () => {
+        const runtime = registryAnswering(CONTENT_RESOLVER);
+        const r = await resolveDotNsContentResolver({ runtime, contentResolverAddress: ZERO });
+        expect(r).toEqual({ ok: true, value: null });
+        expect(runtime.calls).toHaveLength(0);
+    });
+
+    test("a supplied address skips the read", async () => {
+        const runtime = registryAnswering(CONTENT_RESOLVER);
+        const r = await resolveDotNsContentResolver({
+            runtime,
+            contentResolverAddress: addr("c2"),
+        });
+        expect(r).toEqual({ ok: true, value: addr("c2") });
+        expect(runtime.calls).toHaveLength(0);
+    });
+
+    test("a failed read is a discovery failure, and is not cached", async () => {
+        const runtime = registryAnswering(
+            fakeDryRunResult({ failure: { type: "ContractTrapped" } }),
+        );
+        const first = await resolveDotNsContentResolver({ runtime });
+        const second = await resolveDotNsContentResolver({ runtime });
+        expect(first.ok).toBe(false);
+        if (!first.ok) expect(first.error.reason).toBe("AddressDiscovery");
+        expect(second.ok).toBe(false);
+        expect(runtime.calls.filter((c) => c.functionName === "get")).toHaveLength(2);
     });
 });

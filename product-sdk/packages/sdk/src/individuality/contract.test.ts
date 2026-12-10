@@ -26,11 +26,12 @@
  * demands a pallet the chain does not have, because the descriptor types do not
  * fully resolve through that package's dependency graph. Here, where both
  * `chain-client` and the individuality package are direct dependencies, it
- * correctly rejects a bogus contract. The negative control below keeps that
- * property honest: if `IndividualityChain` ever stopped constraining, the
- * `@ts-expect-error` would report as unused and this file would fail.
+ * correctly rejects a bogus contract. The negative controls below guard that
+ * property: if `IndividualityChain` ever stopped constraining,
+ * `RejectsClientWithoutScore` would become `false` and this file would fail to
+ * typecheck.
  */
-import type { getChainAPI } from "@parity/product-sdk-chain-client";
+import type { AnyPresetClient, getChainAPI } from "@parity/product-sdk-chain-client";
 import type {
     RingLocation as HostRingLocation,
     RingVRFProof as HostRingVRFProof,
@@ -57,8 +58,11 @@ import type {
     PeopleAirdropsRegisterChain,
     NetworkSuffixChain,
     PapiIndividualityChain,
+    ParticipantsEntry as SdkParticipantsEntry,
+    PlayDepositEntry as SdkPlayDepositEntry,
     ParticipantWatchChain,
     PlayerWatchChain,
+    PlayersEntry as SdkPlayersEntry,
     PrizeStatusChain,
     RegisterChain,
     RegistrationEligibilityChain,
@@ -73,6 +77,7 @@ import type {
     RingVRFProof as AsPersonRingVRFProof,
 } from "@parity/product-sdk-individuality";
 import { expect, test } from "vitest";
+import type { WithoutPallets } from "../contract-harness.js";
 
 // The false branch must be `false`, not `never`. `never` is assignable to
 // `true`, so a `never` branch would make the assertion unfalsifiable.
@@ -81,8 +86,8 @@ type Assert<T extends true> = T;
 type PaseoClient = Awaited<ReturnType<typeof getChainAPI<"paseo">>>;
 type DevnetClient = Awaited<ReturnType<typeof getChainAPI<"devnet">>>;
 // Previewnet runs a Paseo runtime kept a step ahead of paseo-next-v2, so it
-// satisfies every individuality contract paseo does — including the game
-// surface devnet predates. These assertions are a compile-time guard on the
+// satisfies every individuality contract paseo does, including the game
+// surface. These assertions are a compile-time guard on the
 // re-added descriptor. The only shape drift is `PeopleLite.LitePeople`'s method
 // enum gaining a `Fee` variant, which the contracts type as `unknown` and absorb.
 type PreviewnetClient = Awaited<ReturnType<typeof getChainAPI<"previewnet">>>;
@@ -103,9 +108,9 @@ type DevnetSatisfiesConsumers = Assert<DevnetClient extends ConsumersChain ? tru
 type PreviewnetSatisfiesConsumers = Assert<PreviewnetClient extends ConsumersChain ? true : false>;
 
 // Separate from the personhood contract: reading draws needs neither `Resources`
-// nor `PeopleLite`. Both chains satisfy it, which is weaker than it looks — devnet's
-// event-id base is 28 bytes to paseo's 27, and `SizedHex<N>` erases `N`, so only the
-// length check in `airdrop-ids.ts` catches that.
+// nor `PeopleLite`. Every chain satisfies it, which is weaker than it looks: an
+// event-id base of the wrong length would pass too, because `SizedHex<N>` erases
+// `N`, so only the length check in `airdrop-ids.ts` catches that.
 type PaseoSatisfiesAirdropContract = Assert<PaseoClient extends AirdropChain ? true : false>;
 type DevnetSatisfiesAirdropContract = Assert<DevnetClient extends AirdropChain ? true : false>;
 type PreviewnetSatisfiesAirdropContract = Assert<
@@ -114,7 +119,7 @@ type PreviewnetSatisfiesAirdropContract = Assert<
 
 // `PeopleAirdrops` — the recurring draws entered under an airdrop alias. The
 // chain contracts were written from the pallet's storage and calls, so these are
-// what tie them to the emitted descriptors. Devnet's runtime predates the pallet.
+// what tie them to the emitted descriptors.
 type PaseoSatisfiesPeopleAirdrops = Assert<PaseoClient extends PeopleAirdropsChain ? true : false>;
 type PreviewnetSatisfiesPeopleAirdrops = Assert<
     PreviewnetClient extends PeopleAirdropsChain ? true : false
@@ -127,20 +132,14 @@ type PreviewnetSatisfiesPeopleAirdropsRegister = Assert<
 >;
 
 // Same again for the current-game contract, which shares no entry with either of
-// the other two — but paseo only, and that asymmetry is the point.
+// the other two. A paseo client without Game is the negative control below.
 type PaseoSatisfiesGameContract = Assert<PaseoClient extends GameChain ? true : false>;
-// Previewnet is ahead of paseo, so it carries the game surface too (unlike devnet).
 type PreviewnetSatisfiesGameContract = Assert<PreviewnetClient extends GameChain ? true : false>;
-
-// Devnet's metadata predates the multi-airdrop game work — the 28-byte base above is
-// one symptom, `game-types.ts` lists the rest — so the game surface is paseo-only.
-// Asserted negatively on purpose: a devnet re-pin breaks this line, which is the
-// prompt to flip it positive and check the read against it.
-type DevnetPredatesTheGameContract = Assert<DevnetClient extends GameChain ? false : true>;
+type DevnetHasTheGameContract = Assert<DevnetClient extends GameChain ? true : false>;
 
 // `GamePlayersChain` is the opt-in half of the game read (`players`), typed
 // separately so a caller who never asks about a player keeps the narrower
-// contract. Both game-capable chains carry `Game.Players`.
+// contract. It reads through the raw client, which both chain shapes carry.
 type PaseoSatisfiesPlayersContract = Assert<PaseoClient extends GamePlayersChain ? true : false>;
 type PreviewnetSatisfiesPlayersContract = Assert<
     PreviewnetClient extends GamePlayersChain ? true : false
@@ -150,7 +149,10 @@ type PreviewnetSatisfiesPlayersContract = Assert<
 // where the chain-client shape puts it, or every contract above would be
 // satisfied by `getChainAPI` and none by a self-connected product.
 type FromPapiSatisfiesContracts = Assert<
-    PapiIndividualityChain<PaseoClient["individuality"]> extends IndividualityChain &
+    PapiIndividualityChain<
+        PaseoClient["individuality"],
+        PaseoClient["raw"]["individuality"]
+    > extends IndividualityChain &
         AirdropChain &
         GameChain &
         GamePlayersChain &
@@ -161,6 +163,13 @@ type FromPapiSatisfiesContracts = Assert<
         WatchChains
         ? true
         : false
+>;
+// A bare block source lacks the unsafe API the player and participant reads use.
+type BlockSourceFailsPlayersContract = Assert<
+    PapiIndividualityChain<PaseoClient["individuality"]> extends GamePlayersChain ? false : true
+>;
+type BlockSourceFailsParticipantsContract = Assert<
+    PapiIndividualityChain<PaseoClient["individuality"]> extends IndividualityChain ? false : true
 >;
 
 // Storage is the only way either chain resolves a suffix since the re-pin, so the
@@ -180,40 +189,27 @@ type PreviewnetSatisfiesScoreContext = Assert<
     PreviewnetClient extends ScoreContextChain ? true : false
 >;
 
-// The suffix moved from a constant to storage upstream, and the 2026-09-03 re-pin
-// brought that to both live chains. Devnet still predates it, so it holds the old
-// shape and is the one asserted negatively now.
-type PreviewnetPredatesTheLegacySuffix = Assert<
-    PreviewnetClient extends LegacySuffixChain ? false : true
->;
-type PaseoPredatesTheLegacySuffix = Assert<PaseoClient extends LegacySuffixChain ? false : true>;
-type DevnetPredatesTheLegacySuffix = Assert<DevnetClient extends LegacySuffixChain ? false : true>;
+// The suffix moved from a constant to storage upstream, and every network reads
+// it from storage now.
 type PreviewnetHasSuffixStorage = Assert<
     PreviewnetClient extends NetworkSuffixChain ? true : false
 >;
 type PaseoHasSuffixStorage = Assert<PaseoClient extends NetworkSuffixChain ? true : false>;
-type DevnetHasNoSuffixStorage = Assert<DevnetClient extends NetworkSuffixChain ? false : true>;
+type DevnetHasSuffixStorage = Assert<DevnetClient extends NetworkSuffixChain ? true : false>;
 
 // The two are declared separately, so a rename on either side would go
 // unnoticed anywhere but here.
 type LocalRingLocationFitsHost = Assert<SdkRingLocation extends HostRingLocation ? true : false>;
 type HostRingLocationFitsLocal = Assert<HostRingLocation extends SdkRingLocation ? true : false>;
 
-// Negative control, kept type-only so it emits no runtime code. If
-// `IndividualityChain` ever stopped constraining, this flips to `false` and the
-// file fails to typecheck, which is what keeps the assertions above honest.
+// A client with no People chain at all, kept type-only so it emits no runtime
+// code: the negative control for the contracts that have no pallet-less check
+// further down.
 type ClientWithoutIndividuality = {
     assetHub: unknown;
     raw: { assetHub: unknown };
     destroy(): void;
 };
-type RejectsBogusClient = Assert<
-    ClientWithoutIndividuality extends IndividualityChain ? false : true
->;
-type RejectsBogusAirdropClient = Assert<
-    ClientWithoutIndividuality extends AirdropChain ? false : true
->;
-type RejectsBogusGameClient = Assert<ClientWithoutIndividuality extends GameChain ? false : true>;
 type RejectsBogusPlayersClient = Assert<
     ClientWithoutIndividuality extends GamePlayersChain ? false : true
 >;
@@ -243,16 +239,15 @@ type AirdropEventIdBase = Awaited<ReturnType<GameConstants["airdrop_event_id_bas
 type EventIdBaseIsAString = Assert<AirdropEventIdBase extends string ? true : false>;
 
 // The composed prize-status read spans both pallets, so it is the intersection
-// that has to hold — and on paseo only, since it inherits `GameChain`.
+// that has to be satisfied. It inherits `GameChain`, so a paseo client without Game is
+// its negative control below.
 type PaseoSatisfiesPrizeStatusContract = Assert<
     PaseoClient extends PrizeStatusChain ? true : false
 >;
 type PreviewnetSatisfiesPrizeStatusContract = Assert<
     PreviewnetClient extends PrizeStatusChain ? true : false
 >;
-type DevnetPredatesThePrizeStatusContract = Assert<
-    DevnetClient extends PrizeStatusChain ? false : true
->;
+type DevnetHasThePrizeStatusContract = Assert<DevnetClient extends PrizeStatusChain ? true : false>;
 
 // `Registrations` is keyed by the entropy slot with the entry as its *value*, so
 // `readDrawRegistration` can only work by scanning the event's prefix. Pinning the
@@ -388,9 +383,6 @@ type PaseoSatisfiesCreditCandidatesContract = Assert<
 type PreviewnetSatisfiesCreditCandidatesContract = Assert<
     PreviewnetClient extends CreditCandidatesChain ? true : false
 >;
-type RejectsBogusRosterClient = Assert<
-    ClientWithoutIndividuality extends RosterChain ? false : true
->;
 
 // The watches take `watchValue` rather than `getValue`, which the pinned contracts
 // never name, so a PAPI release that changed its emission shape fails here.
@@ -405,11 +397,9 @@ type RejectsBogusWatchClient = Assert<
 
 // Game sign-up.
 type PaseoSatisfiesSignUpContract = Assert<PaseoClient extends SignUpChain ? true : false>;
-type RejectsBogusSignUpClient = Assert<
-    ClientWithoutIndividuality extends SignUpChain ? false : true
->;
 
-// The cost read also takes the raw client, for the chain spec that names the token.
+// The cost read also takes the raw client, for the chain spec that names the token
+// and for the unsafe API it reads the play deposit through.
 type PaseoSatisfiesSignUpFundsContract = Assert<
     PaseoClient extends SignUpFundsChain ? true : false
 >;
@@ -419,31 +409,47 @@ type PreviewnetSatisfiesSignUpFundsContract = Assert<
 type RejectsBogusSignUpFundsClient = Assert<
     ClientWithoutIndividuality extends SignUpFundsChain ? false : true
 >;
+// `Game.PlayDepositAmount` is not in the typed contract: People runtimes from
+// individuality-community#284 on have no such entry, and descriptors refreshed from
+// one lose it. While a network's descriptors still carry it, it must be the entry the
+// unsafe read expects; once they do not, there is nothing left to compare.
+type TypedPlayDeposit<Client> = Client extends {
+    individuality: { query: { Game: { PlayDepositAmount: infer Entry } } };
+}
+    ? Entry
+    : SdkPlayDepositEntry;
+type PaseoPlayDepositMatchesUnsafeEntry = Assert<
+    TypedPlayDeposit<PaseoClient> extends SdkPlayDepositEntry ? true : false
+>;
+type PreviewnetPlayDepositMatchesUnsafeEntry = Assert<
+    TypedPlayDeposit<PreviewnetClient> extends SdkPlayDepositEntry ? true : false
+>;
+type DevnetPlayDepositMatchesUnsafeEntry = Assert<
+    TypedPlayDeposit<DevnetClient> extends SdkPlayDepositEntry ? true : false
+>;
 // The fee comes from the built sign-up itself, so a real PAPI transaction must fit.
 type SignUpTxIsFeeEstimable = Assert<
     ReturnType<GameTx["sign_up_with_account"]> extends FeeEstimable ? true : false
 >;
 
-// `SignUpChain` alone does not reject devnet and cannot: a `tx` argument is
-// checked contravariantly and excess-property checking does not apply between
-// named types, so an interface naming `airdrops` is satisfied by devnet's call,
-// which has only `airdrop`. `identifier_key` does not separate them either, since
-// `SizedHex<N>`'s brand is optional. Assert on the intersection the read takes,
-// where `GameChain` is the half that rejects devnet.
+// `SignUpChain` alone cannot reject a chain whose call takes the older `airdrop`
+// argument: a `tx` argument is checked contravariantly and excess-property
+// checking does not apply between named types, so an interface naming `airdrops`
+// is satisfied by such a call. `identifier_key` does not separate them either,
+// since `SizedHex<N>`'s brand is optional. Assert on the intersection the read
+// takes, where `GameChain` is the half that rejects such a chain.
 type PaseoSatisfiesSignUpRead = Assert<PaseoClient extends GameChain & SignUpChain ? true : false>;
 type PreviewnetSatisfiesSignUpRead = Assert<
     PreviewnetClient extends GameChain & SignUpChain ? true : false
 >;
-type DevnetPredatesTheSignUpRead = Assert<
-    DevnetClient extends GameChain & SignUpChain ? false : true
->;
+type DevnetHasTheSignUpRead = Assert<DevnetClient extends GameChain & SignUpChain ? true : false>;
 
-// The divergence itself: devnet's argument is `airdrop`, so `signUpWithAccountTx`
-// emitting `airdrops` would encode as `undefined` and enter no draw at all.
+// Devnet's call takes `airdrops`, like paseo's, so the object
+// `signUpWithAccountTx` emits encodes the same way on every network.
 type DevnetGameTx = DevnetClient["individuality"]["tx"]["Game"];
 type DevnetSignUpArgs = Parameters<DevnetGameTx["sign_up_with_account"]>[0];
-type DevnetHasNoAirdropsArg = Assert<"airdrops" extends keyof DevnetSignUpArgs ? false : true>;
-type DevnetHasTheSingularArg = Assert<"airdrop" extends keyof DevnetSignUpArgs ? true : false>;
+type DevnetHasTheAirdropsArg = Assert<"airdrops" extends keyof DevnetSignUpArgs ? true : false>;
+type DevnetHasNoSingularArg = Assert<"airdrop" extends keyof DevnetSignUpArgs ? false : true>;
 
 // Pinned by name for the same reason `claim_airdrop`'s are: PAPI encodes the
 // object it is handed, so a renamed field silently encodes as `undefined`.
@@ -493,19 +499,14 @@ type RejectsItemMissingValue = Assert<
 >;
 
 // The lite sign-up surface: the alias binding, the lite-person marker, the
-// invite pin, the ring membership entry and the free sign-up call. Paseo and
-// previewnet carry all five; devnet predates `Game.LiteInvites` and the call,
-// so it is asserted negatively, like the game surface it composes with.
+// invite pin, the ring membership entry and the free sign-up call. Paseo,
+// previewnet and devnet carry all five; a paseo client without Game is the
+// negative control below.
 type PaseoSatisfiesLiteSignUpContract = Assert<PaseoClient extends LiteSignUpChain ? true : false>;
 type PreviewnetSatisfiesLiteSignUpContract = Assert<
     PreviewnetClient extends LiteSignUpChain ? true : false
 >;
-type DevnetPredatesTheLiteSignUpContract = Assert<
-    DevnetClient extends LiteSignUpChain ? false : true
->;
-type RejectsBogusLiteSignUpClient = Assert<
-    ClientWithoutIndividuality extends LiteSignUpChain ? false : true
->;
+type DevnetHasTheLiteSignUpContract = Assert<DevnetClient extends LiteSignUpChain ? true : false>;
 
 // `LiteSignUpChain` alone proves nothing about what the read accepts: it takes
 // an intersection and resolves a suffix.
@@ -513,18 +514,15 @@ type LiteSignUpReadBase = GameChain & SignUpChain & ScoreContextChain & LiteSign
 type PaseoSatisfiesTheLiteReadWithATld = Assert<
     PaseoClient extends LiteSignUpReadBase ? true : false
 >;
-// Both chains resolve the suffix from storage since the 2026-09-03 re-pin, so the
-// storage overload is the live path and neither can use the constant one.
+// Both chains resolve the suffix from storage, so the storage overload is the
+// live path.
 type PaseoSatisfiesTheLiteReadFromStorage = Assert<
     PaseoClient extends LiteSignUpReadBase & NetworkSuffixChain ? true : false
 >;
 type PreviewnetSatisfiesTheLiteReadFromStorage = Assert<
     PreviewnetClient extends LiteSignUpReadBase & NetworkSuffixChain ? true : false
 >;
-type NeitherChainHasTheLegacyConstant = Assert<
-    PaseoClient | PreviewnetClient extends LiteSignUpReadBase & LegacySuffixChain ? false : true
->;
-type DevnetPredatesTheLiteRead = Assert<DevnetClient extends LiteSignUpReadBase ? false : true>;
+type DevnetHasTheLiteRead = Assert<DevnetClient extends LiteSignUpReadBase ? true : false>;
 
 // Wider than the reads above: the builder assembles the extrinsic itself, so it
 // needs the chain spec and the metadata blob, not just the call.
@@ -572,9 +570,8 @@ type FromPapiSatisfiesRegistrationContract = Assert<
         ? true
         : false
 >;
-type DevnetPredatesRegistration = Assert<DevnetClient extends GameRegistrationChain ? false : true>;
-type RejectsBogusRegistrationClient = Assert<
-    ClientWithoutIndividuality extends GameRegistrationChain ? false : true
+type DevnetHasTheRegistrationContract = Assert<
+    DevnetClient extends GameRegistrationChain ? true : false
 >;
 
 // Pinned by name for the same reason `sign_up_with_account`'s are: PAPI encodes
@@ -624,8 +621,9 @@ type MembersTakesTwoKeys = Assert<
     MembersKey extends [unknown, unknown, ...unknown[]] ? true : false
 >;
 
-// `Game.Players`: the variant spelling the read keys by, and the one field it uses.
-// Sibling reads got exactly these pins.
+// `Game.Players`: the variant spelling the read keys by. The read goes through the
+// unsafe API, which PAPI leaves untyped, so the typed entry stands in for it: the
+// same methods, emissions and key, and a value `toPlayerRegistrationState` decodes.
 type PlayersEntry = PaseoClient["individuality"]["query"]["Game"]["Players"];
 type PlayersKey = Parameters<PlayersEntry["getValue"]>[0];
 type PlayersKeyIsAccountOrPerson = Assert<
@@ -634,8 +632,12 @@ type PlayersKeyIsAccountOrPerson = Assert<
 type RejectsAliasSpelling = Assert<
     { type: "Alias"; value: string } extends PlayersKey ? false : true
 >;
-type PlayersValue = NonNullable<Awaited<ReturnType<PlayersEntry["getValue"]>>>;
-type PlayersHasRegistered = Assert<"registered" extends keyof PlayersValue ? true : false>;
+type PaseoPlayersMatchUnsafeEntry = Assert<PlayersEntry extends SdkPlayersEntry ? true : false>;
+type PreviewnetPlayersMatchUnsafeEntry = Assert<
+    PreviewnetClient["individuality"]["query"]["Game"]["Players"] extends SdkPlayersEntry
+        ? true
+        : false
+>;
 
 type PaseoSatisfiesRegisterContract = Assert<PaseoClient extends RegisterChain ? true : false>;
 type PreviewnetSatisfiesRegisterContract = Assert<
@@ -674,6 +676,80 @@ type ThresholdValue = Awaited<ReturnType<ScoreStorage["PersonhoodThreshold"]["ge
 type ThresholdIsNotOptional = Assert<undefined extends ThresholdValue ? false : true>;
 type ParticipantsValue = Awaited<ReturnType<ScoreStorage["Participants"]["getValue"]>>;
 type ParticipantsIsOptional = Assert<undefined extends ParticipantsValue ? true : false>;
+
+// `Score.Participants` is read through the unsafe API too, so the typed entry stands
+// in for it as `Game.Players`' does: the same methods, emissions and key, and a value
+// `toPersonhoodParticipant` decodes, whichever `Recognized` shape the descriptors pin.
+type PaseoParticipantsMatchUnsafeEntry = Assert<
+    ScoreStorage["Participants"] extends SdkParticipantsEntry ? true : false
+>;
+type PreviewnetParticipantsMatchUnsafeEntry = Assert<
+    PreviewnetClient["individuality"]["query"]["Score"]["Participants"] extends SdkParticipantsEntry
+        ? true
+        : false
+>;
+type DevnetParticipantsMatchUnsafeEntry = Assert<
+    DevnetClient["individuality"]["query"]["Score"]["Participants"] extends SdkParticipantsEntry
+        ? true
+        : false
+>;
+
+type PolkadotClient = Awaited<ReturnType<typeof getChainAPI<"polkadot">>>;
+type PolkadotSatisfiesConsumers = Assert<PolkadotClient extends ConsumersChain ? true : false>;
+type PolkadotHasSuffixStorage = Assert<PolkadotClient extends NetworkSuffixChain ? true : false>;
+
+// Negative controls: a paseo client with the pallet a contract requires taken out.
+// If a contract ever stopped requiring that pallet, its line here would fail.
+type ClientWithoutScore = WithoutPallets<PaseoClient, "individuality", "Score">;
+type ClientWithoutGame = WithoutPallets<PaseoClient, "individuality", "Game">;
+type ClientWithoutNetworkSuffix = WithoutPallets<PaseoClient, "individuality", "NetworkSuffix">;
+type ClientWithoutAirdrop = WithoutPallets<PaseoClient, "individuality", "Airdrop">;
+type ClientWithoutPeopleAirdrops = WithoutPallets<PaseoClient, "individuality", "PeopleAirdrops">;
+type RejectsClientWithoutScore = Assert<
+    ClientWithoutScore extends IndividualityChain ? false : true
+>;
+type RejectsScoreContextWithoutScore = Assert<
+    ClientWithoutScore extends ScoreContextChain ? false : true
+>;
+type RejectsClientWithoutGame = Assert<ClientWithoutGame extends GameChain ? false : true>;
+type RejectsClientWithoutNetworkSuffix = Assert<
+    ClientWithoutNetworkSuffix extends NetworkSuffixChain ? false : true
+>;
+// No network has the suffix as a constant any more, so the legacy contract is
+// checked against the score-context contract, which has no `Score.Suffix`.
+type RejectsScoreContextAsLegacySuffix = Assert<
+    ScoreContextChain extends LegacySuffixChain ? false : true
+>;
+type RejectsClientWithoutAirdrop = Assert<ClientWithoutAirdrop extends AirdropChain ? false : true>;
+type RejectsClientWithoutPeopleAirdrops = Assert<
+    ClientWithoutPeopleAirdrops extends PeopleAirdropsChain ? false : true
+>;
+type RejectsSignUpWithoutGame = Assert<ClientWithoutGame extends SignUpChain ? false : true>;
+type RejectsRosterWithoutGame = Assert<ClientWithoutGame extends RosterChain ? false : true>;
+type RejectsPrizeStatusWithoutGame = Assert<
+    ClientWithoutGame extends PrizeStatusChain ? false : true
+>;
+type RejectsLiteSignUpWithoutGame = Assert<
+    ClientWithoutGame extends LiteSignUpChain ? false : true
+>;
+type RejectsLiteReadWithoutGame = Assert<
+    ClientWithoutGame extends LiteSignUpReadBase ? false : true
+>;
+type RejectsRegistrationWithoutGame = Assert<
+    ClientWithoutGame extends GameRegistrationChain ? false : true
+>;
+type RejectsPlayerWatchWithoutGame = Assert<
+    ClientWithoutGame extends PlayerWatchChain ? false : true
+>;
+type RejectsParticipantWatchWithoutScore = Assert<
+    ClientWithoutScore extends ParticipantWatchChain ? false : true
+>;
+type RejectsClaimWithoutScore = Assert<ClientWithoutScore extends ClaimChain ? false : true>;
+
+// The zero-argument `getChainAPI()` may return any environment's client, and
+// Polkadot People does not run the Game pallet, so a Game read requires an explicit network.
+// @ts-expect-error Polkadot People has no Game pallet
+type AnyPresetLacksGame = Assert<AnyPresetClient extends GameChain ? true : false>;
 
 test("the individuality chain contract is asserted at compile time", () => {
     // The type assertions above are the test. This keeps vitest from reporting

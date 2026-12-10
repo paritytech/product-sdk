@@ -26,12 +26,13 @@
  * ```
  *
  * The read is {@link readGameSignUpRequirement} plus the lite gates, all at one
- * pinned block, and its blockers are a superset of the account read's
- * (`LiteSignUpBlocker` in `signup-types.ts`). Three of its facts are easy to
- * get wrong from the pallet docs alone:
+ * pinned block, and its blockers are the account read's and the lite ones
+ * (`LiteSignUpBlocker` in `signup-types.ts`), less `NotActivePlayer`: this is
+ * the call that seats an account with no player record. Three of its facts are
+ * easy to get wrong from the pallet docs alone:
  *
  * - **`sign_up_inner` rejects an invited sign-up whenever a `Game.Players`
- *   entry exists**, before it reads `registered`, and a finished game leaves
+ *   entry exists**, before it reads the registration, and a finished game leaves
  *   one behind. The free call is right on a first sign-up and after an archive;
  *   every other time the player uses `signUpWithAccountTx`.
  * - **`Game.LiteInvites[alias]` pins forever** the one account a lite person
@@ -49,9 +50,9 @@
  * caller-supplied parameter this package never derives.
  */
 import { AccountId } from "polkadot-api";
-import { err, normalizeError, ok, type Result } from "@parity/result";
+import { err, ok, type Result } from "@parity/result";
 import { bytesToHex } from "@parity/product-sdk-utils";
-import { ProductIndividualityError } from "./errors.js";
+import { normalizeChainError, ProductIndividualityError } from "./errors.js";
 import type { GameChain } from "./game-read.js";
 import { readAt, readPinned, type ReadAt } from "./pinned.js";
 import { sameAccount } from "./same-account.js";
@@ -251,7 +252,7 @@ export async function readLiteSignUpRequirement(
     try {
         return ok(await runLiteSignUpRequirementRead(chain, options));
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 
@@ -293,6 +294,8 @@ async function readLiteSignUpRequirementAt(
                     signal,
                 },
                 snapshot,
+                // The invite seats an account with no player record: no `NotActivePlayer`.
+                "lite-invite",
             ),
             runScoreContextRead(chain, { signal, tld: options.tld }, snapshot),
             query.PeopleLite.AccountToAlias.getValue(account, at),
@@ -317,7 +320,9 @@ async function readLiteSignUpRequirementAt(
     if (liteMemberKey !== undefined && membership?.type !== "Included") {
         liteBlockers.push({ tag: "NotLiteMember" });
     }
-    if (player !== undefined && player.registered !== true) {
+    // A player in the running game already has the account read's blocker,
+    // the better message for it.
+    if (player === "NotRegistered") {
         liteBlockers.push({ tag: "AlreadyPlaying" });
     }
     if (statementAlias !== undefined) {
@@ -486,6 +491,27 @@ if (import.meta.vitest) {
             raw: {
                 individuality: {
                     getFinalizedBlock: async () => ({ hash: BLOCK_HASH, number: 42 }),
+                    getUnsafeApi: () => ({
+                        query: {
+                            Game: {
+                                Players: {
+                                    getValue: async (key: unknown, options: unknown) => {
+                                        calls.keys.players = key;
+                                        calls.at.players = options;
+                                        return overrides.player;
+                                    },
+                                },
+                            },
+                            Score: {
+                                Participants: {
+                                    getValue: async (key: unknown) => {
+                                        calls.keys.participants = key;
+                                        return overrides.participant;
+                                    },
+                                },
+                            },
+                        },
+                    }),
                 },
             },
             individuality: {
@@ -520,13 +546,6 @@ if (import.meta.vitest) {
                         },
                         GameSchedules: { getValue: async () => [] },
                         StoredPhaseDurations: { getValue: async () => undefined },
-                        Players: {
-                            getValue: async (key: unknown, options: unknown) => {
-                                calls.keys.players = key;
-                                calls.at.players = options;
-                                return overrides.player;
-                            },
-                        },
                         LiteInvites: {
                             getValue: async (key: unknown, options: unknown) => {
                                 calls.keys.liteInvites = key;
@@ -539,14 +558,6 @@ if (import.meta.vitest) {
                                 calls.keys.stmtAccount = key;
                                 calls.at.stmtAccount = options;
                                 return overrides.statementAlias;
-                            },
-                        },
-                    },
-                    Score: {
-                        Participants: {
-                            getValue: async (key: unknown) => {
-                                calls.keys.participants = key;
-                                return overrides.participant;
                             },
                         },
                     },
@@ -654,10 +665,10 @@ if (import.meta.vitest) {
         });
 
         test.each([
-            ["an existing unregistered player", { registered: false }, ["AlreadyPlaying"]],
+            ["an existing player not in this game", { registered: false }, ["AlreadyPlaying"]],
             ["an archived player, no entry at all", undefined, []],
         ])("%s: the invited call is right only before the first game", async (_, player, tags) => {
-            // sign_up_inner rejects an invited sign-up before it reads `registered`.
+            // sign_up_inner rejects an invited sign-up before it reads the registration.
             const { chain } = fakeChain({ binding: BOUND, invited: ACCOUNT, player });
             const value = unwrapOk(
                 await readLiteSignUpRequirement(chain, { account: ACCOUNT, now: 1_000 }),
@@ -666,18 +677,18 @@ if (import.meta.vitest) {
             expect(value.blockers.map((blocker) => blocker.tag)).toEqual(tags);
         });
 
-        test("a registered player is AlreadyRegistered, not AlreadyPlaying", async () => {
+        test.each([
+            ["registered", { registered: true }, "AlreadyRegistered"],
+            ["unregistered", { registration: { type: "Unregistered" } }, "UnregisteredFromGame"],
+        ])("a %s player gets the account read's blocker only", async (_, player, tag) => {
             // The account read's arm is the better message for the running game.
-            const { chain } = fakeChain({
-                binding: BOUND,
-                invited: ACCOUNT,
-                player: { registered: true },
-            });
+            const { chain } = fakeChain({ binding: BOUND, invited: ACCOUNT, player });
             const value = unwrapOk(
                 await readLiteSignUpRequirement(chain, { account: ACCOUNT, now: 1_000 }),
             );
 
-            expect(value.blockers.map((blocker) => blocker.tag)).toEqual(["AlreadyRegistered"]);
+            expect(value.canSignUp).toBe(false);
+            expect(value.blockers.map((blocker) => blocker.tag)).toEqual([tag]);
         });
 
         test.each([
@@ -930,6 +941,31 @@ if (import.meta.vitest) {
             expect(value.canSignUp).toBe(true);
             expect(value.canEnterDraws).toBe(true);
             expect(value.variant).toBe("Alias");
+            expect(value.blockers).toEqual([]);
+        });
+
+        test("lite-clear and newly recognized enters the draws with the Account arm", async () => {
+            // From individuality-community#270 on the chain takes either arm from this
+            // player, and the `Alias` proofs may not be buildable yet.
+            const { chain } = fakeChain({
+                binding: BOUND,
+                invited: ACCOUNT,
+                participant: {
+                    score: 10,
+                    streak: { type: "Attended", value: 1 },
+                    attendance_history: 1,
+                    reached_personhood: true,
+                    has_ever_reached_personhood: true,
+                    recognition: { type: "Recognized", value: { id: 5n, newly_recognized: true } },
+                    last_attended_game: 6,
+                },
+            });
+            const value = unwrapOk(
+                await readLiteSignUpRequirement(chain, { account: ACCOUNT, now: 1_000 }),
+            );
+
+            expect(value.canEnterDraws).toBe(true);
+            expect(value.variant).toBe("Account");
             expect(value.blockers).toEqual([]);
         });
 

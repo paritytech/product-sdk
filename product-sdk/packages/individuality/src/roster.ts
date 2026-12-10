@@ -12,10 +12,14 @@
  * The group arithmetic mirrors the pallet: `numberOfGroups` groups, and a player at
  * index `i` sits in group `i % numberOfGroups` with every index that shares it.
  */
-import { err, normalizeError, ok, type Result } from "@parity/result";
+import { err, ok, type Result } from "@parity/result";
 import { hexToBytes } from "@parity/product-sdk-utils";
 import { creditHash } from "./credits.js";
-import { IndividualityDecodeError, ProductIndividualityError } from "./errors.js";
+import {
+    IndividualityDecodeError,
+    normalizeChainError,
+    ProductIndividualityError,
+} from "./errors.js";
 import { toCurrentGame, type RawGameInfo } from "./game-decode.js";
 import { readAt, readPinned, type PinnedChain, type ReadAt } from "./pinned.js";
 import type { PlayerKey } from "./player-key.js";
@@ -125,7 +129,7 @@ export async function readPlayerIndices(
     try {
         return ok(await runPlayerIndicesRead(chain, options));
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 
@@ -174,7 +178,7 @@ export async function readGroupMembers(
     try {
         return ok(await runGroupMembersRead(chain, options));
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 
@@ -254,7 +258,7 @@ export async function readCommunicationIdentifier(
     try {
         return ok(await runCommunicationIdentifierRead(chain, options));
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 
@@ -318,7 +322,7 @@ export async function readCreditCandidates(
     try {
         return ok(await runCreditCandidatesRead(chain, options));
     } catch (cause) {
-        return err(normalizeError(cause, ProductIndividualityError));
+        return err(await normalizeChainError(cause, chain));
     }
 }
 

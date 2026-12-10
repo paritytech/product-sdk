@@ -12,8 +12,8 @@
  *
  * **Names are rooted at the network's TLD, which is per deployment.** It is
  * fixed when `DotnsProtocolRegistry.initialize` runs, has no setter, and is
- * published as `tld()`. `.paseo` on Paseo Asset Hub Next V2, `.test` on
- * Previewnet, and operators can choose others. Every entry point that hashes a
+ * published as `tld()`. `.dot` on Polkadot and devnet, `.paseo` on Paseo Asset
+ * Hub Next V2, `.testnet` on previewnet, and operators can choose others. Every entry point that hashes a
  * name therefore asks the chain first, through {@link resolveTld}, and callers
  * can supply `opts.tld` to skip the read. Hashing under the wrong root returns a
  * node the chain never wrote to, so the failure looks exactly like an
@@ -98,29 +98,36 @@ export interface DotNsClientOptions {
      * from it; convert with `h160ToSs58` from `@parity/product-sdk-address`.
      */
     origin?: SS58String;
-    /** `DotnsRegistry` address. Defaults to the deployed set, which is the same on every network. */
+    /** `DotnsRegistry` address. Defaults to the one of the address source. */
     registryAddress?: HexString;
-    /** `DotnsReverseResolver` address. Defaults to the deployed set. */
+    /** `DotnsReverseResolver` address. Defaults to the one of the address source. */
     reverseResolverAddress?: HexString;
-    /** `DotnsResolver` address (writes: setDotNsRecord). Defaults to Paseo AH. */
+    /** `DotnsResolver` address (writes: setDotNsRecord). Defaults to the one of the address source. */
     resolverAddress?: HexString;
-    /** `DotnsRegistrarController` address (registration). Defaults to Paseo AH. */
+    /**
+     * `DotnsContentResolver` address, the resolver holding text records. Not
+     * pinned: by default it is read from the protocol registry once per runtime
+     * (see `resolveDotNsContentResolver`). Supply it to skip that read.
+     */
+    contentResolverAddress?: HexString;
+    /** `DotnsRegistrarController` address (registration). Defaults to the one of the address source. */
     registrarControllerAddress?: HexString;
-    /** `PopRules` address (registration price). Defaults to Paseo AH. */
+    /** `PopRules` address (registration price). Defaults to the one of the address source. */
     popRulesAddress?: HexString;
     /**
      * `DotnsProtocolRegistry` address, the contract holding this network's TLD.
-     * Defaults to Paseo AH — and the address is the same on every network, since
-     * the whole set is CREATE3-deterministic.
+     * Defaults to the one of the address source.
      */
     protocolRegistryAddress?: HexString;
     /**
      * Where the addresses come from. `"pinned"` (the default) uses the
-     * {@link DOTNS_ADDRESSES} table; `"discovered"` walks the gateway on the
-     * chain `runtime` points at, so nothing is trusted from this bundle.
+     * {@link DOTNS_ADDRESSES} set of the network whose Asset Hub `runtime` is
+     * connected to, found by its genesis hash, and fails with `UnknownNetwork`
+     * on any other chain; `"discovered"` walks the gateway on the chain
+     * `runtime` points at, so nothing is trusted from this bundle.
      *
-     * Pinned is the default because the table is currently correct and a walk
-     * costs four round trips on the first call. Discovery is the honest choice
+     * Pinned is the default because it costs one genesis read per runtime,
+     * where a walk costs four round trips on the first call. Discovery is the honest choice
      * once a deployment has moved, and its trust root is
      * `DotnsGateway.DispatcherAddress` — a governance-set value on the chain the
      * caller already trusts for every name read. Per-field address overrides win
@@ -156,6 +163,34 @@ export interface DotNsClientOptions {
      * otherwise reintroduce.
      */
     tld?: DotNsTld;
+}
+
+/**
+ * The origin a write runs as, and its H160: the `msg.sender` pallet-revive
+ * derives from it, which an authorization check compares against. Every dotNS
+ * write is owner-gated, so a missing origin is `MissingOrigin` rather than a
+ * dry-run from the fallback account that reverts and reads as a contract
+ * problem, and one `ss58ToH160` cannot decode is `InvalidOrigin` rather than
+ * a throw out of a function that promises a `Result`. `fn` names the caller
+ * in the message.
+ *
+ * @internal Shared by the identity and profile writes; not on the barrel.
+ */
+export function requireWriteOrigin(
+    opts: DotNsClientOptions,
+    fn: string,
+): Result<{ origin: SS58String; h160: HexString }, DotNsError> {
+    const origin = opts.origin;
+    if (!origin) return err(new DotNsError("MissingOrigin", `${fn} needs opts.origin (SS58)`));
+    try {
+        return ok({ origin, h160: ss58ToH160(origin) });
+    } catch (cause) {
+        return err(
+            new DotNsError("InvalidOrigin", `opts.origin is not a valid SS58 address: ${origin}`, {
+                cause,
+            }),
+        );
+    }
 }
 
 /** Arguments for {@link prepareDotNsRegistration}. */
@@ -236,7 +271,7 @@ function isEmptyRevert(value: unknown): boolean {
  *     compile-time constant and `.dot` was the only value it could hold, so
  *     this is the one case where the fallback is provably right rather than
  *     merely plausible. No live deployment is known to still take this
- *     branch: Previewnet was cited for it, but reports `.test`;
+ *     branch;
  *   - anything else → `err`. A dispatch failure, a revert carrying a reason, an
  *     undecodable answer, or a TLD we cannot use.
  *
@@ -648,10 +683,9 @@ export async function setDotNsRecord(
     }
     // Both calls are owner-gated, so a dry-run from the fallback account would
     // revert and the error would look like a contract problem.
-    const origin = opts.origin;
-    if (!origin) {
-        return err(new DotNsError("MissingOrigin", "setDotNsRecord needs opts.origin (SS58)"));
-    }
+    const writer = requireWriteOrigin(opts, "setDotNsRecord");
+    if (!writer.ok) return writer;
+    const { origin } = writer.value;
     const node = namehash(normalized, tld);
     const addrs = await resolveDotNsAddresses(opts);
     if (!addrs.ok) return addrs;
@@ -803,12 +837,11 @@ export async function prepareDotNsRegistration(
     if (!isValidDotNsName(normalized, tld.suffix)) {
         return err(nameError(args.name, normalized, tld));
     }
-    const origin = opts.origin;
-    if (!origin) {
-        return err(
-            new DotNsError("MissingOrigin", "prepareDotNsRegistration needs opts.origin (SS58)"),
-        );
-    }
+    // register compares msg.sender against the owner; msg.sender is derived
+    // from the SS58 origin, so the H160 predicts the branch.
+    const writer = requireWriteOrigin(opts, "prepareDotNsRegistration");
+    if (!writer.ok) return writer;
+    const { origin, h160: payer } = writer.value;
     // The registrar takes the bare label, without the TLD suffix.
     const label = stripSuffix(normalized, tld.suffix);
     const addrs = await resolveDotNsAddresses(opts);
@@ -817,21 +850,6 @@ export async function prepareDotNsRegistration(
     const popRulesAddr = addrs.value.popRules;
     const secret = `0x${bytesToHex(randomBytes(32))}` as HexString;
     const registration = { label, owner: args.owner, secret, reserved: args.reserved ?? false };
-    // register compares msg.sender against the owner; msg.sender is derived
-    // from the SS58 origin, so derive it the same way to predict the branch.
-    // ss58ToH160 throws on an undecodable address, and this sits outside the
-    // try below, so guard it here rather than letting it escape the Result.
-    let payer: HexString;
-    try {
-        payer = ss58ToH160(origin);
-    } catch (cause) {
-        return err(
-            new DotNsError("InvalidOrigin", `opts.origin is not a valid SS58 address: ${origin}`, {
-                cause,
-            }),
-        );
-    }
-
     try {
         const controller = contractOf(
             opts.runtime,

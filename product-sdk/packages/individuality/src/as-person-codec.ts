@@ -23,10 +23,10 @@
  *    encode or decode. That is why the context and proof lengths are checked
  *    explicitly further down.
  * 3. **The extension pipeline differs between chains that both have `AsPerson`.**
- *    Paseo declares two pipeline versions since runtime 3004000, the devnet one.
- *    Nothing may assume a count, a position, or that a given extension exists
- *    at all; which version is read is the hosts' rule, see
- *    {@link encodingPipelineVersion}.
+ *    A runtime declares one pipeline version or several, each with its own
+ *    extensions in its own order. Nothing may assume a count, a position, or
+ *    that any particular extension exists at all; which version is read is the hosts'
+ *    rule, see {@link encodingPipelineVersion}.
  *
  * The pipeline reader is deliberately not `AsPerson`-specific: every
  * origin-modifying extension on this chain is bound the same way, so
@@ -49,15 +49,13 @@ export const AS_PERSON = "AsPerson";
  * highest declared version (`encoding_extension_version`, mirroring Subxt's
  * `transaction_extension_version_to_use_for_encoding`), and the implication
  * every proof signs opens with that version byte, so reading any other version
- * here would hash a payload the node never recomputes. Metadata before V16 and
- * the devnet declare one version, 0, where the two rules agree.
+ * here would hash a payload the node never recomputes. A runtime that declares
+ * one version, 0, as all metadata before V16 does, gives the same answer under
+ * any rule.
  *
- * People runtime 3004000 is where they part: it declares version 0, the plain
- * pipeline a signed V4 extrinsic uses, and version 1, which adds the origin
- * extensions (`AsPerson`, `ScoreAsParticipant`, `PeopleLiteAuth`, …) and is
- * the only one a person-origin call can ride. The wrapping signers in
- * `origin-extension.ts` put this version on the PAPI 3 payload, so the host is
- * told the version the implication was built for rather than inferring one.
+ * With several versions, such as 0 for plain signed transactions and 1 adding
+ * the origin extensions, only the highest contains `AsPerson`. The wrapping
+ * signers in `origin-extension.ts` pass this version to the host.
  */
 function encodingPipelineVersion(declared: number[]): number {
     if (declared.length === 0) {
@@ -358,24 +356,12 @@ export function decodeCheckNonce(pipeline: ExtensionPipeline, encoded: Uint8Arra
 
 if (import.meta.vitest) {
     const { describe, expect, test } = import.meta.vitest;
-    const { readFileSync } = await import("node:fs");
-
-    // The real deployed blobs, not hand-built fixtures. A descriptor
-    // regeneration that moves the extension or changes a field list fails these
-    // tests instead of passing silently. This is the one place a test in this
-    // package reaches outside it.
-    const blob = (name: string) =>
-        new Uint8Array(
-            readFileSync(
-                new URL(`../../descriptors/.papi/metadata/${name}.scale`, import.meta.url),
-            ),
-        );
-
-    const PASEO = blob("paseo_individuality");
-    const DEVNET = blob("devnet_individuality");
-    // Asset Hub has RestrictOrigins but no AsPerson, so it is a real negative
-    // case rather than a synthesized one.
-    const ASSET_HUB = blob("paseo_asset_hub");
+    const {
+        OLDER_PEOPLE_RUNTIME,
+        DESCRIPTOR_PEOPLE_RUNTIMES,
+        findPeopleRuntimesDeclaring,
+        removeExtension,
+    } = await import("./metadata-harness.js");
 
     /**
      * Local hex formatter, deliberately not the `bytesToHex` the code above uses.
@@ -390,251 +376,202 @@ if (import.meta.vitest) {
     const CONTEXT_HEX = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20";
     const PROOF = Uint8Array.from([0xaa, 0xbb, 0xcc]);
 
+    describe.each(DESCRIPTOR_PEOPLE_RUNTIMES)(
+        "readExtensionPipeline on $network",
+        ({ metadata }) => {
+            const pipeline = readExtensionPipeline(metadata);
+
+            test("extension position lookup", () => {
+                for (const [index, slot] of pipeline.extensions.entries()) {
+                    expect([
+                        pipeline.indexOf(slot.identifier),
+                        pipeline.slot(slot.identifier),
+                    ]).toEqual([index, slot]);
+                }
+            });
+        },
+    );
+
     describe("readExtensionPipeline", () => {
-        test("reads the highest declared pipeline version, the one the hosts encode", () => {
-            // Runtime 3004000 declares 0 (the plain pipeline a signed V4 rides)
-            // and 1 (the origin extensions); the devnet still declares only 0.
-            expect(readExtensionPipeline(PASEO).version).toBe(1);
-            expect(readExtensionPipeline(DEVNET).version).toBe(0);
-        });
-
-        test("the lower version on paseo carries no origin extension at all", () => {
-            // The reason version 0 would be the wrong pick: a person-origin call
-            // cannot ride it. Read straight off the blob, not via the reader.
-            const unified = unifyMetadata(decAnyMetadata(PASEO));
-            const plain = unified.extrinsic.extensionsByVersion[0].map((e) => e.identifier);
-            expect(plain).not.toContain(AS_PERSON);
-            expect(plain).toContain("CheckNonce");
-            expect(Object.keys(unified.extrinsic.extensionsByVersion)).toEqual(["0", "1"]);
-        });
-
-        test("finds AsPerson at its declared position", () => {
-            expect(readExtensionPipeline(PASEO).indexOf(AS_PERSON)).toBe(2);
-            expect(readExtensionPipeline(DEVNET).indexOf(AS_PERSON)).toBe(2);
-        });
-
-        test("the two live chains agree on AsPerson, and the length is read, not assumed", () => {
-            // Both chains carry AsPerson at the same index. Paseo's encoding
-            // pipeline grew to 23 with CheckMetadataHash in 3004000; the devnet
-            // had 23 before, for a different reason, so the count proves nothing
-            // on its own and is pinned only so a runtime change is a visible diff.
-            expect(readExtensionPipeline(PASEO).extensions).toHaveLength(23);
-            expect(readExtensionPipeline(DEVNET).extensions).toHaveLength(23);
-        });
-
-        test("keeps the extensions in the order the chain encodes them", () => {
-            const { extensions } = readExtensionPipeline(PASEO);
-            expect(extensions.slice(0, 4).map((slot) => slot.identifier)).toEqual([
-                "UnitTransactionExtension",
-                "VerifyMultiSignature",
-                "AsPerson",
-                "AsProofOfInkParticipant",
-            ]);
-            expect(extensions[12].identifier).toBe("RestrictOrigins");
-            expect(extensions[18].identifier).toBe("CheckNonce");
-        });
-
-        test("carries both type ids for a slot", () => {
-            const slot = readExtensionPipeline(PASEO).slot(AS_PERSON);
-            expect(slot.identifier).toBe(AS_PERSON);
-            expect(typeof slot.type).toBe("number");
-            expect(typeof slot.implicit).toBe("number");
+        test("version 0 on single-pipeline runtime", () => {
+            expect(readExtensionPipeline(OLDER_PEOPLE_RUNTIME).version).toBe(0);
         });
 
         test("throws a named error for an extension the chain does not declare", () => {
-            const pipeline = readExtensionPipeline(ASSET_HUB);
+            const pipeline = readExtensionPipeline(
+                removeExtension(OLDER_PEOPLE_RUNTIME, AS_PERSON),
+            );
             expect(() => pipeline.indexOf(AS_PERSON)).toThrow(AsPersonError);
-            expect(() => pipeline.indexOf(AS_PERSON)).toThrow(/does not declare the AsPerson/);
-        });
-
-        test("a chain without AsPerson still resolves its other extensions", () => {
-            // Proves the negative case above is about AsPerson specifically, not
-            // a blob this reader simply cannot parse.
-            const pipeline = readExtensionPipeline(ASSET_HUB);
-            expect(pipeline.extensions).toHaveLength(19);
-            expect(pipeline.indexOf("CheckNonce")).toBe(12);
+            expect(() => pipeline.slot(AS_PERSON)).toThrow(/does not declare the AsPerson/);
+            // The other extensions still resolve, so the error is about AsPerson only.
+            expect(pipeline.slot("CheckNonce").identifier).toBe("CheckNonce");
         });
     });
 
-    describe("encodeAsPersonInfo", () => {
-        const pipeline = readExtensionPipeline(PASEO);
+    describe.each(findPeopleRuntimesDeclaring(AS_PERSON))(
+        "encodeAsPersonInfo on $network",
+        ({ metadata }) => {
+            const pipeline = readExtensionPipeline(metadata);
+            const [, decode] = pipeline.codec(pipeline.slot(AS_PERSON).type);
 
-        test("encodes AsPersonalAliasWithAccount as Some, variant 0, u32 nonce", () => {
-            const bytes = encodeAsPersonInfo(pipeline, {
-                tag: "AsPersonalAliasWithAccount",
-                nonce: 7,
-            });
-            expect(hex(bytes)).toBe("0x010007000000");
-        });
-
-        test("encodes AsPersonalAliasWithProof with the revision index the chain declares", () => {
-            const bytes = encodeAsPersonInfo(pipeline, {
-                tag: "AsPersonalAliasWithProof",
-                proof: PROOF,
-                ringIndex: 4,
-                revision: 5,
-                context: CONTEXT,
-            });
-            // Some, variant 1, compact-3 proof, ring u32, revision u32, 32-byte context.
-            // The revision field is the one an upstream-derived encoder omits.
-            expect(hex(bytes)).toBe(`0x01010caabbcc0400000005000000${CONTEXT_HEX}`);
-            expect(bytes).toHaveLength(46);
-        });
-
-        test("encodes AsPersonalAliasWithAccountRevised with the nonce first", () => {
-            const bytes = encodeAsPersonInfo(pipeline, {
-                tag: "AsPersonalAliasWithAccountRevised",
-                nonce: 9,
-                proof: PROOF,
-                ringIndex: 4,
-                revision: 5,
-                context: CONTEXT,
-            });
-            expect(hex(bytes)).toBe(`0x0104090000000caabbcc0400000005000000${CONTEXT_HEX}`);
-        });
-
-        test("carries the full 32-byte context, not a truncated one", () => {
-            // The failure this pins: handing PAPI a Uint8Array for a fixed-size
-            // array encodes 16 mangled bytes and does not throw.
-            const bytes = encodeAsPersonInfo(pipeline, {
-                tag: "AsPersonalAliasWithProof",
-                proof: PROOF,
-                ringIndex: 4,
-                revision: 5,
-                context: CONTEXT,
-            });
-            expect(hex(bytes).endsWith(CONTEXT_HEX)).toBe(true);
-        });
-
-        test("throws for a chain that does not declare AsPerson", () => {
-            const assetHub = readExtensionPipeline(ASSET_HUB);
-            expect(() =>
-                encodeAsPersonInfo(assetHub, { tag: "AsPersonalAliasWithAccount", nonce: 1 }),
-            ).toThrow(AsPersonError);
-        });
-
-        test("rejects a context that is not 32 bytes", () => {
-            // encodeChecked provably cannot catch this: PAPI's fixed-size codec
-            // validates no width, so a short context round-trips cleanly into an
-            // extension one byte too short for the chain to read.
-            for (const length of [0, 31, 33, 64]) {
-                expect(() =>
-                    encodeAsPersonInfo(pipeline, {
+            test("variant round trip through chain codec", () => {
+                // The revision field is the one an upstream-derived encoder omits,
+                // and the full 32-byte context is what a Uint8Array mangles.
+                const values = [
+                    { tag: "AsPersonalAliasWithAccount", nonce: 7 },
+                    {
                         tag: "AsPersonalAliasWithProof",
                         proof: PROOF,
                         ringIndex: 4,
                         revision: 5,
-                        context: new Uint8Array(length),
+                        context: CONTEXT,
+                    },
+                    {
+                        tag: "AsPersonalAliasWithAccountRevised",
+                        nonce: 9,
+                        proof: PROOF,
+                        ringIndex: 4,
+                        revision: 5,
+                        context: CONTEXT,
+                    },
+                ] as const;
+                expect(values.map((value) => decode(encodeAsPersonInfo(pipeline, value)))).toEqual([
+                    { type: "AsPersonalAliasWithAccount", value: 7 },
+                    { type: "AsPersonalAliasWithProof", value: [PROOF, 4, 5, `0x${CONTEXT_HEX}`] },
+                    {
+                        type: "AsPersonalAliasWithAccountRevised",
+                        value: [9, PROOF, 4, 5, `0x${CONTEXT_HEX}`],
+                    },
+                ]);
+            });
+
+            test("rejects a context that is not 32 bytes", () => {
+                // encodeChecked provably cannot catch this: PAPI's fixed-size codec
+                // validates no width, so a short context round-trips cleanly into an
+                // extension one byte too short for the chain to read.
+                for (const length of [0, 31, 33, 64]) {
+                    expect(() =>
+                        encodeAsPersonInfo(pipeline, {
+                            tag: "AsPersonalAliasWithProof",
+                            proof: PROOF,
+                            ringIndex: 4,
+                            revision: 5,
+                            context: new Uint8Array(length),
+                        }),
+                    ).toThrow(AsPersonError);
+                }
+            });
+
+            test("context width in chain metadata", () => {
+                // The round-trip guard cannot see a wrong width, so this checks
+                // CONTEXT_BYTES against the metadata.
+                const unified = unifyMetadata(decAnyMetadata(metadata));
+                const lookup = new Map(unified.lookup.map((entry) => [entry.id, entry]));
+                const asPersonInfo = lookup.get(
+                    // AsPerson is a newtype over Option<AsPersonInfo>; walk in.
+                    (
+                        lookup.get(
+                            (lookup.get(pipeline.slot(AS_PERSON).type)!.def as any).value[0].type,
+                        )!.def as any
+                    ).value[1].fields[0].type,
+                )!;
+                const contextField = (asPersonInfo.def as any).value.find(
+                    (variant: any) => variant.name === "AsPersonalAliasWithProof",
+                ).fields[3];
+                const contextType = lookup.get(contextField.type)!;
+
+                expect(contextField.typeName).toBe("Context");
+                expect((contextType.def as any).tag).toBe("array");
+                expect((contextType.def as any).value.len).toBe(32);
+            });
+        },
+    );
+
+    describe("encodeAsPersonInfo", () => {
+        test("throws for a chain that does not declare AsPerson", () => {
+            const pipeline = readExtensionPipeline(
+                removeExtension(OLDER_PEOPLE_RUNTIME, AS_PERSON),
+            );
+            expect(() =>
+                encodeAsPersonInfo(pipeline, { tag: "AsPersonalAliasWithAccount", nonce: 1 }),
+            ).toThrow(AsPersonError);
+        });
+    });
+
+    describe.each(findPeopleRuntimesDeclaring(AS_PERSON))(
+        "encodeChecked on $network",
+        ({ metadata }) => {
+            const pipeline = readExtensionPipeline(metadata);
+            const asPerson = () => pipeline.codec(pipeline.slot(AS_PERSON).type);
+
+            test("codec bytes for round-trip value", () => {
+                const value = { type: "AsPersonalAliasWithAccount", value: 7 };
+                expect(encodeChecked(asPerson(), value)).toEqual(asPerson()[0](value));
+            });
+
+            test("rejects a fixed-size field handed raw bytes instead of hex", () => {
+                // The exact §3.4 trap. Without this guard PAPI emits 30 bytes of
+                // garbage for a 46-byte value and raises nothing.
+                expect(() =>
+                    encodeChecked(asPerson(), {
+                        type: "AsPersonalAliasWithProof",
+                        value: [PROOF, 4, 5, CONTEXT],
                     }),
                 ).toThrow(AsPersonError);
-            }
-        });
-
-        test("the chain still declares the context as 32 bytes", () => {
-            // Holds CONTEXT_BYTES honest from the metadata side, since the
-            // round-trip guard cannot. A runtime that widens Context fails here
-            // instead of silently encoding the wrong number of bytes.
-            const unified = unifyMetadata(decAnyMetadata(PASEO));
-            const lookup = new Map(unified.lookup.map((entry) => [entry.id, entry]));
-            const asPersonInfo = lookup.get(
-                // AsPerson is a newtype over Option<AsPersonInfo>; walk in.
-                (
-                    lookup.get(
-                        (lookup.get(pipeline.slot(AS_PERSON).type)!.def as any).value[0].type,
-                    )!.def as any
-                ).value[1].fields[0].type,
-            )!;
-            const contextField = (asPersonInfo.def as any).value.find(
-                (variant: any) => variant.name === "AsPersonalAliasWithProof",
-            ).fields[3];
-            const contextType = lookup.get(contextField.type)!;
-
-            expect(contextField.typeName).toBe("Context");
-            expect((contextType.def as any).tag).toBe("array");
-            expect((contextType.def as any).value.len).toBe(32);
-        });
-    });
-
-    describe("encodeChecked", () => {
-        const pipeline = readExtensionPipeline(PASEO);
-        const asPerson = () => pipeline.codec(pipeline.slot(AS_PERSON).type);
-
-        test("passes a value the codec round-trips", () => {
-            const bytes = encodeChecked(asPerson(), {
-                type: "AsPersonalAliasWithAccount",
-                value: 7,
             });
-            expect(hex(bytes)).toBe("0x010007000000");
-        });
 
-        test("rejects a fixed-size field handed raw bytes instead of hex", () => {
-            // The exact §3.4 trap. Without this guard PAPI emits 30 bytes of
-            // garbage for a 46-byte value and raises nothing.
-            expect(() =>
-                encodeChecked(asPerson(), {
-                    type: "AsPersonalAliasWithProof",
-                    value: [PROOF, 4, 5, CONTEXT],
-                }),
-            ).toThrow(AsPersonError);
-        });
+            test("rejects a variable-length field handed hex instead of raw bytes", () => {
+                expect(() =>
+                    encodeChecked(asPerson(), {
+                        type: "AsPersonalAliasWithProof",
+                        value: [hex(PROOF), 4, 5, `0x${CONTEXT_HEX}`],
+                    }),
+                ).toThrow(AsPersonError);
+            });
 
-        test("rejects a variable-length field handed hex instead of raw bytes", () => {
-            expect(() =>
-                encodeChecked(asPerson(), {
-                    type: "AsPersonalAliasWithProof",
-                    value: [hex(PROOF), 4, 5, `0x${CONTEXT_HEX}`],
-                }),
-            ).toThrow(AsPersonError);
-        });
+            test("reports a malformed value as this package's error, not a raw codec error", () => {
+                // This function is exported, so a consumer encoding another origin
+                // extension would otherwise see PAPI internals such as
+                // "inner[tag] is not a function".
+                for (const bad of [
+                    { type: "NotAVariant", value: 1 },
+                    { type: "AsPersonalAliasWithProof" },
+                    { type: "AsPersonalAliasWithProof", value: [1] },
+                    null,
+                    "nope",
+                ]) {
+                    expect(() => encodeChecked(asPerson(), bad)).toThrow(AsPersonError);
+                }
+            });
 
-        test("reports a malformed value as this package's error, not a raw codec error", () => {
-            // This function is exported, so a consumer encoding another origin
-            // extension would otherwise see PAPI internals such as
-            // "inner[tag] is not a function".
-            for (const bad of [
-                { type: "NotAVariant", value: 1 },
-                { type: "AsPersonalAliasWithProof" },
-                { type: "AsPersonalAliasWithProof", value: [1] },
-                null,
-                "nope",
-            ]) {
-                expect(() => encodeChecked(asPerson(), bad)).toThrow(AsPersonError);
-            }
-        });
+            test("never puts the value in the error message", () => {
+                // A contextual alias is pseudonymous identity. It must not reach a
+                // log line through a thrown message.
+                try {
+                    encodeChecked(asPerson(), {
+                        type: "AsPersonalAliasWithProof",
+                        value: [PROOF, 4, 5, CONTEXT],
+                    });
+                    expect.unreachable("should have thrown");
+                } catch (error) {
+                    expect((error as Error).message).not.toContain(CONTEXT_HEX);
+                    expect((error as Error).message).not.toContain("aabbcc");
+                }
+            });
+        },
+    );
 
-        test("never puts the value in the error message", () => {
-            // A contextual alias is pseudonymous identity. It must not reach a
-            // log line through a thrown message.
-            try {
-                encodeChecked(asPerson(), {
-                    type: "AsPersonalAliasWithProof",
-                    value: [PROOF, 4, 5, CONTEXT],
-                });
-                expect.unreachable("should have thrown");
-            } catch (error) {
-                expect((error as Error).message).not.toContain(CONTEXT_HEX);
-                expect((error as Error).message).not.toContain("aabbcc");
-            }
-        });
-    });
-
-    describe("decodeCheckNonce", () => {
-        const pipeline = readExtensionPipeline(PASEO);
+    describe.each(DESCRIPTOR_PEOPLE_RUNTIMES)("decodeCheckNonce on $network", ({ metadata }) => {
+        const pipeline = readExtensionPipeline(metadata);
         const encodeNonce = (nonce: number) =>
             pipeline.codec(pipeline.slot("CheckNonce").type)[0](nonce);
 
-        test("reads back the compact nonce PAPI put in the body", () => {
+        test("nonce round trip through CheckNonce codec", () => {
             // Compact encoding changes width at 64 and 16384, so the round trip
             // is checked across all three ranges rather than at one value.
             for (const nonce of [0, 1, 7, 63, 64, 16383, 16384, 4294967295]) {
                 expect(decodeCheckNonce(pipeline, encodeNonce(nonce))).toBe(nonce);
             }
-        });
-
-        test("nonce 7 is one compact byte, not a u32", () => {
-            // Pins that this is CheckNonce's own Compact<u32> and not the plain
-            // u32 the AsPerson variant carries. Confusing the two is silent.
-            expect(hex(encodeNonce(7))).toBe("0x1c");
         });
     });
 }

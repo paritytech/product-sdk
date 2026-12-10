@@ -14,8 +14,7 @@ Inside `product-sdk/`:
 - `product-sdk/packages/*` — published `@parity/product-sdk-*` packages. Edit here for any consumer-visible change.
 - `product-sdk/examples/*` — demo apps + Playwright e2e specs. Not published.
 - `product-sdk/skills/*` — product-API knowledge, consumed by Claude Code via the `Skill` tool. Add a skill when there's reusable "how to use this part of the SDK" content.
-- `product-sdk/pending-changesets/` — changesets parked while their PR is still in flight. See [`product-sdk/pending-changesets/README.md`](./product-sdk/pending-changesets/README.md).
-- `product-sdk/.changeset/` — changesets ready to ship on the next merge to `main`.
+- `product-sdk/.changeset/` — changesets for the next release. Every PR that changes a published package adds its own here.
 - `product-sdk/RELEASES.md` — the canonical release / changeset doc. Read this before authoring a changeset.
 
 ## Build / test / lint
@@ -38,10 +37,10 @@ For e2e on a single demo: `pnpm --filter "@parity/product-sdk-tx-demo" test:e2e`
 
 ## Changesets
 
-Every PR that changes a published artifact needs a changeset. See [`product-sdk/RELEASES.md#when-does-a-pr-need-a-changeset`](./product-sdk/RELEASES.md#when-does-a-pr-need-a-changeset) for the exact criteria. Three important quirks:
+Every PR that changes a published artifact needs a changeset. See [`product-sdk/RELEASES.md#when-does-a-pr-need-a-changeset`](./product-sdk/RELEASES.md#when-does-a-pr-need-a-changeset) for the exact criteria. Important quirks:
 
-- Park your changeset in `pending-changesets/`, not `.changeset/` — anything under `.changeset/` ships on the next merge to `main`, even if the PR that created it is unfinished. Leave it there; your PR never moves it.
-- **A separate `chore(release):` PR promotes the ready changesets into `.changeset/` and cuts the release wave.** Feature PRs don't promote. CI enforces this with the `product-sdk: Changeset location` check.
+- Add your changeset directly under `.changeset/`. Merging your PR doesn't publish anything: a bot adds it to the `chore(release): version packages` PR, and merging that PR publishes the release only if its release gate passed on the PR's last commit.
+- CI fails a PR that changes anything under `packages/` or `pnpm-workspace.yaml` without adding a changeset, and one in a subdirectory of `.changeset/` or in the old `pending-changesets/`, all in the `product-sdk: Changeset location` check. When the change doesn't need release notes, add an empty changeset with `pnpm changeset --empty`.
 - When any constituent gets a `minor` bump, **also list `@parity/product-sdk` as `minor`** in the same changeset. Otherwise the umbrella cascades only at patch level.
 
 ## PR workflow
@@ -73,8 +72,10 @@ Every PR that changes a published artifact needs a changeset. See [`product-sdk/
 | Check a face against the protocol | `product-sdk/packages/renderer/src/validate.ts`, `product-sdk/packages/renderer/src/schema.ts` |
 | Read Scarcity NFTs and the claims a player holds | `product-sdk/packages/nfts/src/claims.ts`, `product-sdk/packages/nfts/src/collections.ts` |
 | Draw a Pocket card from a worker | `product-sdk/packages/host/src/pocket.ts`, `product-sdk/examples/pocket-card-example/` |
-| Release pipeline | `.github/workflows/product-sdk-release.yml`, `product-sdk/RELEASES.md` |
-| Descriptor drift detection | `.github/workflows/product-sdk-descriptors-drift.yml`, `product-sdk/packages/descriptors/README.md` |
+| Read or publish a person's avatar | `product-sdk/packages/sdk/src/profile/lookup.ts`, `product-sdk/packages/sdk/src/profile/write.ts`, `product-sdk/examples/profile-example/` |
+| Release pipeline | `.github/workflows/product-sdk-version-packages.yml`, `.github/workflows/product-sdk-release.yml`, `product-sdk/RELEASES.md#how-a-release-goes-out` |
+| Dev cuts and the release gate | `.github/workflows/product-sdk-dev-publish.yml`, `.github/workflows/product-sdk-prerelease.yml`, `.github/workflows/product-sdk-pr-gate.yml`, `.github/workflows/product-sdk-release-gate.yml`, `product-sdk/RELEASES.md#dev-cuts-of-a-pr`, `product-sdk/RELEASES.md#release-gate-on-a-pr` |
+| Descriptor drift refresh PRs | `.github/workflows/product-sdk-descriptors-drift.yml`, `.github/scripts/descriptors-probe.sh`, `.github/scripts/descriptors-refresh.sh`, `.github/scripts/descriptors-open-pr.sh`, `product-sdk/packages/descriptors/README.md` |
 
 ## Don't touch without good reason
 
@@ -97,5 +98,6 @@ When the user's question matches a skill, invoke it via the `Skill` tool rather 
 - `product-sdk-individuality` — personhood / membership state reads, the account to username read, the game and its prize draws, the account and lite sign-up paths, the two-transaction lite bind flow, full-personhood registration, ring-VRF proof contexts and ring locations, and the person, lite-alias and score-participant origin extensions.
 - `product-sdk-pocket-cards` — Pocket cards: writing a face in JSX, checking it, and drawing it from a worker.
 - `product-sdk-funding-provider` — funding providers: serving sessions and quote asks, saving before every external step, crediting, collecting, refunding, screens, and testing resume after a crash.
+- `product-sdk-profile` — the avatar a person publishes under their DotNS name: the three answers a read gives, loading it through the host's preimage lookup, and the read-rewrite-prepare-submit-verify recipe to set or clear it, where the product signs, maps and submits.
 - `product-sdk-utilities` — address, crypto, logger, local-storage, utils.
 - `migrating-to-product-sdk` — porting from legacy stacks.
