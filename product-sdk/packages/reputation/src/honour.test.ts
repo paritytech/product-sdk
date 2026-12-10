@@ -34,10 +34,81 @@ function fakeChain(score: unknown = undefined, scores: unknown[] = []) {
 describe("honourSubjectId", () => {
     // The host computes the same id before it votes, so a product reads the
     // score of the subject its users voted on.
-    it("hashes the prefixed product id", () => {
-        const subject: HonourSubject = { tag: "Product", value: asProductId("chess.dot") };
+    it("hashes a dotNS name", () => {
+        const subject: HonourSubject = { tag: "DotNs", value: asProductId("chess.dot") };
         expect(unwrapOk(honourSubjectId(subject))).toBe(
-            "0xf6c74224b43a0bd2953d3c5772fadf65608e46eb458c64be4cce6c0feba7b36e",
+            "0x4e30d167e62d6b44fb601c5cb285de76b2226a3baa138f19633dc65fb01c24f9",
+        );
+    });
+
+    it("hashes a tag", () => {
+        expect(unwrapOk(honourSubjectId({ tag: "Tag", value: "rust" }))).toBe(
+            "0xe642e918294489510eff9446ef8ba5283cea51d09b462ee14571d4da15126af0",
+        );
+    });
+
+    it("hashes an item by scope and id", () => {
+        const subject: HonourSubject = {
+            tag: "Item",
+            value: { scope: asProductId("market.dot"), id: "item-8f3a" },
+        };
+        expect(unwrapOk(honourSubjectId(subject))).toBe(
+            "0x705e4a76f2b648e4e7ba7ea5529fad16f8b26646954f9e3150eafab8a442632b",
+        );
+    });
+
+    it("accepts a 128-byte tag", () => {
+        expect(unwrapOk(honourSubjectId({ tag: "Tag", value: "a".repeat(128) }))).toBe(
+            "0x47729c9be916dff3813a6d69e8a4ce067d81cdf71f884c78dbe2d3ba235f8d69",
+        );
+    });
+
+    it("accepts a tag with digits, '-' and '_'", () => {
+        expect(unwrapOk(honourSubjectId({ tag: "Tag", value: "web3-rust_lang" }))).toBe(
+            "0xbfe793036f6b6a8f5ad8a5120d0bbc3adf455f4fe235ec652b370b09da6953bb",
+        );
+    });
+
+    it("accepts a 128-byte item id", () => {
+        const subject: HonourSubject = {
+            tag: "Item",
+            value: { scope: asProductId("market.dot"), id: "a".repeat(128) },
+        };
+        expect(unwrapOk(honourSubjectId(subject))).toBe(
+            "0x7d3d2c88046a50156e6e2803e4443e765e202c2aa79692c2acb2e8be9b087e6d",
+        );
+    });
+
+    it("accepts an item id with '.', '_' and '/'", () => {
+        const subject: HonourSubject = {
+            tag: "Item",
+            value: { scope: asProductId("market.dot"), id: "a.b_c/d" },
+        };
+        expect(unwrapOk(honourSubjectId(subject))).toBe(
+            "0xb60de46ac9331dc7073fd82717ffbefc3c3c7bf999a46a02f8d96cac756737fa",
+        );
+    });
+
+    it.each(["Rust", "rust.lang", "rust/lang", "", "a".repeat(129)])(
+        "rejects the tag %j",
+        (tag) => {
+            const error = unwrapErr(honourSubjectId({ tag: "Tag", value: tag }));
+            expect(error).toBeInstanceOf(ReputationInputError);
+            expect(error.message).toBe(
+                `Honour tag must be 1 to 128 bytes of a-z, 0-9, -, _: ${JSON.stringify(tag)}`,
+            );
+        },
+    );
+
+    it.each(["Item-8f3a", "item 8f3a", "", "a".repeat(129)])("rejects the item id %j", (id) => {
+        const subject: HonourSubject = {
+            tag: "Item",
+            value: { scope: asProductId("market.dot"), id },
+        };
+        const error = unwrapErr(honourSubjectId(subject));
+        expect(error).toBeInstanceOf(ReputationInputError);
+        expect(error.message).toBe(
+            `Honour item id must be 1 to 128 bytes of a-z, 0-9, -, ., _, /: ${JSON.stringify(id)}`,
         );
     });
 

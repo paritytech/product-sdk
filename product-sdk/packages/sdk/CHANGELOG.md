@@ -1,5 +1,54 @@
 # @parity/product-sdk
 
+## 0.49.0
+
+### Minor Changes
+
+- f8afa6f: Re-pin the descriptors to the live runtime of `polkadot-asset-hub`, `polkadot-bulletin`, `polkadot-individuality`.
+  Refresh the stack copies of `previewnet` from their links.
+- 1942f05: Game sign-up now supports People runtimes with or without a play deposit. Older runtimes keep the deposit route.
+
+  On runtimes without a deposit, only active players can sign up through the account route. Eligible lite users can still use the lite route. If neither route is available, `readGameSeat` reports `ineligible` rather than `unfunded`, and `registerForGame` returns that outcome without signing.
+
+  `readGameSignUpRequirement` reports `NotActivePlayer` for accounts that can't use the account route because they aren't active players. This blocker doesn't apply to lite sign-up. If the chain returns `NotActivePlayer`, `registerForGame` doesn't retry.
+
+  **Migration**
+
+  - Handle `null` before doing arithmetic with `SignUpFunds.deposit`, `GameSeat.required`, `SeatFacts.required`, or the return value of `seatRequired`. `null` means the runtime has no play deposit.
+  - Add an `ineligible` case to exhaustive switches over `SeatPath` or `RegisterForGameOutcome.kind`, and a `NotActivePlayer` case for `SignUpBlocker.tag`.
+  - If you construct `SignUpFundsChain` by hand, provide the `PolkadotClient` at `raw.individuality` instead of supplying a typed `Game.PlayDepositAmount` query. `fromPapi` and `@parity/product-sdk-chain-client` already provide it.
+
+- 02dfeae: **Personhood, registration, claim and game sign-up reads work on People runtimes before and after `Score.Participants` gained `newly_recognized`, and a newly recognized player enters the prize draws with `Account` VRFs.**
+
+  People runtimes built from individuality-community#270 on store a recognized participant as `Recognized { id, newly_recognized }` where older ones store `Recognized(id)`. PAPI's typed API rejects either set of descriptors against the other runtime, so `readPersonhoodState`, `readRegistrationEligibility`, `readClaimEligibility`, `readGameSignUpRequirement`, `readLiteSignUpRequirement`, `readGameSeat`, `registerForGame` and `watchParticipant` failed with `Incompatible runtime entry Storage(Score.Participants)` on the new runtime. They now read `Score.Participants` through the raw client's unsafe API and accept both shapes, with any descriptors.
+
+  - `PersonhoodParticipant` has `newlyRecognized`: `true` from the player's `Score.register` until the game next sets their attendance, and always `false` on an older runtime.
+  - The new runtime takes either draw-entry variant from a newly recognized player, who may not be able to build the `Alias` ring proofs yet. `readGameSignUpRequirement` and `readLiteSignUpRequirement` return `variant: "Account"` for such a player, so `registerForGame` enters them with VRF tickets. They return `"Alias"` for a newly recognized player who cannot mint `Account` VRFs: an alias registrant, or a `keyType` other than `sr25519`.
+
+  Migration:
+
+  - `IndividualityChain`, `RegistrationEligibilityChain`, `ClaimChain`, `SignUpChain` and `ParticipantWatchChain` now read `Score.Participants` from `raw.individuality.getUnsafeApi()` instead of `individuality.query.Score.Participants`. `fromPapi(client, api)` and `@parity/product-sdk-chain-client` already put the `PolkadotClient` there. A chain built by hand needs the client under `raw.individuality`.
+  - `PersonhoodParticipant` has a required `newlyRecognized` field, so a participant built by hand for `derivePersonhoodState` or `readyToRegister` needs it.
+  - `RawRecognition.value` is `bigint | { id: bigint; newly_recognized: boolean }`.
+
+### Patch Changes
+
+- Updated dependencies [f8afa6f]
+- Updated dependencies [1942f05]
+- Updated dependencies [02dfeae]
+  - @parity/product-sdk-descriptors@0.16.0
+  - @parity/product-sdk-individuality@0.13.0
+  - @parity/product-sdk-chain-client@0.14.1
+  - @parity/product-sdk-cloud-storage@0.14.1
+  - @parity/product-sdk-host@0.37.1
+  - @parity/product-sdk-nfts@0.5.1
+  - @parity/product-sdk-local-storage@0.3.30
+  - @parity/product-sdk-signer@0.17.14
+  - @parity/product-sdk-keys@0.5.14
+  - @parity/product-sdk-contracts@0.12.1
+  - @parity/product-sdk-tx@0.5.14
+  - @parity/product-sdk-reputation@0.2.1
+
 ## 0.48.0
 
 ### Minor Changes
