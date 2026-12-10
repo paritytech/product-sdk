@@ -1,11 +1,11 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 /**
- * The saved-state envelope: what a provider's session stores with the host
- * through `fundingProvider.save`, and reads back from `Assigned.saved` after a
- * restart.
+ * The saved-state envelope: what a provider's session keeps in the worker's
+ * own host storage, under {@link sessionStateKey}, and reads back when the
+ * core hands the session over again after a restart.
  *
- * The envelope is UTF-8 JSON, `{ f, v, s, j }`:
+ * The envelope is UTF-8 JSON, `{ f, v, s, j, c? }`:
  * - `f`, the envelope's own format, so it can change without touching providers;
  * - `v`, the provider's state version from its {@link SavedStateSpec};
  * - `s`, the provider's state;
@@ -21,13 +21,21 @@
 import type { FundingAssignment, HexString } from "@parity/truapi";
 
 import { fromHex, toHex } from "../truapi.js";
-import { StateTooLargeError } from "./errors.js";
-
-/** Bytes the host keeps for one session's saved state. */
-export const MAX_SAVED_BYTES = 4096;
 
 /** The envelope format this build writes and reads. */
 const ENVELOPE_FORMAT = 1;
+
+/** Prefix of the storage keys sessions keep their state under. */
+const STATE_KEY_PREFIX = "product-sdk:funding-provider:session:";
+
+/**
+ * The key in the worker's host storage that session `intent` keeps its state
+ * under. A provider's own keys must not start with
+ * `product-sdk:funding-provider:`.
+ */
+export function sessionStateKey(intent: string): string {
+    return STATE_KEY_PREFIX + intent;
+}
 
 /** How a provider's saved state is versioned, created and migrated. */
 export interface SavedStateSpec<S> {
@@ -69,12 +77,12 @@ export interface SavedCancel {
     expiresAt?: number;
 }
 
-/** What a session reads back from its assignment. */
+/** What a session reads back from storage. */
 export interface RestoredState<S> {
     state: S;
     journal: Journal;
     cancel?: SavedCancel;
-    /** Whether the host handed back state this provider could read. */
+    /** Whether storage held state this provider could read. */
     resumed: boolean;
 }
 
@@ -123,10 +131,7 @@ export function decodeJson(hex: HexString): unknown {
     return JSON.parse(new TextDecoder().decode(fromHex(hex)), reviver);
 }
 
-/**
- * Encode the state and journal into the bytes `save` stores. Throws
- * {@link StateTooLargeError} past {@link MAX_SAVED_BYTES}, before the host is asked.
- */
+/** Encode the state, journal and cancel offer into the bytes kept in storage. */
 export function encodeEnvelope<S>(
     spec: SavedStateSpec<S>,
     state: S,
@@ -135,19 +140,17 @@ export function encodeEnvelope<S>(
 ): HexString {
     const envelope: Envelope = { f: ENVELOPE_FORMAT, v: spec.version, s: state, j: journal };
     if (cancel !== undefined) envelope.c = cancel;
-    const hex = encodeJson(envelope);
-    const size = (hex.length - 2) / 2;
-    if (size > MAX_SAVED_BYTES) throw new StateTooLargeError(size, MAX_SAVED_BYTES);
-    return hex;
+    return encodeJson(envelope);
 }
 
 /**
- * Read the state and journal an assignment hands back. Anything this build
- * cannot read starts the session over from `spec.initial`, without losing the
- * journal when only the provider's state is unreadable: the journal is what
- * keeps a restarted session from moving funds twice.
+ * Read the state and journal `saved` holds for `assignment`. Anything this
+ * build cannot read starts the session over from `spec.initial`, without
+ * losing the journal when only the provider's state is unreadable: the
+ * journal is what keeps a restarted session from moving funds twice.
  */
 export function decodeEnvelope<S>(
+    saved: HexString | undefined,
     assignment: FundingAssignment,
     spec: SavedStateSpec<S>,
 ): RestoredState<S> {
@@ -157,10 +160,10 @@ export function decodeEnvelope<S>(
         ...(cancel === undefined ? {} : { cancel }),
         resumed: false,
     });
-    if (assignment.saved === undefined) return fresh();
+    if (saved === undefined) return fresh();
     let envelope: Envelope;
     try {
-        envelope = decodeJson(assignment.saved) as Envelope;
+        envelope = decodeJson(saved) as Envelope;
     } catch {
         return fresh();
     }
@@ -193,11 +196,7 @@ if (import.meta.vitest) {
         migrate: (state, from) =>
             from === 1 ? { ...(state as { phase: string }), amount: 0n } : undefined,
     };
-    const assignment = (saved?: HexString): FundingAssignment => ({
-        intent: "i",
-        direction: "In",
-        saved,
-    });
+    const assignment: FundingAssignment = { intent: "i", direction: "In" };
 
     describe("saved-state envelope", () => {
         test("round-trips state, journal and bigints", () => {
@@ -205,7 +204,7 @@ if (import.meta.vitest) {
                 "topup/0": { kind: "topUp", id: "0x01", amount: 5n, at: 1 },
             };
             const saved = encodeEnvelope(spec, { phase: "paid", amount: 10n }, journal);
-            expect(decodeEnvelope(assignment(saved), spec)).toEqual({
+            expect(decodeEnvelope(saved, assignment, spec)).toEqual({
                 state: { phase: "paid", amount: 10n },
                 journal,
                 resumed: true,
@@ -213,7 +212,7 @@ if (import.meta.vitest) {
         });
 
         test("nothing saved starts from initial", () => {
-            expect(decodeEnvelope(assignment(), spec)).toEqual({
+            expect(decodeEnvelope(undefined, assignment, spec)).toEqual({
                 state: { phase: "new", amount: 0n },
                 journal: {},
                 resumed: false,
@@ -222,7 +221,7 @@ if (import.meta.vitest) {
 
         test("an earlier version is migrated", () => {
             const v1 = encodeEnvelope({ version: 1, initial: () => ({}) }, { phase: "paid" }, {});
-            const restored = decodeEnvelope(assignment(v1), spec);
+            const restored = decodeEnvelope(v1, assignment, spec);
             expect(restored.state).toEqual({ phase: "paid", amount: 0n });
             expect(restored.resumed).toBe(true);
         });
@@ -232,7 +231,7 @@ if (import.meta.vitest) {
                 payment: { kind: "request", id: "0x02", amount: 1n, at: 1 },
             };
             const v9 = encodeEnvelope({ version: 9, initial: () => ({}) }, { x: 1 }, journal);
-            expect(decodeEnvelope(assignment(v9), spec)).toEqual({
+            expect(decodeEnvelope(v9, assignment, spec)).toEqual({
                 state: { phase: "new", amount: 0n },
                 journal,
                 resumed: false,
@@ -249,22 +248,21 @@ if (import.meta.vitest) {
                 expiresAt: 1_000,
             };
             const saved = encodeEnvelope(spec, { phase: "paid", amount: 10n }, {}, cancel);
-            expect(decodeEnvelope(assignment(saved), spec).cancel).toEqual(cancel);
+            expect(decodeEnvelope(saved, assignment, spec).cancel).toEqual(cancel);
             const v9 = encodeEnvelope({ version: 9, initial: () => ({}) }, {}, {}, cancel);
-            expect(decodeEnvelope(assignment(v9), spec).cancel).toEqual(cancel);
+            expect(decodeEnvelope(v9, assignment, spec).cancel).toEqual(cancel);
             const malformed = encodeJson({ f: 1, v: 2, s: {}, j: {}, c: { state: "maybe" } });
-            expect(decodeEnvelope(assignment(malformed), spec).cancel).toBeUndefined();
+            expect(decodeEnvelope(malformed, assignment, spec).cancel).toBeUndefined();
         });
 
         test("bytes that are not an envelope start over", () => {
-            expect(decodeEnvelope(assignment("0xdeadbeef"), spec).resumed).toBe(false);
-            expect(decodeEnvelope(assignment(encodeJson({ f: 7 })), spec).resumed).toBe(false);
+            expect(decodeEnvelope("0xdeadbeef", assignment, spec).resumed).toBe(false);
+            expect(decodeEnvelope(encodeJson({ f: 7 }), assignment, spec).resumed).toBe(false);
         });
 
-        test("state over the host's limit is refused before saving", () => {
-            expect(() =>
-                encodeEnvelope(spec, { phase: "x".repeat(MAX_SAVED_BYTES), amount: 0n }, {}),
-            ).toThrow(StateTooLargeError);
+        test("each session keeps its state under its own key", () => {
+            expect(sessionStateKey("a")).not.toBe(sessionStateKey("b"));
+            expect(sessionStateKey("a").startsWith("product-sdk:funding-provider:")).toBe(true);
         });
     });
 }

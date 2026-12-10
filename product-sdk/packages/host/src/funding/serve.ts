@@ -1,38 +1,43 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 /**
- * The serve loop of a funding provider's worker: it takes the sessions and
- * quote asks the host hands the provider, runs each session through the
- * provider's handlers, and turns how a session ends into its final report.
+ * The serve loop of a funding provider's worker: it answers the calls the
+ * core makes to the worker (quote asks, session assignments, cancels and the
+ * user's answers to cancel offers), runs each session through the provider's
+ * handlers, and turns how a session ends into its final report.
  *
  * @module
  */
 import type {
     FundingAssignment,
+    FundingCancelAnswer,
+    FundingCancelDecision,
     FundingQuoteAnswer,
     FundingQuoteAsk,
-    HostFundingServeSubscribeItem,
 } from "@parity/truapi";
 import { type Logger, createLogger } from "@parity/product-sdk-logger";
+import { err, ok } from "neverthrow";
 
 import { HostUnavailableError } from "../errors.js";
 import { getClientSync } from "../transport.js";
 import { type FundingClient, call } from "./client.js";
-import { FundingAbortedError, FundingFailed, SessionOverError, hostErrorTag } from "./errors.js";
-import { refuse } from "./quotes.js";
+import { FundingAbortedError, FundingFailed, SessionOverError } from "./errors.js";
+import { quoteProblem, refuse } from "./quotes.js";
 import {
     type CancelOffer,
     DEFAULT_FUNDING_TIMING,
     FundingSession,
     type FundingTiming,
 } from "./session.js";
-import type { SavedStateSpec } from "./state.js";
+import { type SavedStateSpec, sessionStateKey } from "./state.js";
+import { sleep } from "./time.js";
 
-/** What a provider's worker does with the sessions and asks the host hands it. */
+/** What a provider's worker does with the calls the core makes to it. */
 export interface FundingProviderHandlers<S> {
     /**
      * Price an ask. A throw, or no answer within `quoteDeadlineMs`, answers
-     * `Refused { Unavailable }`. Use `validateAsk` and `refuse` for refusals.
+     * `Refused { Unavailable }`, and so does a quote the core could not show
+     * (see {@link quoteProblem}). Use `validateAsk` and `refuse` for refusals.
      */
     onQuote(
         ask: FundingQuoteAsk,
@@ -43,19 +48,21 @@ export interface FundingProviderHandlers<S> {
      * restart, with `session.state` as last checkpointed. Resolve when the
      * provider has no more work on it: for a withdrawal, after the payout and
      * any refund. Call `session.fail(reason)` to end it as `Failed`; any other
-     * throw hands the session out again later.
+     * throw runs it again later, after a doubling wait.
      */
     onAssigned(session: FundingSession<S>): Promise<void>;
     /**
      * The user asked to cancel before money moved (`session.cancellable`).
      * Return whether to stop; the default stops. Stopping aborts
-     * `session.signal`, and the session is reported `Failed { Cancelled }`.
+     * `session.signal` and answers `Stopped`, and the core ends the session
+     * as `Failed { Cancelled }`. Not stopping refuses, and a second cancel
+     * from the user ends the session anyway.
      */
     onCancel?(session: FundingSession<S>): boolean;
     /**
      * The user asked to cancel after money moved. Answer with an offer, which
      * the host shows the user, or a refusal. The default refuses. An open
-     * offer is made again as it was when the host asks again after a restart.
+     * offer is made again as it was when the core asks again after a restart.
      * While an offer is open, call `session.untilCancelDecided()` before the
      * step it would undo.
      */
@@ -63,10 +70,11 @@ export interface FundingProviderHandlers<S> {
     /**
      * The user accepted the offer. `onAssigned` is stopped first (its signal
      * aborts), and this runs on a fresh signal; resolve once the cancel is
-     * settled. Refund a withdrawal with `session.refund`, at most what the
-     * user paid, and end a top-up with `session.fail("Refunded")` once the
-     * user's payment is on its way back. The default does the latter for a
-     * top-up; a provider that offers to cancel a withdrawal must handle it.
+     * settled. Refund a withdrawal with `session.refund`, exactly the
+     * accepted `refund`, and end a top-up with `session.fail("Refunded")`
+     * once the user's payment is on its way back. The default does the
+     * latter for a top-up; a provider that offers to cancel a withdrawal must
+     * handle it.
      */
     onCancelAccepted?(session: FundingSession<S>): Promise<void>;
     /** The user declined the offer, or it lapsed. `onAssigned` carries on. */
@@ -78,11 +86,12 @@ export type CancelAnswer = { offer: CancelOffer } | { refuse: string };
 
 /** What a cancel after money moved is answered with when the provider has no `onCancelRequest`. */
 const DEFAULT_REFUSAL = "This payment can no longer be cancelled";
+/** What a cancel before money moved is answered with when `onCancel` keeps the session. */
+const NOT_STOPPED = "This payment cannot be stopped right now";
 
 /** Context for answering one ask. */
 export interface QuoteContext {
-    askId: string;
-    /** Aborted at the quote deadline. */
+    /** Aborted at the quote deadline, or when the core stops waiting. */
     signal: AbortSignal;
 }
 
@@ -90,7 +99,7 @@ export interface QuoteContext {
 export interface ServeFundingOptions<S> {
     /** How the provider's saved state is versioned, created and migrated. */
     state: SavedStateSpec<S>;
-    /** Stops serving: unsubscribes and aborts every session without reporting a cancel. */
+    /** Stops serving: drops the handlers and aborts every session without reporting anything. */
     signal?: AbortSignal;
     /** Waits and retries; see {@link FundingTiming} for the defaults. */
     timing?: Partial<FundingTiming>;
@@ -116,13 +125,34 @@ interface Running<S> {
     settlingCancel: boolean;
 }
 
+/** A session the core handed to this worker. */
+interface Held<S> {
+    /** The assignment, with the last step the session reached when it last stopped. */
+    assignment: FundingAssignment;
+    /** The session once its state is loaded, while it runs. */
+    ready?: Promise<Running<S>>;
+    /** A run after a session stopped on an error. */
+    restartTimer?: ReturnType<typeof setTimeout>;
+    /** `onAssigned` (or the cancel it settled) returned. */
+    finished: boolean;
+}
+
+/** An error answer: the worker did not answer, so the core asks again later. */
+const unanswered = (reason: string) =>
+    err({ tag: "Domain" as const, value: { tag: "V1" as const, value: { reason } } });
+
+const refused = (reason: string): FundingCancelAnswer => ({ tag: "Refused", value: { reason } });
+
 /**
- * Serve the funding sessions the host assigns to this provider.
+ * Serve the funding sessions the core assigns to this provider.
  *
- * The host replays every session still in flight, and every ask not yet
- * answered, each time the stream opens, so a worker that restarts carries on
- * where it stopped. A session that crashes is dropped and handed out again by
- * reopening the stream, after a doubling wait.
+ * The core calls the worker: to price an ask, to hand it a session, to cancel
+ * one, and to pass on the user's answer to a cancel offer. Once the worker
+ * connects, the core hands it every session it still serves, then repeats
+ * any cancel or cancel decision it never heard answered, so a worker that
+ * restarts carries on where it stopped, from the state each session kept in
+ * the worker's host storage. A session that stops on an error runs again
+ * after a doubling wait.
  *
  * @throws HostUnavailableError outside a host container, when no `client` is given.
  *
@@ -152,103 +182,74 @@ export function serveFunding<S>(
     if (!client) throw new HostUnavailableError("serveFunding: TruAPI unavailable");
     const timing: FundingTiming = { ...DEFAULT_FUNDING_TIMING, ...options.timing };
     const log = options.logger ?? createLogger("funding-provider");
+    const held = new Map<string, Held<S>>();
     const running = new Map<string, Running<S>>();
     const restarts = new Map<string, number>();
-    let subscription: { unsubscribe(): void } | undefined;
-    let reopenTimer: ReturnType<typeof setTimeout> | undefined;
-    let reopenAt = Number.POSITIVE_INFINITY;
     let stopped = false;
     let resolveDone: () => void = () => {};
     const done = new Promise<void>((resolve) => {
         resolveDone = resolve;
     });
 
-    const open = () => {
-        if (stopped) return;
-        subscription?.unsubscribe();
-        let closed = false;
-        const close = () => {
-            if (closed) return;
-            closed = true;
-            reopen(timing.resubscribeMs);
-        };
-        subscription = client.fundingProvider.serveSubscribe().subscribe({
-            next: (item) => handle(item),
-            error: (reason) => {
-                log.warn("serve stream failed", { reason });
-                close();
+    /** Load the session's state and run it, unless it runs already. */
+    const start = (intent: string) => {
+        const entry = held.get(intent);
+        if (stopped || !entry || entry.ready) return;
+        if (entry.restartTimer !== undefined) clearTimeout(entry.restartTimer);
+        entry.restartTimer = undefined;
+        entry.finished = false;
+        const ready = (async (): Promise<Running<S>> => {
+            const { value: saved } = await call(
+                client.localStorage.read({ key: sessionStateKey(intent) }),
+                "localStorage.read",
+            );
+            const controller = new AbortController();
+            const session = new FundingSession<S>({
+                client,
+                assignment: entry.assignment,
+                saved,
+                spec: options.state,
+                timing,
+                logger: log,
+                signal: controller.signal,
+            });
+            return {
+                session,
+                controller,
+                cancelRequested: false,
+                cancelAccepted: session.cancel?.state === "accepted",
+                settlingCancel: false,
+            };
+        })();
+        entry.ready = ready;
+        ready.then(
+            (run) => {
+                if (stopped) return;
+                running.set(intent, run);
+                void (run.cancelAccepted ? settleCancel(run) : runSession(run));
             },
-            complete: close,
-        });
+            (error: unknown) => {
+                entry.ready = undefined;
+                restartLater(intent, error);
+            },
+        );
     };
 
-    /** Reopen the stream after `delayMs`, unless a sooner reopen is already due. */
-    const reopen = (delayMs: number) => {
-        if (stopped) return;
-        const at = Date.now() + delayMs;
-        if (reopenTimer !== undefined && reopenAt <= at) return;
-        if (reopenTimer !== undefined) clearTimeout(reopenTimer);
-        reopenAt = at;
-        reopenTimer = setTimeout(() => {
-            reopenTimer = undefined;
-            reopenAt = Number.POSITIVE_INFINITY;
-            open();
-        }, delayMs);
-    };
-
-    const handle = (item: HostFundingServeSubscribeItem) => {
-        switch (item.tag) {
-            case "Assigned":
-                return start(item.value.session);
-            case "Cancel":
-                return cancel(item.value.intent);
-            case "CancelAccepted":
-                return void accepted(item.value.intent);
-            case "CancelDeclined":
-                return void declined(item.value.intent);
-            case "Quote":
-                return void answer(item.value.askId, item.value.ask);
-        }
-    };
-
-    const start = (assignment: FundingAssignment) => {
-        if (stopped || running.has(assignment.intent)) return;
-        const controller = new AbortController();
-        const session = new FundingSession<S>({
-            client,
-            assignment,
-            spec: options.state,
-            timing,
-            logger: log,
-            signal: controller.signal,
-        });
-        const entry: Running<S> = {
-            session,
-            controller,
-            cancelRequested: false,
-            cancelAccepted: session.cancel?.state === "accepted",
-            settlingCancel: false,
-        };
-        running.set(assignment.intent, entry);
-        void (entry.cancelAccepted ? settleCancel(entry) : run(entry));
-    };
-
-    const run = async (entry: Running<S>) => {
-        const { session } = entry;
+    const runSession = async (run: Running<S>) => {
         try {
-            await handlers.onAssigned(session);
-            await end(entry);
+            await handlers.onAssigned(run.session);
+            await end(run);
         } catch (error) {
-            await settle(entry, error);
+            await settle(run, error);
         }
     };
 
     /** Settle a cancel the user accepted, on a fresh signal. */
-    const settleCancel = async (entry: Running<S>) => {
-        const { session } = entry;
-        entry.settlingCancel = true;
-        entry.controller = new AbortController();
-        session.rebind(entry.controller.signal);
+    const settleCancel = async (run: Running<S>) => {
+        const { session } = run;
+        run.settlingCancel = true;
+        run.controller = new AbortController();
+        session.rebind(run.controller.signal);
         try {
             if (handlers.onCancelAccepted) await handlers.onCancelAccepted(session);
             else if (session.direction === "In") session.fail("Refunded");
@@ -256,146 +257,185 @@ export function serveFunding<S>(
                 throw new TypeError(
                     "onCancelAccepted must refund a withdrawal it offered to cancel",
                 );
-            await end(entry);
+            await end(run);
         } catch (error) {
-            await settle(entry, error);
+            await settle(run, error);
         }
     };
 
-    const end = async (entry: Running<S>) => {
-        running.delete(entry.session.intent);
-        restarts.delete(entry.session.intent);
-        await entry.session.runEndHooks();
+    /** The session stopped running here; `finished` when the provider is done with it. */
+    const release = async (run: Running<S>, finished: boolean) => {
+        const { intent } = run.session;
+        running.delete(intent);
+        restarts.delete(intent);
+        const entry = held.get(intent);
+        if (entry) {
+            entry.ready = undefined;
+            entry.finished = finished;
+        }
+        await run.session.runEndHooks();
     };
 
-    const settle = async (entry: Running<S>, error: unknown) => {
-        const { session } = entry;
+    const end = (run: Running<S>) => release(run, true);
+
+    /** The core no longer serves the session, and never hands it back: drop its state. */
+    const over = async (run: Running<S>) => {
+        await release(run, true);
+        await run.session.forgetState().catch((error: unknown) =>
+            log.warn("dropping an ended session's state failed", {
+                intent: run.session.intent,
+                error,
+            }),
+        );
+    };
+
+    const settle = async (run: Running<S>, error: unknown) => {
+        const { session } = run;
         if (stopped) {
             running.delete(session.intent);
             return;
         }
+        const aborted = error instanceof FundingAbortedError || run.controller.signal.aborted;
         try {
-            if (error instanceof SessionOverError) return await end(entry);
+            if (error instanceof SessionOverError) return await over(run);
             if (
-                entry.cancelAccepted &&
-                !entry.settlingCancel &&
+                run.cancelAccepted &&
+                !run.settlingCancel &&
                 !(error instanceof FundingFailed) &&
-                (error instanceof FundingAbortedError || entry.controller.signal.aborted)
+                aborted
             ) {
-                return void (await settleCancel(entry));
+                return void (await settleCancel(run));
             }
             if (error instanceof FundingFailed) {
                 const outcome = await session.reportFailure(error.reason);
                 if (outcome === "funds-moving") {
-                    log.info("funds are moving; the host settles the session", {
+                    log.info("funds are moving; the core settles the session", {
                         intent: session.intent,
                     });
                 }
-                return await end(entry);
+                return await end(run);
             }
-            if (
-                entry.cancelRequested &&
-                (error instanceof FundingAbortedError || entry.controller.signal.aborted)
-            ) {
-                await session.reportFailure({ tag: "Cancelled" });
-                return await end(entry);
-            }
+            // The worker answered `Stopped`, so the core ended the session as
+            // cancelled. Its state stays, in case the core hands it back.
+            if (run.cancelRequested && aborted) return await release(run, false);
         } catch (reportError) {
-            if (reportError instanceof SessionOverError) return await end(entry);
-            return restart(entry, reportError);
+            if (reportError instanceof SessionOverError) return await over(run);
+            return restart(run, reportError);
         }
-        restart(entry, error);
+        restart(run, error);
     };
 
-    /** Drop a session that stopped, and hand it out again after a doubling wait. */
-    const restart = (entry: Running<S>, error: unknown) => {
-        const { session } = entry;
-        log.warn("session stopped; it is handed out again", { intent: session.intent, error });
+    /** A session that stopped on an error runs again after a doubling wait. */
+    const restart = (run: Running<S>, error: unknown) => {
+        const { session } = run;
         running.delete(session.intent);
-        const attempt = (restarts.get(session.intent) ?? 0) + 1;
-        restarts.set(session.intent, attempt);
-        reopen(Math.min(timing.restartBaseMs * 2 ** (attempt - 1), timing.restartMaxMs));
+        const entry = held.get(session.intent);
+        if (!entry) return;
+        entry.ready = undefined;
+        entry.assignment = { ...entry.assignment, lastUpdate: session.lastStep };
+        restartLater(session.intent, error);
     };
 
-    const cancel = (intent: string) => {
-        const entry = running.get(intent);
-        if (!entry || entry.cancelAccepted) return;
-        const { session } = entry;
-        if (!session.cancellable) {
-            void answerCancel(entry);
+    const restartLater = (intent: string, error: unknown) => {
+        const entry = held.get(intent);
+        if (stopped || !entry) return;
+        log.warn("session stopped; it runs again", { intent, error });
+        const attempt = (restarts.get(intent) ?? 0) + 1;
+        restarts.set(intent, attempt);
+        const wait = Math.min(timing.restartBaseMs * 2 ** (attempt - 1), timing.restartMaxMs);
+        entry.restartTimer = setTimeout(() => {
+            entry.restartTimer = undefined;
+            start(intent);
+        }, wait);
+    };
+
+    /**
+     * The running session `intent` names, started now when it is held but
+     * not running, as a cancel may come for one that stopped or finished.
+     * Waits a while for the assignment, which the core may hand over after
+     * the call. `undefined` when it does not run in time.
+     */
+    const runningOf = async (intent: string): Promise<Running<S> | undefined> => {
+        const deadline = Date.now() + timing.cancelWaitMs;
+        for (;;) {
+            if (stopped) return undefined;
+            const entry = held.get(intent);
+            if (entry) {
+                start(intent);
+                const ready = entry.ready;
+                if (ready) {
+                    const left = deadline - Date.now();
+                    const timeout = new Promise<undefined>((resolve) =>
+                        setTimeout(() => resolve(undefined), Math.max(0, left)),
+                    );
+                    try {
+                        const run = await Promise.race([ready, timeout]);
+                        if (run) return run;
+                    } catch {
+                        // Loading failed; it runs again later.
+                    }
+                    return undefined;
+                }
+            }
+            if (Date.now() >= deadline) return undefined;
+            await sleep(Math.min(timing.retryBaseMs, 50));
+        }
+    };
+
+    /** Answer a cancel: stop before money moved, else an open offer again, else what `onCancelRequest` says. */
+    const answerCancel = async (run: Running<S>): Promise<FundingCancelAnswer> => {
+        const { session } = run;
+        if (run.cancelAccepted) return refused(DEFAULT_REFUSAL);
+        if (session.cancellable) {
+            if (handlers.onCancel && !handlers.onCancel(session)) {
+                log.info("cancel not honoured", { intent: session.intent });
+                return refused(NOT_STOPPED);
+            }
+            run.cancelRequested = true;
+            run.controller.abort();
+            return { tag: "Stopped" };
+        }
+        const open = session.cancel;
+        if (
+            open?.state === "offered" &&
+            (open.expiresAt ?? Number.POSITIVE_INFINITY) > Date.now()
+        ) {
+            return session.recordOffer(open);
+        }
+        const reply: CancelAnswer = handlers.onCancelRequest
+            ? await handlers.onCancelRequest(session)
+            : { refuse: DEFAULT_REFUSAL };
+        if ("refuse" in reply) return refused(reply.refuse);
+        if (session.direction === "Out" && !handlers.onCancelAccepted) {
+            log.error("a withdrawal's cancel offer needs onCancelAccepted; refusing", {
+                intent: session.intent,
+            });
+            return refused(DEFAULT_REFUSAL);
+        }
+        return session.recordOffer(reply.offer);
+    };
+
+    /** Hear the user's answer to the offer, once it is saved. */
+    const hearDecision = async (run: Running<S>, decision: FundingCancelDecision) => {
+        if (decision.tag === "Accepted") {
+            if (run.cancelAccepted) return;
+            await run.session.markCancelAccepted(decision.value);
+            run.cancelAccepted = true;
+            run.controller.abort();
             return;
         }
-        if (handlers.onCancel && !handlers.onCancel(session)) {
-            log.info("cancel not honoured", { intent });
-            return;
-        }
-        entry.cancelRequested = true;
-        entry.controller.abort();
+        if (await run.session.markCancelDeclined()) handlers.onCancelDeclined?.(run.session);
     };
 
-    /** Answer a cancel after money moved: an open offer again, else what `onCancelRequest` says. */
-    const answerCancel = async (entry: Running<S>) => {
-        const { session } = entry;
-        try {
-            const open = session.cancel;
-            if (
-                open?.state === "offered" &&
-                (open.expiresAt ?? Number.POSITIVE_INFINITY) > Date.now()
-            ) {
-                await session.offerCancel(open);
-                return;
-            }
-            const reply: CancelAnswer = handlers.onCancelRequest
-                ? await handlers.onCancelRequest(session)
-                : { refuse: DEFAULT_REFUSAL };
-            if ("refuse" in reply) {
-                await session.refuseCancel(reply.refuse);
-            } else if (session.direction === "Out" && !handlers.onCancelAccepted) {
-                log.error("a withdrawal's cancel offer needs onCancelAccepted; refusing", {
-                    intent: session.intent,
-                });
-                await session.refuseCancel(DEFAULT_REFUSAL);
-            } else {
-                await session.offerCancel(reply.offer);
-            }
-        } catch (error) {
-            log.warn("answering a cancel failed", { intent: session.intent, error });
-        }
-    };
-
-    /** The user accepted the offer: save it, then stop `onAssigned` so the cancel is settled. */
-    const accepted = async (intent: string) => {
-        const entry = running.get(intent);
-        if (!entry || entry.cancelAccepted) return;
-        entry.cancelAccepted = true;
-        try {
-            await entry.session.markCancelAccepted();
-        } catch (error) {
-            // The host hands the acceptance back on the next stream if it did not stick.
-            log.warn("saving the accepted cancel failed", { intent, error });
-        }
-        entry.controller.abort();
-    };
-
-    /** The user declined the offer, or it lapsed: `onAssigned` carries on. */
-    const declined = async (intent: string) => {
-        const entry = running.get(intent);
-        if (!entry || entry.cancelAccepted) return;
-        try {
-            if (await entry.session.markCancelDeclined())
-                handlers.onCancelDeclined?.(entry.session);
-        } catch (error) {
-            log.warn("saving the declined cancel failed", { intent, error });
-        }
-    };
-
-    const answer = async (askId: string, ask: FundingQuoteAsk) => {
+    const quote = async (ask: FundingQuoteAsk, signal: AbortSignal) => {
         const controller = new AbortController();
-        const deadline = setTimeout(() => controller.abort(), timing.quoteDeadlineMs);
+        const stop = () => controller.abort();
+        signal.addEventListener("abort", stop, { once: true });
+        const deadline = setTimeout(stop, timing.quoteDeadlineMs);
         let reply: FundingQuoteAnswer;
         try {
             reply = await Promise.race([
-                Promise.resolve(handlers.onQuote(ask, { askId, signal: controller.signal })),
+                Promise.resolve(handlers.onQuote(ask, { signal: controller.signal })),
                 new Promise<FundingQuoteAnswer>((resolve) =>
                     controller.signal.addEventListener(
                         "abort",
@@ -405,36 +445,73 @@ export function serveFunding<S>(
                 ),
             ]);
         } catch (error) {
-            log.warn("onQuote failed", { askId, error });
+            log.warn("onQuote failed", { error });
             reply = refuse.unavailable();
         } finally {
             clearTimeout(deadline);
+            signal.removeEventListener("abort", stop);
         }
-        try {
-            await call(
-                client.fundingProvider.answerQuote({ askId, answer: reply }),
-                "fundingProvider.answerQuote",
-            );
-        } catch (error) {
-            if (hostErrorTag(error) === "NotFound")
-                log.debug("ask timed out before the answer", { askId });
-            else log.warn("answering an ask failed", { askId, error });
+        if (reply.tag === "Quoted") {
+            const problem = quoteProblem(ask, reply.value.quote);
+            if (problem) {
+                log.error("the core cannot show this quote; refusing the ask", { problem });
+                return refuse.unavailable();
+            }
         }
+        return reply;
     };
 
-    const stop = () => {
+    const registrations = [
+        client.fundingProvider.onQuote(async ({ ask }, { signal }) => ok(await quote(ask, signal))),
+        client.fundingProvider.onAssign(({ session: assignment }) => {
+            if (stopped) return unanswered("the worker is stopping");
+            const entry = held.get(assignment.intent);
+            if (!entry) {
+                held.set(assignment.intent, { assignment, finished: false });
+                start(assignment.intent);
+            } else if (!entry.ready && !entry.finished && entry.restartTimer === undefined) {
+                start(assignment.intent);
+            }
+            return ok(undefined);
+        }),
+        client.fundingProvider.onCancel(async ({ intent }) => {
+            const run = await runningOf(intent);
+            if (!run) return unanswered(`session ${intent} is not running here`);
+            try {
+                return ok(await answerCancel(run));
+            } catch (error) {
+                log.warn("answering a cancel failed", { intent, error });
+                return unanswered("answering the cancel failed");
+            }
+        }),
+        client.fundingProvider.onSettleCancel(async ({ intent, decision }) => {
+            const run = await runningOf(intent);
+            if (!run) return unanswered(`session ${intent} is not running here`);
+            try {
+                await hearDecision(run, decision);
+                return ok(undefined);
+            } catch (error) {
+                // The core passes the decision on again if it was not heard.
+                log.warn("saving the cancel decision failed", { intent, error });
+                return unanswered("saving the decision failed");
+            }
+        }),
+    ];
+
+    const stopServing = () => {
         if (stopped) return;
         stopped = true;
-        if (reopenTimer !== undefined) clearTimeout(reopenTimer);
-        subscription?.unsubscribe();
-        for (const entry of running.values()) entry.controller.abort();
+        for (const registration of registrations) registration.unsubscribe();
+        for (const entry of held.values()) {
+            if (entry.restartTimer !== undefined) clearTimeout(entry.restartTimer);
+        }
+        for (const run of running.values()) run.controller.abort();
         running.clear();
         resolveDone();
     };
-    if (options.signal?.aborted) stop();
-    else options.signal?.addEventListener("abort", stop, { once: true });
+    if (options.signal?.aborted) stopServing();
+    else options.signal?.addEventListener("abort", stopServing, { once: true });
 
-    open();
     return {
         done,
         get running() {

@@ -1,6 +1,12 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
-import type { FundingFrameOutcome, FundingUpdate, HexString } from "@parity/truapi";
+import type {
+    FundingCancelAnswer,
+    FundingFrameOutcome,
+    FundingUpdate,
+    HexString,
+} from "@parity/truapi";
+import { ok } from "neverthrow";
 import { describe, expect, test } from "vitest";
 
 import {
@@ -10,11 +16,12 @@ import {
     resumeAtEveryCheckpoint,
 } from "./fake.js";
 import { deriveId } from "./ids.js";
+import { updateName } from "./order.js";
 import { quoted, refuse, validateAsk } from "./quotes.js";
 import { screenChannel, screenSession, submitScreenAction } from "./screen.js";
 import { type FundingProviderHandlers, serveFunding } from "./serve.js";
 import type { FundingSession } from "./session.js";
-import type { SavedStateSpec } from "./state.js";
+import { type SavedStateSpec, decodeJson, sessionStateKey } from "./state.js";
 
 const PAYEE = `0x${"ee".repeat(32)}` as HexString;
 
@@ -28,6 +35,15 @@ function onramp() {
             return { id: orders.get(key) as string };
         },
     };
+}
+
+/** Wait until `ready` holds, polling the fake core. */
+async function until(ready: () => boolean, timeoutMs = 2_000) {
+    const deadline = Date.now() + timeoutMs;
+    while (!ready()) {
+        if (Date.now() > deadline) throw new Error("waited too long");
+        await new Promise((resolve) => setTimeout(resolve, 2));
+    }
 }
 
 // ── a card top-up ──────────────────────────────────────────────────────────
@@ -144,10 +160,31 @@ describe("serveFunding", () => {
         const session = await host.settled(intent);
         worker.abort();
         expect(session.stage).toEqual({ tag: "Delivered", credited: 50n });
-        const crediting = session.updates.find((u) => u.tag === "Crediting");
+        const crediting = session.updates.find((u) => updateName(u) === "Crediting");
         expect(crediting).toEqual({
-            tag: "Crediting",
-            value: { topUpId: deriveId(intent, "topup/0"), amount: 50n },
+            tag: "In",
+            value: {
+                tag: "Crediting",
+                value: { topUpId: deriveId(intent, "topup/0"), amount: 50n },
+            },
+        });
+        const topUp = host.log.find((entry) => entry.call === "topUp");
+        expect(topUp?.request).toMatchObject({ funding: intent });
+    });
+
+    test("keeps the session's state in the worker's storage under its intent", async () => {
+        const host = createFakeFundingHost();
+        const intent = host.assign({ direction: "In", amount: 50n });
+        const worker = await serve(host, cardProvider(), CARD_SPEC);
+        await host.settled(intent);
+        worker.abort();
+        const saved = host.log
+            .filter((entry) => entry.call === "save")
+            .map((entry) => entry.request as { key: string; value: HexString })
+            .filter((request) => request.key === sessionStateKey(intent))
+            .at(-1);
+        expect(decodeJson(saved?.value as HexString)).toMatchObject({
+            s: { phase: "paid", order: "order-1" },
         });
     });
 
@@ -172,12 +209,36 @@ describe("serveFunding", () => {
         worker.abort();
     });
 
-    test("a cancel before funds move ends the session as cancelled", async () => {
+    test("a quote the core could not show is refused as unavailable", async () => {
+        const host = createFakeFundingHost();
+        const worker = await serve(
+            host,
+            {
+                ...cardProvider(),
+                onQuote: (ask) =>
+                    quoted({
+                        quoteId: "q".repeat(200),
+                        sendAmount: ask.amount,
+                        receiveAmount: ask.amount,
+                        providerFee: 0n,
+                        networkFee: 0n,
+                        assetDecimals: 2,
+                    }),
+            },
+            CARD_SPEC,
+        );
+        const ask = { direction: "In" as const, rail: "Card" as const, asset: "EUR", amount: 50n };
+        expect(await host.ask(ask)).toEqual(refuse.unavailable());
+        worker.abort();
+    });
+
+    test("a cancel before funds move stops the session, which the core ends as cancelled", async () => {
         const host = createFakeFundingHost();
         let started: () => void = () => {};
         const waiting = new Promise<void>((resolve) => {
             started = resolve;
         });
+        let aborted = false;
         const intent = host.assign({ direction: "In", amount: 50n });
         const worker = await serve(
             host,
@@ -187,9 +248,10 @@ describe("serveFunding", () => {
                     await session.awaitingPayment();
                     started();
                     await new Promise((_resolve, reject) =>
-                        session.signal.addEventListener("abort", () =>
-                            reject(new Error("aborted")),
-                        ),
+                        session.signal.addEventListener("abort", () => {
+                            aborted = true;
+                            reject(new Error("aborted"));
+                        }),
                     );
                 },
             },
@@ -199,7 +261,9 @@ describe("serveFunding", () => {
         expect(host.cancel(intent)).toBe("Requested");
         const session = await host.settled(intent);
         worker.abort();
+        expect(aborted).toBe(true);
         expect(session.stage).toEqual({ tag: "Failed", reason: { tag: "Cancelled" } });
+        expect(session.updates.map(updateName)).toEqual(["AwaitingPayment"]);
     });
 
     test("session.fail ends the session with its reason", async () => {
@@ -221,7 +285,7 @@ describe("serveFunding", () => {
         expect(session.stage).toEqual({ tag: "Failed", reason: { tag: "VerificationRefused" } });
     });
 
-    test("a session that throws is handed out again and finishes", async () => {
+    test("a session that throws runs again and finishes", async () => {
         const host = createFakeFundingHost();
         const intent = host.assign({ direction: "In", amount: 50n });
         let attempts = 0;
@@ -242,6 +306,40 @@ describe("serveFunding", () => {
         worker.abort();
         expect(attempts).toBe(2);
         expect(session.stage.tag).toBe("Delivered");
+    });
+
+    test("progress the core refuses leaves the session running", async () => {
+        const host = createFakeFundingHost();
+        const intent = host.assign({ direction: "In", amount: 50n });
+        const shown: boolean[] = [];
+        const worker = await serve(
+            host,
+            {
+                ...cardProvider(),
+                async onAssigned(session) {
+                    shown.push(
+                        await session.progress({
+                            tag: "Confirmations",
+                            value: { done: 2, required: 3 },
+                        }),
+                    );
+                    shown.push(
+                        await session.progress({
+                            tag: "Confirmations",
+                            value: { done: 4, required: 3 },
+                        }),
+                    );
+                    session.fail("Expired");
+                },
+            },
+            CARD_SPEC,
+        );
+        const session = await host.settled(intent);
+        worker.abort();
+        expect(shown).toEqual([true, false]);
+        expect(session.detail).toEqual({
+            fact: { tag: "Confirmations", value: { done: 2, required: 3 } },
+        });
     });
 });
 
@@ -306,16 +404,20 @@ describe("funds", () => {
 });
 
 describe("the core's report order", () => {
+    type Setup = {
+        host: FakeFundingHost;
+        intent: string;
+        report: (update: FundingUpdate) => Promise<string>;
+        topUp: (id: HexString, amount: bigint) => Promise<string>;
+        request: (id: HexString, amount: bigint) => Promise<string>;
+        /** Answer the user's cancel with `answer`, and accept or decline the offer. */
+        cancelWith: (answer: FundingCancelAnswer, accept?: boolean) => Promise<void>;
+    };
+
     /** A session with `history` stored, then `update` reported. */
     async function reportAfter(
         direction: "In" | "Out",
-        setup: (session: {
-            host: FakeFundingHost;
-            intent: string;
-            report: (update: FundingUpdate) => Promise<string>;
-            topUp: (id: HexString, amount: bigint) => Promise<string>;
-            request: (id: HexString, amount: bigint) => Promise<string>;
-        }) => Promise<void>,
+        setup: (session: Setup) => Promise<void>,
         update: FundingUpdate,
     ): Promise<string> {
         const host = createFakeFundingHost();
@@ -328,21 +430,29 @@ describe("the core's report order", () => {
                 () => "ok",
                 (error) => (error as { value: { value: { tag: string } } }).value.value.tag,
             );
-        const helpers = {
+        const helpers: Setup = {
             host,
             intent,
-            report: (u: FundingUpdate) =>
-                answer(client.fundingProvider.report({ intent, update: u })),
-            topUp: (id: HexString, amount: bigint) =>
+            report: (u) => answer(client.fundingProvider.report({ intent, update: u })),
+            topUp: (id, amount) =>
                 answer(
                     client.payment.topUp({
                         id,
                         amount,
                         source: { tag: "PrivateKey", value: { sr25519SecretKey: "0x00" } },
+                        funding: intent,
                     }),
                 ),
-            request: (id: HexString, amount: bigint) =>
-                answer(client.payment.request({ id, amount, destination: PAYEE })),
+            request: (id, amount) =>
+                answer(client.payment.request({ id, amount, destination: PAYEE, funding: intent })),
+            async cancelWith(cancelAnswer, accept) {
+                client.fundingProvider.onAssign(() => ok(undefined));
+                client.fundingProvider.onCancel(() => ok(cancelAnswer));
+                client.fundingProvider.onSettleCancel(() => ok(undefined));
+                host.cancel(intent);
+                await until(() => host.session(intent)?.cancel?.tag !== "Requested");
+                if (accept !== undefined) host.confirmCancel(intent, accept);
+            },
         };
         await setup(helpers);
         return helpers.report(update);
@@ -352,49 +462,60 @@ describe("the core's report order", () => {
     const B = `0x${"0b".repeat(32)}` as HexString;
     const C = `0x${"0c".repeat(32)}` as HexString;
     const D = `0x${"0d".repeat(32)}` as HexString;
-    const crediting = (id: HexString, amount = 10n): FundingUpdate => ({
-        tag: "Crediting",
-        value: { topUpId: id, amount },
+    const inbound = (value: Extract<FundingUpdate, { tag: "In" }>["value"]): FundingUpdate => ({
+        tag: "In",
+        value,
     });
-    const released = async (s: Parameters<Parameters<typeof reportAfter>[1]>[0]) => {
-        await s.request(A, 10n);
-        await s.report({ tag: "Collecting", value: { paymentId: A, amount: 10n } });
-    };
-    const failedPayout: FundingUpdate = {
+    const outbound = (value: Extract<FundingUpdate, { tag: "Out" }>["value"]): FundingUpdate => ({
+        tag: "Out",
+        value,
+    });
+    const awaiting = inbound({ tag: "AwaitingPayment" });
+    const received = (finalized: boolean) =>
+        inbound({ tag: "PaymentReceived", value: { finalized } });
+    const crediting = (id: HexString, amount = 10n) =>
+        inbound({ tag: "Crediting", value: { topUpId: id, amount } });
+    const collecting = (id: HexString, amount = 10n) =>
+        outbound({ tag: "Collecting", value: { paymentId: id, amount } });
+    const refunding = (id: HexString, amount: bigint) =>
+        outbound({ tag: "Refunding", value: { topUpId: id, amount } });
+    const paidOut = outbound({ tag: "Payout", value: { outcome: { tag: "PaidOut" } } });
+    const failedPayout = outbound({
         tag: "Payout",
         value: { outcome: { tag: "Failed", value: { reason: "x" } } },
-    };
-    const offer = (fee: bigint, refund: bigint): FundingUpdate => ({
-        tag: "CancelOffer",
+    });
+    const failed = (tag: "Cancelled" | "Expired" | "Refunded"): FundingUpdate => ({
+        tag: "Failed",
+        value: { reason: { tag } },
+    });
+    const offer = (fee: bigint, refund: bigint): FundingCancelAnswer => ({
+        tag: "Offer",
         value: { fee, refund },
     });
+    const released = async (s: Setup) => {
+        await s.request(A, 10n);
+        await s.report(collecting(A));
+    };
 
-    // Rows mirror the cases of the core's own `follows` and
-    // `report_after_release` tests (host_logic/funding.rs in trinity-user-agents).
-    test.each<[string, "In" | "Out", Parameters<typeof reportAfter>[1], FundingUpdate, string]>([
-        ["the first step", "In", async () => {}, { tag: "AwaitingPayment" }, "ok"],
+    // Rows mirror the cases of the core's own `follows`, `report_after_release`
+    // and `detail_fits` tests (host_logic/funding.rs in trinity-user-agents).
+    test.each<[string, "In" | "Out", (s: Setup) => Promise<void>, FundingUpdate, string]>([
+        ["the first step", "In", async () => {}, awaiting, "ok"],
         [
             "a step it already has",
             "In",
-            async (s) => void (await s.report({ tag: "AwaitingPayment" })),
-            { tag: "AwaitingPayment" },
+            async (s) => void (await s.report(awaiting)),
+            awaiting,
             "OutOfOrder",
         ],
         [
             "a step back",
             "In",
-            async (s) =>
-                void (await s.report({ tag: "PaymentReceived", value: { finalized: true } })),
-            { tag: "PaymentReceived", value: { finalized: false } },
+            async (s) => void (await s.report(received(true))),
+            received(false),
             "OutOfOrder",
         ],
-        [
-            "Collecting on a top-up",
-            "In",
-            async () => {},
-            { tag: "Collecting", value: { paymentId: A, amount: 10n } },
-            "OutOfOrder",
-        ],
+        ["Collecting on a top-up", "In", async () => {}, collecting(A), "OutOfOrder"],
         ["Crediting on a withdrawal", "Out", async () => {}, crediting(A), "OutOfOrder"],
         ["a top-up never started", "In", async () => {}, crediting(A), "NotStarted"],
         [
@@ -434,7 +555,13 @@ describe("the core's report order", () => {
             crediting(D),
             "OutOfOrder",
         ],
-        ["Delivered with no top-up", "In", async () => {}, { tag: "Delivered" }, "OutOfOrder"],
+        [
+            "Delivered with no top-up",
+            "In",
+            async () => {},
+            inbound({ tag: "Delivered" }),
+            "OutOfOrder",
+        ],
         [
             "Failed once funds move",
             "In",
@@ -442,7 +569,7 @@ describe("the core's report order", () => {
                 await s.topUp(A, 10n);
                 await s.report(crediting(A));
             },
-            { tag: "Failed", value: { reason: { tag: "Cancelled" } } },
+            failed("Cancelled"),
             "OutOfOrder",
         ],
         [
@@ -452,7 +579,7 @@ describe("the core's report order", () => {
                 await s.topUp(A, 10n);
                 await s.report(crediting(A));
             },
-            {
+            inbound({
                 tag: "Deposit",
                 value: {
                     deposit: {
@@ -460,7 +587,7 @@ describe("the core's report order", () => {
                         value: { amount: 1n, currency: "EUR", decimals: 2, reference: "r" },
                     },
                 },
-            },
+            }),
             "OutOfOrder",
         ],
         [
@@ -474,63 +601,61 @@ describe("the core's report order", () => {
             "ok",
         ],
         [
-            "a step after the session failed",
+            "a progress fact",
             "In",
-            async (s) =>
-                void (await s.report({ tag: "Failed", value: { reason: { tag: "Expired" } } })),
-            { tag: "AwaitingPayment" },
-            "NotFound",
-        ],
-        [
-            "a payout before release",
-            "Out",
             async () => {},
-            { tag: "Payout", value: { outcome: { tag: "PaidOut" } } },
-            "OutOfOrder",
-        ],
-        [
-            "a payout after release",
-            "Out",
-            released,
-            { tag: "Payout", value: { outcome: { tag: "PaidOut" } } },
+            { tag: "Progress", value: { detail: { fact: { tag: "Checked" } } } },
             "ok",
         ],
+        [
+            "a count past its total",
+            "In",
+            async () => {},
+            {
+                tag: "Progress",
+                value: { detail: { fact: { tag: "Parts", value: { done: 3, total: 2 } } } },
+            },
+            "InvalidDetail",
+        ],
+        [
+            "a step after the session failed",
+            "In",
+            async (s) => void (await s.report(failed("Expired"))),
+            awaiting,
+            "NotFound",
+        ],
+        ["a payout before release", "Out", async () => {}, paidOut, "OutOfOrder"],
+        ["a payout after release", "Out", released, paidOut, "ok"],
         [
             "a second payout",
             "Out",
             async (s) => {
                 await released(s);
-                await s.report({ tag: "Payout", value: { outcome: { tag: "PaidOut" } } });
+                await s.report(paidOut);
             },
-            { tag: "PayoutRetrying" },
+            outbound({ tag: "PayoutRetrying" }),
             "OutOfOrder",
         ],
-        ["Converting after release", "Out", released, { tag: "Converting" }, "ok"],
+        ["Converting after release", "Out", released, outbound({ tag: "Converting" }), "ok"],
         [
             "Converting twice after release",
             "Out",
             async (s) => {
                 await released(s);
-                await s.report({ tag: "Converting" });
+                await s.report(outbound({ tag: "Converting" }));
             },
-            { tag: "Converting" },
+            outbound({ tag: "Converting" }),
             "OutOfOrder",
         ],
-        [
-            "a pre-release step after release",
-            "Out",
-            released,
-            { tag: "Collecting", value: { paymentId: A, amount: 10n } },
-            "NotFound",
-        ],
+        ["a pre-release step after release", "Out", released, collecting(A), "NotFound"],
         [
             "a refund with no failed payout",
             "Out",
             async (s) => {
                 await released(s);
-                await s.report({ tag: "Payout", value: { outcome: { tag: "PaidOut" } } });
+                await s.report(paidOut);
             },
-            { tag: "Refunding", value: { topUpId: B, amount: 10n } },
+            refunding(B, 10n),
             "OutOfOrder",
         ],
         [
@@ -541,7 +666,7 @@ describe("the core's report order", () => {
                 await s.report(failedPayout);
                 await s.topUp(B, 10n);
             },
-            { tag: "Refunding", value: { topUpId: B, amount: 10n } },
+            refunding(B, 10n),
             "ok",
         ],
         [
@@ -551,9 +676,9 @@ describe("the core's report order", () => {
                 await released(s);
                 await s.report(failedPayout);
                 await s.topUp(B, 10n);
-                await s.report({ tag: "Refunding", value: { topUpId: B, amount: 10n } });
+                await s.report(refunding(B, 10n));
             },
-            { tag: "Refunding", value: { topUpId: B, amount: 10n } },
+            refunding(B, 10n),
             "OutOfOrder",
         ],
         [
@@ -564,37 +689,14 @@ describe("the core's report order", () => {
                 await s.report(failedPayout);
                 await s.topUp(B, 11n);
             },
-            { tag: "Refunding", value: { topUpId: B, amount: 11n } },
+            refunding(B, 11n),
             "OutOfOrder",
         ],
         [
             "Failed once a top-up started, though not named",
             "In",
             async (s) => void (await s.topUp(A, 10n)),
-            { tag: "Failed", value: { reason: { tag: "Cancelled" } } },
-            "OutOfOrder",
-        ],
-        ["a cancel offer nobody asked for", "In", async () => {}, offer(1n, 9n), "OutOfOrder"],
-        [
-            "a cancel offer while the user's cancel waits",
-            "Out",
-            async (s) => {
-                await released(s);
-                s.host.cancel(s.intent);
-            },
-            offer(1n, 9n),
-            "ok",
-        ],
-        [
-            "a refusal after the user answered",
-            "Out",
-            async (s) => {
-                await released(s);
-                s.host.cancel(s.intent);
-                await s.report(offer(1n, 9n));
-                s.host.confirmCancel(s.intent, false);
-            },
-            { tag: "CancelRefused", value: { reason: "no" } },
+            failed("Cancelled"),
             "OutOfOrder",
         ],
         [
@@ -602,40 +704,78 @@ describe("the core's report order", () => {
             "Out",
             async (s) => {
                 await released(s);
-                s.host.cancel(s.intent);
-                await s.report(offer(1n, 9n));
-                s.host.confirmCancel(s.intent, true);
+                await s.cancelWith(offer(1n, 9n), true);
                 await s.topUp(B, 9n);
             },
-            { tag: "Refunding", value: { topUpId: B, amount: 9n } },
+            refunding(B, 9n),
             "ok",
         ],
         [
-            "a payout after an accepted cancel",
+            "a refund other than the accepted one",
             "Out",
             async (s) => {
                 await released(s);
-                s.host.cancel(s.intent);
-                await s.report(offer(1n, 9n));
-                s.host.confirmCancel(s.intent, true);
+                await s.cancelWith(offer(1n, 9n), true);
+                await s.topUp(B, 8n);
             },
-            { tag: "Payout", value: { outcome: { tag: "PaidOut" } } },
+            refunding(B, 8n),
+            "OutOfOrder",
+        ],
+        [
+            "a payout that lands after an accepted cancel",
+            "Out",
+            async (s) => {
+                await released(s);
+                await s.cancelWith(offer(1n, 9n), true);
+            },
+            paidOut,
+            "ok",
+        ],
+        [
+            "Converting after an accepted cancel",
+            "Out",
+            async (s) => {
+                await released(s);
+                await s.cancelWith(offer(1n, 9n), true);
+            },
+            outbound({ tag: "Converting" }),
             "OutOfOrder",
         ],
         [
             "Failed { Refunded } after an accepted cancel of a top-up",
             "In",
             async (s) => {
-                await s.report({ tag: "PaymentReceived", value: { finalized: false } });
-                s.host.cancel(s.intent);
-                await s.report(offer(1n, 9n));
-                s.host.confirmCancel(s.intent, true);
+                await s.report(received(false));
+                await s.cancelWith(offer(1n, 9n), true);
             },
-            { tag: "Failed", value: { reason: { tag: "Refunded" } } },
+            failed("Refunded"),
             "ok",
+        ],
+        [
+            "another failure after an accepted cancel of a top-up",
+            "In",
+            async (s) => {
+                await s.report(received(false));
+                await s.cancelWith(offer(1n, 9n), true);
+            },
+            failed("Cancelled"),
+            "InvalidDetail",
         ],
     ])("%s", async (_name, direction, setup, update, expected) => {
         expect(await reportAfter(direction, setup, update)).toBe(expected);
+    });
+
+    test("funds start only for a session that takes them", async () => {
+        const host = createFakeFundingHost();
+        const intent = host.assign({ direction: "In", amount: 10n });
+        const client = host.connect();
+        const outcome = await client.payment
+            .request({ id: A, amount: 10n, destination: PAYEE, funding: intent })
+            .match(
+                () => "ok",
+                (error) => (error as { value: { value: { tag: string } } }).value.value.tag,
+            );
+        expect(outcome).toBe("FundingNotServed");
     });
 
     test("once the provider holds the payment a cancel is a request, never an ending", async () => {
@@ -643,10 +783,7 @@ describe("the core's report order", () => {
         const intent = host.assign({ direction: "In", amount: 10n });
         await host
             .connect()
-            .fundingProvider.report({
-                intent,
-                update: { tag: "PaymentReceived", value: { finalized: false } },
-            })
+            .fundingProvider.report({ intent, update: received(false) })
             .match(
                 () => {},
                 () => {},
@@ -665,6 +802,7 @@ describe("the core's report order", () => {
                 id: A,
                 amount: 10n,
                 source: { tag: "PrivateKey", value: { sr25519SecretKey: "0x00" } },
+                funding: intent,
             })
             .match(
                 () => {},
@@ -682,6 +820,17 @@ describe("the core's report order", () => {
             tag: "Failed",
             reason: { tag: "Cancelled" },
         });
+    });
+
+    test("an offer the session cannot make counts as a refusal", async () => {
+        const host = createFakeFundingHost();
+        const intent = host.assign({ direction: "Out", amount: 10n });
+        const client = host.connect();
+        client.fundingProvider.onAssign(() => ok(undefined));
+        client.fundingProvider.onCancel(() => ok(offer(1n, 9n)));
+        host.cancel(intent);
+        await until(() => host.session(intent)?.cancel?.tag !== "Requested");
+        expect(host.session(intent)?.cancel).toEqual({ tag: "Refused", reason: "" });
     });
 });
 
@@ -717,6 +866,7 @@ describe("screen channel", () => {
                         { kind: "confirmed", at: 1 },
                         client,
                     );
+                    await session.closeFrame();
                     expect(action?.kind).toBe("confirmed");
                     session.fail("Cancelled");
                 },
@@ -726,19 +876,11 @@ describe("screen channel", () => {
         await host.settled(intent);
         worker.abort();
         expect(seen).toEqual({ intent, view: { amount: "10" } });
+        expect(host.log.some((entry) => entry.call === "closeFrame")).toBe(true);
     });
 });
 
 // ── cancelling after money moved ───────────────────────────────────────────
-
-/** Wait until `ready` holds, polling the fake core. */
-async function until(ready: () => boolean, timeoutMs = 2_000) {
-    const deadline = Date.now() + timeoutMs;
-    while (!ready()) {
-        if (Date.now() > deadline) throw new Error("waited too long");
-        await new Promise((resolve) => setTimeout(resolve, 2));
-    }
-}
 
 const CANCEL_FEE = 2n;
 
@@ -798,12 +940,7 @@ describe("cancelling after money moved", () => {
         await cancelOnceReleased(true)(host, intent);
         const session = await host.settled(intent);
         worker.abort();
-        expect(session.updates.map((u) => u.tag)).toEqual([
-            "Collecting",
-            "Converting",
-            "CancelOffer",
-            "Refunding",
-        ]);
+        expect(session.updates.map(updateName)).toEqual(["Collecting", "Converting", "Refunding"]);
         expect(session.refund).toEqual({
             id: deriveId(intent, "refund"),
             amount: 30n - CANCEL_FEE,
@@ -842,12 +979,7 @@ describe("cancelling after money moved", () => {
         const session = await host.settled(intent);
         worker.abort();
         expect(declined).toBe(true);
-        expect(session.updates.map((u) => u.tag)).toEqual([
-            "Collecting",
-            "Converting",
-            "CancelOffer",
-            "Payout",
-        ]);
+        expect(session.updates.map(updateName)).toEqual(["Collecting", "Converting", "Payout"]);
         expect([...host.funds.values()].map((f) => f.kind)).toEqual(["request"]);
     });
 
@@ -863,7 +995,7 @@ describe("cancelling after money moved", () => {
         host.cancel(intent);
         const session = await host.settled(intent);
         worker.abort();
-        expect(session.updates.map((u) => u.tag)).toContain("Payout");
+        expect(session.updates.map(updateName)).toContain("Payout");
         expect(host.confirmCancel(intent, true)).toBe("NoOffer");
     });
 
@@ -871,18 +1003,19 @@ describe("cancelling after money moved", () => {
         const host = createFakeFundingHost();
         const intent = host.assign({ direction: "Out", amount: 30n });
         const { onCancelRequest: _refuses, ...handlers } = cancellableWithdrawal({
-            payoutAfterMs: 20,
+            payoutAfterMs: 300,
         });
         const worker = await serve(host, handlers, PAYOUT_SPEC);
         await until(() => host.session(intent)?.stage.tag === "Released");
         expect(host.cancel(intent)).toBe("Requested");
+        await until(() => host.session(intent)?.cancel?.tag === "Refused");
+        expect(host.session(intent)?.cancel).toEqual({
+            tag: "Refused",
+            reason: "This payment can no longer be cancelled",
+        });
         const session = await host.settled(intent);
         worker.abort();
-        expect(session.updates).toContainEqual({
-            tag: "CancelRefused",
-            value: { reason: "This payment can no longer be cancelled" },
-        });
-        expect(session.updates.at(-1)?.tag).toBe("Payout");
+        expect(session.updates.map(updateName).at(-1)).toBe("Payout");
     });
 
     test("an accepted cancel of a top-up before its credit ends refunded on the user's rail", async () => {

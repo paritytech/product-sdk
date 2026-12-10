@@ -4,13 +4,17 @@
  * A fake funding core for testing a provider's worker, exposed through
  * `@parity/product-sdk-host/testing`.
  *
- * It follows the core's own rules for a session: which reports may come
- * next, which funds a report may name, when a withdrawal is released, what a
- * provider may report after that, and what a cancel does before and after
- * money moved, offers and their lapsing included. Unlike the real
- * core it settles at once: an inbound session is delivered as soon as
- * `Delivered` is reported, and a withdrawal is released as soon as its payment
- * is named, each from the status scripts the options set.
+ * It calls the worker as the core does: it hands it sessions, asks it for
+ * quotes, forwards the user's cancels and the user's answers to its offers,
+ * and when a worker connects it hands it every session it still serves, then
+ * repeats every cancel call it never heard answered. It follows the core's own
+ * rules for a session: which reports may come next, which funds a report may
+ * name and which session funds may start for, when a withdrawal is released,
+ * what a provider may report after that, and what a cancel does before and
+ * after money moved, offers and their lapsing included. Unlike the real core
+ * it settles at once: an inbound session is delivered as soon as `Delivered`
+ * is reported, and a withdrawal is released as soon as its payment is named,
+ * each from the status scripts the options set.
  *
  * It can also crash the worker right after the host took one of its calls,
  * which is how {@link resumeAtEveryCheckpoint} checks that a provider resumes
@@ -20,6 +24,9 @@
  */
 import type {
     FundingAssignment,
+    FundingCancelAnswer,
+    FundingCancelDecision,
+    FundingDetail,
     FundingDirection,
     FundingFailure,
     FundingFrameOutcome,
@@ -29,7 +36,7 @@ import type {
     FundingQuoteAsk,
     FundingUpdate,
     HexString,
-    HostFundingServeSubscribeItem,
+    HostInitiatedRequestHandler,
     HostPaymentStatusSubscribeItem,
     HostPaymentTopUpStatusSubscribeItem,
     Subscription,
@@ -42,17 +49,17 @@ import { makeObservable } from "../fake-observable.js";
 import { createFakeTruApiClient } from "../testing.js";
 import { fromHex, toHex } from "../truapi.js";
 import type { FundingClient } from "./client.js";
-import { updateRank } from "./order.js";
+import { fitsDirection, isAfterRelease, namedFunds, updateName, updateRank } from "./order.js";
 import { serveFunding, type FundingProviderHandlers } from "./serve.js";
 import type { FundingTiming } from "./session.js";
-import { MAX_SAVED_BYTES, type SavedStateSpec } from "./state.js";
+import type { SavedStateSpec } from "./state.js";
 
-/** Calls the fake records and can crash after. */
+/** Calls a worker makes that the fake records and can crash after. */
 export type FakeFundingCall =
     | "save"
     | "report"
     | "presentFrame"
-    | "answerQuote"
+    | "closeFrame"
     | "topUp"
     | "request";
 
@@ -75,6 +82,10 @@ export interface FakeFundingHostOptions {
     crashAfter?: (call: FakeFundingCall, request: unknown, index: number) => boolean;
     /** Entropy for a context. Default `blake2b-256(context)`. */
     entropy?: (context: HexString) => HexString;
+    /** How long the core waits for the worker to answer a call. Default 1 s. */
+    callTimeoutMs?: number;
+    /** Wait before handing the worker its sessions again after a call went unanswered. Default 5 ms. */
+    catchUpRetryMs?: number;
 }
 
 /** Where the user's cancel of a session stands, as the core's `FundingCancel`. */
@@ -83,13 +94,14 @@ export type FakeFundingCancel =
     | { tag: "Refused"; reason: string }
     | { tag: "Offered"; fee: bigint; refund: bigint; expiresAt?: bigint }
     | { tag: "Accepted"; fee: bigint; refund: bigint }
+    | { tag: "Overtaken"; fee: bigint; refund: bigint }
     | { tag: "Declined" };
 
 /** What a cancel did, as the core's `CancelOutcome`. */
 export type FakeCancelOutcome = "Ended" | "Requested" | "Pending" | "TooLate" | "Refused";
 
 /** What the user's answer to an offer did, as the core's `CancelConfirmation`. */
-export type FakeCancelConfirmation = "Accepted" | "Declined" | "Lapsed" | "NoOffer";
+export type FakeCancelConfirmation = "Accepted" | "Declined" | "Lapsed" | "TooLate" | "NoOffer";
 
 /** A session as the fake core holds it. */
 export interface FakeFundingSession {
@@ -102,11 +114,12 @@ export interface FakeFundingSession {
         | { tag: "Failed"; reason: FundingFailure }
         | { tag: "Delivered"; credited: bigint }
         | { tag: "Released"; debited: bigint };
-    /** Every report stored, in order. */
+    /** Every report stored, in order, but `Progress`. */
     updates: FundingUpdate[];
+    /** The latest `Progress` the provider reported. */
+    detail?: FundingDetail;
     /** Funds the provider started for the session, and whether a report named them. */
     started: Array<{ id: HexString; amount: bigint; named: boolean }>;
-    saved?: HexString;
     refund?: { id: HexString; amount: bigint; refunded?: bigint };
     cancel?: FakeFundingCancel;
 }
@@ -122,8 +135,9 @@ export interface FakeFundingLogEntry {
 /** A fake funding core. */
 export interface FakeFundingHost {
     /**
-     * A fresh connection for a worker. A crash ends every earlier one: their
-     * calls are refused and their streams end.
+     * A fresh connection for a worker. Once the worker registers its
+     * handlers, the core hands it every session it serves. A crash ends every
+     * earlier connection: their calls are refused and their handlers dropped.
      */
     connect(): FundingClient;
     /** Assign a session to the provider, as when the user chooses it; returns the intent. */
@@ -164,7 +178,10 @@ const domainError = (tag: string, value?: unknown) =>
         value: { tag: "V1", value: value === undefined ? { tag } : { tag, value } },
     } as never);
 
-type Rejection = "NotFound" | "OutOfOrder" | "NotStarted";
+type Rejection = "NotFound" | "OutOfOrder" | "NotStarted" | "InvalidDetail";
+
+const inner = (update: FundingUpdate): string | undefined =>
+    update.tag === "In" || update.tag === "Out" ? update.value.tag : undefined;
 
 /** The core's rules for one session. */
 class Core {
@@ -181,7 +198,7 @@ class Core {
     }
 
     fundsMoving(): boolean {
-        return this.session.updates.some((u) => u.tag === "Crediting" || u.tag === "Collecting");
+        return this.session.updates.some((u) => namedFunds(u) !== undefined);
     }
 
     /** Funds started for the session, named or not: from then the provider cannot fail it. */
@@ -191,24 +208,27 @@ class Core {
 
     /** Money moved: funds started, or the provider saw the user's payment. */
     moneyMoved(): boolean {
-        return this.fundsStarted() || this.session.updates.some((u) => u.tag === "PaymentReceived");
+        return (
+            this.fundsStarted() || this.session.updates.some((u) => inner(u) === "PaymentReceived")
+        );
     }
 
     cancelAccepted(): boolean {
         return this.session.cancel?.tag === "Accepted";
     }
 
-    payout(): FundingUpdate | undefined {
-        return this.session.updates.find((u) => u.tag === "Payout");
+    payout() {
+        for (const u of this.session.updates) {
+            if (u.tag === "Out" && u.value.tag === "Payout") return u.value.value.outcome;
+        }
+        return undefined;
     }
 
     awaitsRefund(): boolean {
-        const payout = this.payout();
-        const payoutFailed = payout?.tag === "Payout" && payout.value.outcome.tag === "Failed";
         return (
             this.session.stage.tag === "Released" &&
             this.session.refund === undefined &&
-            (payoutFailed || this.cancelAccepted())
+            (this.payout()?.tag === "Failed" || this.cancelAccepted())
         );
     }
 
@@ -216,8 +236,7 @@ class Core {
     awaitsProvider(): boolean {
         if (this.session.stage.tag !== "Released") return false;
         if (this.session.refund) return this.session.refund.refunded === undefined;
-        const payout = this.payout();
-        return payout?.tag !== "Payout" || payout.value.outcome.tag === "Failed";
+        return this.payout()?.tag !== "PaidOut";
     }
 
     servesProvider(): boolean {
@@ -225,96 +244,128 @@ class Core {
     }
 
     follows(update: FundingUpdate): boolean {
-        const { direction } = this.session;
-        const fits =
-            update.tag === "Collecting"
-                ? direction === "Out"
-                : update.tag === "Failed" || update.tag === "Details"
-                  ? true
-                  : direction === "In";
-        if (!fits) return false;
-        const last = (() => {
-            const step = this.lastStep();
-            return step ? updateRank(step) : undefined;
-        })();
+        if (!fitsDirection(update, this.session.direction)) return false;
+        const lastStep = this.lastStep();
+        const last = lastStep ? updateRank(lastStep) : undefined;
         const rank = updateRank(update);
         const below = (a: number | undefined, b: number | undefined) => (a ?? -1) < (b ?? -1);
         const topUps = this.session.updates.flatMap((u) =>
-            u.tag === "Crediting" ? [u.value.topUpId] : [],
+            u.tag === "In" && u.value.tag === "Crediting" ? [u.value.value.topUpId] : [],
         );
-        switch (update.tag) {
-            case "Details":
-                return true;
-            case "Failed":
-                return !this.fundsStarted();
-            case "Deposit":
-                return !this.fundsMoving();
-            case "Crediting":
+        if (update.tag === "Details") return true;
+        if (update.tag === "Failed") return !this.fundsStarted();
+        if (update.tag === "In") {
+            const step = update.value;
+            if (step.tag === "Deposit") return !this.fundsMoving();
+            if (step.tag === "Crediting") {
                 return (
                     (last ?? -1) <= (rank ?? -1) &&
                     topUps.length < 3 &&
-                    !topUps.includes(update.value.topUpId)
+                    !topUps.includes(step.value.topUpId)
                 );
-            case "Delivered":
-                return below(last, rank) && topUps.length > 0;
+            }
+            if (step.tag === "Delivered") return below(last, rank) && topUps.length > 0;
+        }
+        return below(last, rank);
+    }
+
+    /** Whether a `Progress` fact fits the session. */
+    fits(detail: FundingDetail): boolean {
+        const fact = detail.fact;
+        switch (fact.tag) {
+            case "Confirmations":
+                return fact.value.required > 0 && fact.value.done <= fact.value.required;
+            case "Parts":
+                return fact.value.total > 0 && fact.value.done <= fact.value.total;
+            case "SentByBank":
+                return this.session.direction === "In";
+            case "Attempt":
+                return (
+                    fact.value.n > 0 &&
+                    (fact.value.of === undefined || fact.value.of >= fact.value.n)
+                );
+            case "Other":
+                return fact.value.text.length > 0 && !/[\r\n]/.test(fact.value.text);
             default:
-                return below(last, rank);
+                return true;
         }
     }
 
     /** Store `update`, or the reason the core refuses it. */
     report(update: FundingUpdate): Rejection | undefined {
-        if (update.tag === "CancelOffer" || update.tag === "CancelRefused") {
+        if (update.tag === "Progress") {
             if (!this.servesProvider()) return "NotFound";
-            const waiting = this.session.cancel?.tag;
-            if (waiting !== "Requested" && waiting !== "Offered") return "OutOfOrder";
-            this.session.cancel =
-                update.tag === "CancelOffer"
-                    ? { tag: "Offered", ...update.value }
-                    : { tag: "Refused", reason: update.value.reason };
-            this.session.updates.push(update);
+            if (!this.fits(update.value.detail)) return "InvalidDetail";
+            this.session.detail = update.value.detail;
             return undefined;
         }
-        const afterRelease =
-            update.tag === "Payout" ||
-            update.tag === "Refunding" ||
-            update.tag === "PayoutRetrying" ||
-            (update.tag === "Converting" && this.session.direction === "Out");
-        if (afterRelease) {
+        if (isAfterRelease(update) && update.tag === "Out") {
             if (!this.terminal) return "OutOfOrder";
             if (this.session.stage.tag !== "Released") return "NotFound";
-            if (update.tag === "Refunding") {
-                const { stage } = this.session;
-                const overDebit = stage.tag === "Released" && update.value.amount > stage.debited;
-                if (!this.awaitsRefund() || overDebit) return "OutOfOrder";
-                const record = this.unnamed(update.value.topUpId, update.value.amount);
+            const step = update.value;
+            if (step.tag === "Refunding") {
+                const { stage, cancel } = this.session;
+                const fits =
+                    cancel?.tag === "Accepted"
+                        ? step.value.amount === cancel.refund
+                        : stage.tag === "Released" && step.value.amount <= stage.debited;
+                if (!this.awaitsRefund() || !fits) return "OutOfOrder";
+                const record = this.unnamed(step.value.topUpId, step.value.amount);
                 if (!record) return "NotStarted";
                 record.named = true;
-                this.session.refund = { id: update.value.topUpId, amount: update.value.amount };
+                this.session.refund = { id: step.value.topUpId, amount: step.value.amount };
             } else {
-                const converting = this.session.updates.some((u) => u.tag === "Converting");
+                const lands = step.tag === "Payout";
+                const converting = this.session.updates.some(
+                    (u) => u.tag === "Out" && u.value.tag === "Converting",
+                );
                 if (
                     this.payout() ||
-                    this.cancelAccepted() ||
-                    (update.tag === "Converting" && converting)
-                )
+                    (this.cancelAccepted() && !lands) ||
+                    (step.tag === "Converting" && converting)
+                ) {
                     return "OutOfOrder";
+                }
+                // A payout that lands although the user accepted a cancel won the race.
+                const cancel = this.session.cancel;
+                if (step.tag === "Payout" && step.value.outcome.tag === "PaidOut") {
+                    this.session.cancel =
+                        cancel?.tag === "Accepted"
+                            ? { tag: "Overtaken", fee: cancel.fee, refund: cancel.refund }
+                            : undefined;
+                }
             }
+            this.session.updates.push(update);
+            if (this.session.cancel?.tag === "Refused") this.session.cancel = undefined;
+            return undefined;
+        }
+        if (update.tag === "Details" && this.awaitsProvider()) {
             this.session.updates.push(update);
             return undefined;
         }
         if (this.terminal) return "NotFound";
         if (!this.follows(update)) return "OutOfOrder";
-        if (update.tag === "Crediting" || update.tag === "Collecting") {
-            const id = update.tag === "Crediting" ? update.value.topUpId : update.value.paymentId;
-            const record = this.unnamed(id, update.value.amount);
+        if (
+            update.tag === "Failed" &&
+            this.session.direction === "In" &&
+            this.cancelAccepted() &&
+            update.value.reason.tag !== "Refunded"
+        ) {
+            return "InvalidDetail";
+        }
+        const named = namedFunds(update);
+        if (named) {
+            const record = this.unnamed(named.id as HexString, named.amount);
             if (!record) return "NotStarted";
             record.named = true;
         }
         if (update.tag === "Failed")
             this.session.stage = { tag: "Failed", reason: update.value.reason };
         this.session.updates.push(update);
-        if (this.terminal) this.session.cancel = undefined;
+        const cancel = this.session.cancel?.tag;
+        if (this.terminal || cancel === "Declined" || cancel === "Refused") {
+            this.session.cancel = undefined;
+        }
         return undefined;
     }
 
@@ -322,24 +373,25 @@ class Core {
         return this.session.started.find((r) => r.id === id && !r.named && r.amount === amount);
     }
 
-    /** Record funds the provider started, unless the session cannot take them. */
-    recordStart(id: HexString, amount: bigint): boolean {
-        if (
-            (this.terminal && !this.awaitsRefund()) ||
-            this.session.started.some((r) => r.id === id)
-        ) {
-            return false;
-        }
-        this.session.started.push({ id, amount, named: false });
-        return true;
+    /** Whether the session takes funds moving in `direction`. */
+    takes(direction: FundingDirection): boolean {
+        return (
+            (!this.terminal && this.session.direction === direction) ||
+            (direction === "In" && this.awaitsRefund())
+        );
     }
 
     cancel(): FakeCancelOutcome {
-        if (!this.servesProvider()) return "Refused";
+        if (
+            !this.servesProvider() ||
+            this.payout()?.tag === "Failed" ||
+            this.session.refund !== undefined
+        ) {
+            return "Refused";
+        }
         if (!this.moneyMoved()) {
             if (this.session.cancel !== undefined) {
-                this.session.stage = { tag: "Failed", reason: { tag: "Cancelled" } };
-                this.session.cancel = undefined;
+                this.fail({ tag: "Cancelled" });
                 return "Ended";
             }
             this.session.cancel = { tag: "Requested" };
@@ -349,8 +401,40 @@ class Core {
         const current = this.session.cancel?.tag;
         if (current === "Requested" || current === "Offered" || current === "Accepted")
             return "Pending";
+        if (current === "Overtaken") return "TooLate";
         this.session.cancel = { tag: "Requested" };
         return "Requested";
+    }
+
+    /** Whether the provider may offer to cancel on these terms. */
+    offerFits(fee: bigint, refund: bigint): boolean {
+        const { direction, stage, amount } = this.session;
+        let cap: bigint | undefined;
+        if (direction === "In") {
+            if (this.fundsStarted()) return false;
+            cap = amount;
+        } else {
+            if (stage.tag !== "Released" || this.payout() || this.session.refund) return false;
+            cap = stage.debited;
+        }
+        return cap === undefined || fee + refund <= cap;
+    }
+
+    /** Take the provider's answer to the user's cancel. */
+    answerCancel(answer: FundingCancelAnswer): void {
+        if (!this.servesProvider() || this.session.cancel?.tag !== "Requested") return;
+        if (answer.tag === "Stopped" && !this.moneyMoved()) {
+            this.fail({ tag: "Cancelled" });
+        } else if (
+            answer.tag === "Offer" &&
+            this.offerFits(answer.value.fee, answer.value.refund)
+        ) {
+            this.session.cancel = { tag: "Offered", ...answer.value };
+        } else if (answer.tag === "Refused") {
+            this.session.cancel = { tag: "Refused", reason: answer.value.reason };
+        } else {
+            this.session.cancel = { tag: "Refused", reason: "" };
+        }
     }
 
     confirmCancel(accept: boolean, nowMs: number): FakeCancelConfirmation {
@@ -364,34 +448,75 @@ class Core {
             this.session.cancel = { tag: "Declined" };
             return "Declined";
         }
+        if (this.session.direction === "In" && this.fundsStarted()) {
+            this.session.cancel = { tag: "Declined" };
+            return "TooLate";
+        }
         this.session.cancel = { tag: "Accepted", fee: offer.fee, refund: offer.refund };
         return "Accepted";
     }
 
-    /** What the provider still has to hear about the user's cancel when its stream opens. */
-    pendingCancelItem(): HostFundingServeSubscribeItem | undefined {
-        const intent = this.session.intent;
-        switch (this.session.cancel?.tag) {
+    /** The provider heard the user's answer: a decline is then done with. */
+    cancelSettled(decision: FundingCancelDecision): void {
+        if (decision.tag === "Declined" && this.session.cancel?.tag === "Declined") {
+            this.session.cancel = undefined;
+        }
+    }
+
+    /** What the provider still has to hear about the user's cancel when its worker connects. */
+    pendingCancelCall():
+        | { tag: "Cancel" }
+        | { tag: "Settle"; decision: FundingCancelDecision }
+        | undefined {
+        const cancel = this.session.cancel;
+        switch (cancel?.tag) {
             case "Requested":
-            case "Offered":
-                return { tag: "Cancel", value: { intent } };
+                return { tag: "Cancel" };
             case "Accepted":
-                return { tag: "CancelAccepted", value: { intent } };
+                return {
+                    tag: "Settle",
+                    decision: {
+                        tag: "Accepted",
+                        value: { fee: cancel.fee, refund: cancel.refund },
+                    },
+                };
             case "Declined":
-                return { tag: "CancelDeclined", value: { intent } };
+                return { tag: "Settle", decision: { tag: "Declined" } };
             default:
                 return undefined;
         }
     }
 
+    fail(reason: FundingFailure): void {
+        if (this.terminal) return;
+        this.session.stage = { tag: "Failed", reason };
+        this.session.cancel = undefined;
+    }
+
     assignment(): FundingAssignment {
-        const { intent, direction, amount, quote, saved } = this.session;
-        return { intent, direction, amount, quote, saved, lastUpdate: this.lastStep() };
+        const { intent, direction, amount, quote } = this.session;
+        return { intent, direction, amount, quote, lastUpdate: this.lastStep() };
     }
 }
 
 /** The final status of a script, or undefined for an empty one. */
 const finalOf = <T>(items: T[]): T | undefined => items[items.length - 1];
+
+/** A handler's answer, as the core reads it. */
+type Answer<T> = { isOk(): boolean; isErr(): boolean } & ({ value: T } | { error: unknown });
+
+/** The handlers a connected worker registered. */
+interface Link {
+    generation: number;
+    quote?: HostInitiatedRequestHandler<{ ask: FundingQuoteAsk }, FundingQuoteAnswer, unknown>;
+    assign?: HostInitiatedRequestHandler<{ session: FundingAssignment }, undefined, unknown>;
+    cancel?: HostInitiatedRequestHandler<{ intent: string }, FundingCancelAnswer, unknown>;
+    settle?: HostInitiatedRequestHandler<
+        { intent: string; decision: FundingCancelDecision },
+        undefined,
+        unknown
+    >;
+}
 
 /**
  * A fake funding core and host for a provider's worker. Connect the worker
@@ -411,41 +536,32 @@ const finalOf = <T>(items: T[]): T | undefined => items[items.length - 1];
 export function createFakeFundingHost(options: FakeFundingHostOptions = {}): FakeFundingHost {
     const base = createFakeTruApiClient();
     const sessions = new Map<string, Core>();
-    const asks = new Map<
-        string,
-        { ask: FundingQuoteAsk; resolve: (answer: FundingQuoteAnswer) => void }
-    >();
     const funds = new Map<HexString, { kind: "topUp" | "request"; amount: bigint }>();
     const log: FakeFundingLogEntry[] = [];
     const faults = (options.faults ?? []).map((fault) => ({ ...fault, left: fault.times ?? 1 }));
     const crashHandlers = new Set<() => void>();
     const watchers = new Set<() => void>();
+    const callTimeoutMs = options.callTimeoutMs ?? 1_000;
+    const catchUpRetryMs = options.catchUpRetryMs ?? 5;
     let generation = 0;
     let effects = 0;
     let nextIntent = 0;
-    let nextAsk = 0;
-
-    type Push = (item: HostFundingServeSubscribeItem) => void;
-    const streams = new Map<Push, { generation: number; end: () => void }>();
+    let link: Link | undefined;
+    let catchingUp = false;
+    let catchUpAgain = false;
+    let catchUpTimer: ReturnType<typeof setTimeout> | undefined;
 
     const notify = () => {
         for (const watcher of [...watchers]) watcher();
     };
-    const push = (item: HostFundingServeSubscribeItem) => {
-        for (const [deliver, stream] of streams)
-            if (stream.generation === generation) deliver(item);
-    };
 
     const crash = () => {
         generation += 1;
-        for (const [deliver, stream] of [...streams]) {
-            streams.delete(deliver);
-            stream.end();
-        }
+        link = undefined;
         for (const handler of crashHandlers) handler();
     };
 
-    /** Answer a call: a fault if one applies, else run it; log it; crash after it if asked. */
+    /** Answer a worker's call: a fault if one applies, else run it; log it; crash after it if asked. */
     function answer<T>(
         gen: number,
         call: FakeFundingCall,
@@ -468,6 +584,98 @@ export function createFakeFundingHost(options: FakeFundingHostOptions = {}): Fak
         return "ok" in outcome ? okAsync(outcome.ok) : domainError(outcome.error, outcome.value);
     }
 
+    /**
+     * Call the connected worker and take its one answer, or `undefined` when
+     * it is not connected, errs, throws, goes away or does not answer in time.
+     */
+    async function callWorker<Request, Response>(
+        pick: (link: Link) => HostInitiatedRequestHandler<Request, Response, unknown> | undefined,
+        request: Request,
+    ): Promise<{ value: Response } | undefined> {
+        const current = link;
+        const handler = current && pick(current);
+        if (!current || !handler) return undefined;
+        const controller = new AbortController();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            const result = (await Promise.race([
+                Promise.resolve(handler(request, { signal: controller.signal })),
+                new Promise<undefined>((resolve) => {
+                    timer = setTimeout(() => resolve(undefined), callTimeoutMs);
+                }),
+            ])) as Answer<Response> | undefined;
+            if (!result || current.generation !== generation || !result.isOk()) return undefined;
+            return { value: (result as { value: Response }).value };
+        } catch {
+            return undefined;
+        } finally {
+            clearTimeout(timer);
+            controller.abort();
+        }
+    }
+
+    /** Hand the worker `core`'s session. Returns whether it took it. */
+    const putAssign = async (core: Core) =>
+        (await callWorker((l) => l.assign, { session: core.assignment() })) !== undefined;
+
+    /** Ask the worker to stop `core`'s session and take its answer. Returns whether it answered. */
+    const putCancel = async (core: Core) => {
+        const answered = await callWorker((l) => l.cancel, { intent: core.session.intent });
+        if (!answered) return false;
+        core.answerCancel(answered.value);
+        lapseLater(core);
+        notify();
+        return true;
+    };
+
+    /** Tell the worker the user's answer to its offer. Returns whether it heard it. */
+    const putSettle = async (core: Core, decision: FundingCancelDecision) => {
+        const heard = await callWorker((l) => l.settle, {
+            intent: core.session.intent,
+            decision,
+        });
+        if (!heard) return false;
+        core.cancelSettled(decision);
+        notify();
+        return true;
+    };
+
+    /** Hand the connected worker every session it serves, then every cancel call it owes an answer to. */
+    const catchUp = async () => {
+        if (catchingUp) {
+            catchUpAgain = true;
+            return;
+        }
+        catchingUp = true;
+        let answered = true;
+        try {
+            const served = [...sessions.values()].filter((core) => core.servesProvider());
+            for (const core of served) answered = (await putAssign(core)) && answered;
+            for (const core of served) {
+                const pending = core.pendingCancelCall();
+                if (pending?.tag === "Cancel") answered = (await putCancel(core)) && answered;
+                if (pending?.tag === "Settle")
+                    answered = (await putSettle(core, pending.decision)) && answered;
+            }
+        } finally {
+            catchingUp = false;
+        }
+        if (!answered) catchUpLater();
+        if (catchUpAgain) {
+            catchUpAgain = false;
+            void catchUp();
+        }
+    };
+
+    /** Hand the worker its sessions again a little later, after a call went unanswered. */
+    const catchUpLater = () => {
+        if (catchUpTimer !== undefined || !link) return;
+        catchUpTimer = setTimeout(() => {
+            catchUpTimer = undefined;
+            void catchUp();
+        }, catchUpRetryMs);
+    };
+
     const topUpStatuses = (id: HexString): HostPaymentTopUpStatusSubscribeItem[] =>
         options.topUpStatus?.(id) ?? [
             { tag: "Detecting" },
@@ -488,7 +696,8 @@ export function createFakeFundingHost(options: FakeFundingHostOptions = {}): Fak
     /** Settle what a stored report decides, as the core does once the statuses are final. */
     const settle = (core: Core, update: FundingUpdate) => {
         const session = core.session;
-        if (update.tag === "Delivered") {
+        const step = update.tag === "In" || update.tag === "Out" ? update.value : undefined;
+        if (step?.tag === "Delivered") {
             const credited = session.started
                 .filter((r) => r.named)
                 .reduce((sum, r) => sum + claimed(r.id, r.amount), 0n);
@@ -499,13 +708,16 @@ export function createFakeFundingHost(options: FakeFundingHostOptions = {}): Fak
                           tag: "Failed",
                           reason: {
                               tag: "Other",
-                              value: { code: "NotClaimed", message: "nothing was claimed" },
+                              value: {
+                                  code: "not_claimed",
+                                  message: "Nothing reached your balance",
+                              },
                           },
                       };
-        } else if (update.tag === "Collecting") {
-            const final = finalOf(paymentStatuses(update.value.paymentId));
+        } else if (step?.tag === "Collecting") {
+            const final = finalOf(paymentStatuses(step.value.paymentId));
             if (final?.tag === "Completed")
-                session.stage = { tag: "Released", debited: update.value.amount };
+                session.stage = { tag: "Released", debited: step.value.amount };
             else if (final?.tag === "ClaimedPartially") {
                 session.stage = { tag: "Released", debited: final.value.actualClaimed };
             } else if (final?.tag === "Failed") {
@@ -513,16 +725,17 @@ export function createFakeFundingHost(options: FakeFundingHostOptions = {}): Fak
                     tag: "Failed",
                     reason: {
                         tag: "Other",
-                        value: { code: "PaymentFailed", message: final.value.reason },
+                        value: { code: "payment_failed", message: final.value.reason },
                     },
                 };
             }
-        } else if (update.tag === "Refunding" && session.refund) {
-            session.refund.refunded = claimed(update.value.topUpId, update.value.amount);
+            if (!core.servesProvider()) session.cancel = undefined;
+        } else if (step?.tag === "Refunding" && session.refund) {
+            session.refund.refunded = claimed(step.value.topUpId, step.value.amount);
         }
     };
 
-    /** Decline an offer when it lapses, as the core's alarm does. */
+    /** Decline an offer when it lapses, as the core's alarm does, and tell the worker. */
     const lapseLater = (core: Core) => {
         const offer = core.session.cancel;
         if (offer?.tag !== "Offered" || offer.expiresAt === undefined) return;
@@ -532,26 +745,40 @@ export function createFakeFundingHost(options: FakeFundingHostOptions = {}): Fak
                 const current = core.session.cancel;
                 if (current?.tag !== "Offered" || current.expiresAt !== expiresAt) return;
                 core.session.cancel = { tag: "Declined" };
-                push({ tag: "CancelDeclined", value: { intent: core.session.intent } });
                 notify();
+                void putSettle(core, { tag: "Declined" }).then((heard) => {
+                    if (!heard) catchUpLater();
+                });
             },
             Math.max(0, Number(expiresAt) - Date.now()),
         );
     };
 
-    /** Record funds on the provider's sessions the way the core does: the one asking for the amount, else each. */
-    const recordStart = (direction: FundingDirection, id: HexString, amount: bigint) => {
-        const served = [...sessions.values()].filter(
-            (core) =>
-                (!core.terminal && core.session.direction === direction) ||
-                (direction === "In" && core.awaitsRefund()),
+    /** Record funds a worker starts for session `intent`, as the core does before the host is asked. */
+    const startFunds = (
+        kind: "topUp" | "request",
+        request: { id: HexString; amount: bigint; funding?: string },
+    ): { ok: undefined } | { error: string } => {
+        if (request.amount === 0n) return { error: "InvalidAmount" };
+        const direction: FundingDirection = kind === "topUp" ? "In" : "Out";
+        if (request.funding === undefined) {
+            if (funds.has(request.id)) return { error: "AlreadyExists" };
+            funds.set(request.id, { kind, amount: request.amount });
+            return { ok: undefined };
+        }
+        const core = sessions.get(request.funding);
+        if (!core?.takes(direction)) return { error: "FundingNotServed" };
+        const elsewhere = [...sessions.values()].some(
+            (other) => other !== core && other.session.started.some((r) => r.id === request.id),
         );
-        const asks = (core: Core) =>
-            core.session.stage.tag === "Released"
-                ? core.session.stage.debited
-                : (core.session.amount ?? 0n);
-        const matching = served.filter((core) => asks(core) === amount);
-        for (const core of matching.length === 1 ? matching : served) core.recordStart(id, amount);
+        if (elsewhere) return { error: "AlreadyExists" };
+        const recorded = core.session.started.find((r) => r.id === request.id);
+        if (recorded) return { error: "AlreadyExists" };
+        if (core.session.started.length >= 3) return { error: "FundingNotServed" };
+        if (funds.has(request.id)) return { error: "AlreadyExists" };
+        core.session.started.push({ id: request.id, amount: request.amount, named: false });
+        funds.set(request.id, { kind, amount: request.amount });
+        return { ok: undefined };
     };
 
     function statusStream<Item>(gen: number, items: Item[] | undefined, notFound: string) {
@@ -584,8 +811,36 @@ export function createFakeFundingHost(options: FakeFundingHostOptions = {}): Fak
     const host: FakeFundingHost = {
         connect() {
             const gen = generation;
+            const own: Link = { generation: gen };
+            /** Register one of the worker's handlers; the first one connects the worker. */
+            const register = <K extends Exclude<keyof Link, "generation">>(
+                key: K,
+                handler: NonNullable<Link[K]>,
+            ) => {
+                if (gen === generation) {
+                    own[key] = handler;
+                    if (link !== own) {
+                        link = own;
+                        queueMicrotask(() => void catchUp());
+                    }
+                }
+                return {
+                    unsubscribe: () => {
+                        if (own[key] === handler) own[key] = undefined;
+                        if (link === own && !own.quote && !own.assign && !own.cancel && !own.settle)
+                            link = undefined;
+                    },
+                };
+            };
             const client = {
-                localStorage: base.localStorage,
+                localStorage: {
+                    ...base.localStorage,
+                    write: (request: { key: string; value: HexString }) =>
+                        answer(gen, "save", request, () => {
+                            void base.localStorage.write(request);
+                            return { ok: undefined };
+                        }),
+                },
                 entropy: {
                     derive: ({ context }: { context: HexString }) =>
                         gen !== generation
@@ -601,40 +856,11 @@ export function createFakeFundingHost(options: FakeFundingHostOptions = {}): Fak
                     endOperation: () => okAsync(undefined),
                 },
                 fundingProvider: {
-                    serveSubscribe: () =>
-                        makeObservable<HostFundingServeSubscribeItem, never>((observer) => {
-                            const deliver: Push = (item) => observer?.next?.(item);
-                            if (gen !== generation) {
-                                queueMicrotask(() => observer?.complete?.());
-                            } else {
-                                streams.set(deliver, {
-                                    generation: gen,
-                                    end: () => observer?.complete?.(),
-                                });
-                                queueMicrotask(() => {
-                                    if (!streams.has(deliver)) return;
-                                    for (const core of sessions.values()) {
-                                        if (!core.servesProvider()) continue;
-                                        deliver({
-                                            tag: "Assigned",
-                                            value: { session: core.assignment() },
-                                        });
-                                        const cancel = core.pendingCancelItem();
-                                        if (cancel) deliver(cancel);
-                                    }
-                                    for (const [askId, pending] of asks) {
-                                        deliver({
-                                            tag: "Quote",
-                                            value: { askId, ask: pending.ask },
-                                        });
-                                    }
-                                });
-                            }
-                            return {
-                                unsubscribe: () => void streams.delete(deliver),
-                                subscriptionId: "fake-serve",
-                            };
-                        }),
+                    onQuote: (handler: NonNullable<Link["quote"]>) => register("quote", handler),
+                    onAssign: (handler: NonNullable<Link["assign"]>) => register("assign", handler),
+                    onCancel: (handler: NonNullable<Link["cancel"]>) => register("cancel", handler),
+                    onSettleCancel: (handler: NonNullable<Link["settle"]>) =>
+                        register("settle", handler),
                     report: ({ intent, update }: { intent: string; update: FundingUpdate }) =>
                         answer(gen, "report", { intent, update }, () => {
                             const core = sessions.get(intent);
@@ -642,17 +868,6 @@ export function createFakeFundingHost(options: FakeFundingHostOptions = {}): Fak
                             const refused = core.report(update);
                             if (refused) return { error: refused };
                             settle(core, update);
-                            if (update.tag === "CancelOffer") lapseLater(core);
-                            return { ok: undefined };
-                        }),
-                    save: ({ intent, state }: { intent: string; state: HexString }) =>
-                        answer(gen, "save", { intent, state }, () => {
-                            const core = sessions.get(intent);
-                            if (!core?.servesProvider()) return { error: "NotFound" };
-                            if ((state.length - 2) / 2 > MAX_SAVED_BYTES) {
-                                return { error: "TooLarge", value: { max: MAX_SAVED_BYTES } };
-                            }
-                            core.session.saved = state;
                             return { ok: undefined };
                         }),
                     presentFrame: ({
@@ -666,35 +881,18 @@ export function createFakeFundingHost(options: FakeFundingHostOptions = {}): Fak
                                 ok: { outcome: options.frame?.(target) ?? { tag: "Closed" } },
                             };
                         }),
-                    answerQuote: ({
-                        askId,
-                        answer: reply,
-                    }: { askId: string; answer: FundingQuoteAnswer }) =>
-                        answer(gen, "answerQuote", { askId, answer: reply }, () => {
-                            const pending = asks.get(askId);
-                            if (!pending) return { error: "NotFound" };
-                            asks.delete(askId);
-                            pending.resolve(reply);
+                    closeFrame: ({ intent }: { intent: string }) =>
+                        answer(gen, "closeFrame", { intent }, () => {
+                            if (!sessions.get(intent)?.servesProvider())
+                                return { error: "NotFound" };
                             return { ok: undefined };
                         }),
                 },
                 payment: {
-                    topUp: (request: { id: HexString; amount: bigint }) =>
-                        answer(gen, "topUp", request, () => {
-                            if (funds.has(request.id)) return { error: "AlreadyExists" };
-                            if (request.amount === 0n) return { error: "InvalidAmount" };
-                            funds.set(request.id, { kind: "topUp", amount: request.amount });
-                            recordStart("In", request.id, request.amount);
-                            return { ok: undefined };
-                        }),
-                    request: (request: { id: HexString; amount: bigint }) =>
-                        answer(gen, "request", request, () => {
-                            if (funds.has(request.id)) return { error: "AlreadyExists" };
-                            if (request.amount === 0n) return { error: "InvalidAmount" };
-                            funds.set(request.id, { kind: "request", amount: request.amount });
-                            recordStart("Out", request.id, request.amount);
-                            return { ok: undefined };
-                        }),
+                    topUp: (request: { id: HexString; amount: bigint; funding?: string }) =>
+                        answer(gen, "topUp", request, () => startFunds("topUp", request)),
+                    request: (request: { id: HexString; amount: bigint; funding?: string }) =>
+                        answer(gen, "request", request, () => startFunds("request", request)),
                     topUpStatusSubscribe: ({ request: { id } }: { request: { id: HexString } }) =>
                         statusStream(
                             gen,
@@ -725,32 +923,28 @@ export function createFakeFundingHost(options: FakeFundingHostOptions = {}): Fak
                 started: [],
             });
             sessions.set(intent, core);
-            push({ tag: "Assigned", value: { session: core.assignment() } });
+            void putAssign(core).then((taken) => {
+                if (!taken) catchUpLater();
+            });
             return intent;
         },
-        ask(ask, timeoutMs = 1_000) {
-            nextAsk += 1;
-            const askId = `ask-${nextAsk}`;
-            return new Promise((resolve) => {
-                const timer = setTimeout(() => {
-                    asks.delete(askId);
-                    resolve("timeout");
-                }, timeoutMs);
-                asks.set(askId, {
-                    ask,
-                    resolve: (reply) => {
-                        clearTimeout(timer);
-                        resolve(reply);
-                    },
-                });
-                push({ tag: "Quote", value: { askId, ask } });
-            });
+        async ask(ask, timeoutMs = 1_000) {
+            const timeout = new Promise<"timeout">((resolve) =>
+                setTimeout(() => resolve("timeout"), timeoutMs),
+            );
+            const answered = await Promise.race([callWorker((l) => l.quote, { ask }), timeout]);
+            if (answered === "timeout" || answered === undefined) return "timeout";
+            return answered.value;
         },
         cancel(intent) {
             const core = sessions.get(intent);
             if (!core) return "Refused";
             const outcome = core.cancel();
-            if (outcome === "Requested") push({ tag: "Cancel", value: { intent } });
+            if (outcome === "Requested") {
+                void putCancel(core).then((answered) => {
+                    if (!answered) catchUpLater();
+                });
+            }
             notify();
             return outcome;
         },
@@ -758,9 +952,12 @@ export function createFakeFundingHost(options: FakeFundingHostOptions = {}): Fak
             const core = sessions.get(intent);
             if (!core) return "NoOffer";
             const confirmation = core.confirmCancel(accept, Date.now());
-            if (confirmation === "Accepted") push({ tag: "CancelAccepted", value: { intent } });
-            if (confirmation === "Declined" || confirmation === "Lapsed")
-                push({ tag: "CancelDeclined", value: { intent } });
+            const pending = core.pendingCancelCall();
+            if (pending?.tag === "Settle") {
+                void putSettle(core, pending.decision).then((heard) => {
+                    if (!heard) catchUpLater();
+                });
+            }
             notify();
             return confirmation;
         },
@@ -802,7 +999,6 @@ export function createFakeFundingHost(options: FakeFundingHostOptions = {}): Fak
 
 /** Timing that keeps a test fast: every wait and retry in milliseconds. */
 export const FAST_FUNDING_TIMING: Partial<FundingTiming> = {
-    resubscribeMs: 1,
     restartBaseMs: 1,
     restartMaxMs: 4,
     retryBaseMs: 1,
@@ -810,6 +1006,7 @@ export const FAST_FUNDING_TIMING: Partial<FundingTiming> = {
     retryAttempts: 8,
     afterReleaseAttempts: 20,
     quoteDeadlineMs: 50,
+    cancelWaitMs: 500,
 };
 
 /** What a session should reach, for {@link resumeAtEveryCheckpoint}. */
@@ -817,11 +1014,11 @@ export interface ResumeExpectation {
     /** The stage the core ends the session in. */
     outcome: "Delivered" | "Released" | "Failed";
     /**
-     * The tags of the reports the core stores, in order, leaving out
-     * `Details`, `Deposit`, `PayoutRetrying` and the answers to a cancel,
+     * The steps the core stores, in order, by {@link updateName} (such as
+     * `"Crediting"`), leaving out `Details`, `Deposit` and `PayoutRetrying`,
      * which a resumed worker may repeat.
      */
-    updates?: FundingUpdate["tag"][];
+    updates?: string[];
 }
 
 /**
@@ -834,8 +1031,8 @@ export type ResumeDriver = (host: FakeFundingHost, intent: string) => Promise<vo
 /**
  * Run a session through the provider's handlers once, then once more for
  * every call the worker makes to the host: each time crash the worker right
- * after the host took that call, start a fresh worker on the state the host
- * kept, and check that
+ * after the host took that call, start a fresh worker on the storage the
+ * host kept, and check that
  * - the session still reaches `expect.outcome` (and `expect.updates`);
  * - the worker started the same top-ups and payment requests, under the
  *   same ids and amounts, as it did without a crash: a repeat after a
@@ -878,8 +1075,8 @@ export async function resumeAtEveryCheckpoint<S>(
             for (const worker of workers) worker.abort();
             queueMicrotask(startWorker);
         });
-        const intent = host.assign(session);
         startWorker();
+        const intent = host.assign(session);
         const driving = options.drive?.(host, intent);
         try {
             const [settled] = await Promise.all([
@@ -887,6 +1084,13 @@ export async function resumeAtEveryCheckpoint<S>(
                 driving,
             ]);
             return { host, settled };
+        } catch (error) {
+            const label =
+                crashAt === undefined ? "without a crash" : `crashing after call ${crashAt}`;
+            const calls = host.log.map((entry) => `${entry.call}:${entry.answer}`).join(", ");
+            throw new Error(`${label}: ${(error as Error).message}; calls: ${calls}`, {
+                cause: error,
+            });
         } finally {
             for (const worker of workers) worker.abort();
         }
@@ -910,16 +1114,10 @@ export async function resumeAtEveryCheckpoint<S>(
             fail(`ended ${settled.stage.tag}, expected ${expect.outcome}`);
         }
         if (expect.updates) {
-            const repeatable = new Set([
-                "Details",
-                "Deposit",
-                "PayoutRetrying",
-                "CancelOffer",
-                "CancelRefused",
-            ]);
-            const tags = settled.updates.map((u) => u.tag).filter((tag) => !repeatable.has(tag));
-            if (tags.join() !== expect.updates.join()) {
-                fail(`stored ${tags.join(", ")}, expected ${expect.updates.join(", ")}`);
+            const repeatable = new Set(["Details", "Deposit", "PayoutRetrying"]);
+            const steps = settled.updates.map(updateName).filter((step) => !repeatable.has(step));
+            if (steps.join() !== expect.updates.join()) {
+                fail(`stored ${steps.join(", ")}, expected ${expect.updates.join(", ")}`);
             }
         }
         const started = fundsOf(host);

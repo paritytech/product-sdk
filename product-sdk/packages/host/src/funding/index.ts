@@ -5,17 +5,18 @@
  * funding modality, for funding providers.
  *
  * A funding provider moves value into or out of the user's balance. Its
- * worker runs each session the host assigns it end to end: it takes the
+ * worker runs each session the core assigns it end to end: it takes the
  * user's payment on its own rail and credits the user with `payment.topUp`,
- * or collects with `payment.request` and pays the user out. The host decides
+ * or collects with `payment.request` and pays the user out. The core decides
  * the outcome from the top-ups and payments the worker names.
  *
  * This module carries what every provider needs to do that safely:
- * {@link serveFunding} runs the sessions and quote asks, a
- * {@link FundingSession} saves before every external step and moves funds
- * under ids that make a repeat safe, so a worker that crashes or restarts
- * carries on without moving funds twice. How a provider takes payments,
- * prices and converts stays its own.
+ * {@link serveFunding} answers the core's calls to the worker (quotes,
+ * assignments, cancels and cancel decisions) and runs the sessions, and a
+ * {@link FundingSession} saves to the worker's host storage before every
+ * external step and moves funds under ids that make a repeat safe, so a
+ * worker that crashes or restarts carries on without moving funds twice. How
+ * a provider takes payments, prices and converts stays its own.
  *
  * Network and token icons ship in the provider's worker archive, under
  * {@link FUNDING_ICONS_DIR}: see {@link fundingNetworkIconPath} and
@@ -45,10 +46,18 @@ export type {
     SessionCancel,
     TopUpOutcome,
 } from "./session.js";
-export { MAX_SAVED_BYTES } from "./state.js";
+export { sessionStateKey } from "./state.js";
 export type { Journal, JournalEntry, SavedCancel, SavedStateSpec } from "./state.js";
 export { deriveId } from "./ids.js";
-export { refuse, quoted, validateAsk, quoteId } from "./quotes.js";
+export { updateName } from "./order.js";
+export {
+    QUOTE_ID_MAX_LENGTH,
+    quoteId,
+    quoteProblem,
+    quoted,
+    refuse,
+    validateAsk,
+} from "./quotes.js";
 export type { AskPolicy, QuoteTerms } from "./quotes.js";
 export {
     FUNDING_ICONS_DIR,
@@ -67,7 +76,7 @@ export {
     PaymentRefusedError,
     ReportRefusedError,
     SessionOverError,
-    StateTooLargeError,
+    StorageFullError,
     TopUpRefusedError,
     hostErrorTag,
     isTransient,
@@ -77,16 +86,24 @@ export type { RetryOptions } from "./time.js";
 export type { FundingClient } from "./client.js";
 export type {
     FundingAssignment,
+    FundingCancelAnswer,
+    FundingCancelDecision,
     FundingDeposit,
+    FundingDetail,
     FundingDirection,
+    FundingFact,
     FundingFailure,
     FundingFrameOutcome,
     FundingFrameTarget,
+    FundingInboundUpdate,
+    FundingOutboundUpdate,
     FundingPayout,
     FundingQuote,
     FundingQuoteAnswer,
     FundingQuoteAsk,
+    FundingQuoteRefusal,
     FundingRail,
+    FundingReceived,
     FundingUpdate,
     PaymentTopUpSource,
 } from "@parity/truapi";

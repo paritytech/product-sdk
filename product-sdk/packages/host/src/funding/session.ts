@@ -5,19 +5,24 @@
  * reports, the funds it moves and the screens it shows.
  *
  * Funds only move through journaled steps. `topUp`, `request` and `action`
- * write their step to the journal and save it with the host before they call
- * out, so a worker that restarts finds every top-up, payment request and
- * external order again under the same id instead of starting a second one.
+ * write their step to the journal and save it in the worker's host storage
+ * before they call out, so a worker that restarts finds every top-up, payment
+ * request and external order again under the same id instead of starting a
+ * second one.
  *
  * @module
  */
 import type {
     FundingAssignment,
+    FundingCancelAnswer,
     FundingDeposit,
     FundingDirection,
+    FundingFact,
     FundingFailure,
     FundingFrameOutcome,
     FundingFrameTarget,
+    FundingInboundUpdate,
+    FundingOutboundUpdate,
     FundingPayout,
     FundingQuote,
     FundingUpdate,
@@ -28,6 +33,7 @@ import type {
 } from "@parity/truapi";
 import type { Logger } from "@parity/product-sdk-logger";
 
+import { HostTimeoutError } from "../errors.js";
 import { type FundingClient, call } from "./client.js";
 import { type EntropyAccount, deriveEntropyAccount } from "./accounts.js";
 import {
@@ -36,30 +42,28 @@ import {
     PaymentRefusedError,
     ReportRefusedError,
     SessionOverError,
-    StateTooLargeError,
+    StorageFullError,
     TopUpRefusedError,
     hostErrorTag,
 } from "./errors.js";
 import { deriveId } from "./ids.js";
-import { coreHas, isAfterRelease, updateRank } from "./order.js";
+import { coreHas, isAfterRelease, namedFunds, updateName, updateRank } from "./order.js";
 import {
     type Journal,
     type JournalEntry,
-    MAX_SAVED_BYTES,
     type SavedCancel,
     type SavedStateSpec,
     decodeEnvelope,
     encodeEnvelope,
+    sessionStateKey,
 } from "./state.js";
 import { retry, sleep, waitUntil } from "./time.js";
 
 /** How long a session waits and how often it retries. */
 export interface FundingTiming {
-    /** Reopen the serve stream after it ends or fails. Default 5 s. */
-    resubscribeMs: number;
-    /** First wait before a crashed session is handed out again, doubling. Default 5 s. */
+    /** First wait before a session that stopped on an error runs again, doubling. Default 5 s. */
     restartBaseMs: number;
-    /** Longest wait before a crashed session is handed out again. Default 10 min. */
+    /** Longest wait before a session that stopped on an error runs again. Default 10 min. */
     restartMaxMs: number;
     /** First wait between tries of a report, save or call. Default 1 s. */
     retryBaseMs: number;
@@ -72,13 +76,18 @@ export interface FundingTiming {
      * withdrawal, which follows the payment completing. Default 10.
      */
     afterReleaseAttempts: number;
-    /** Time `onQuote` has to answer; the host gives up at 10 s. Default 9 s. */
+    /** Time `onQuote` has to answer; the core gives up at 10 s. Default 9 s. */
     quoteDeadlineMs: number;
+    /**
+     * How long a cancel or cancel decision waits for its session to be
+     * running here before it goes unanswered, so the core asks again. The
+     * core waits a minute for an answer. Default 30 s.
+     */
+    cancelWaitMs: number;
 }
 
 /** The timing a session uses when none is given. */
 export const DEFAULT_FUNDING_TIMING: FundingTiming = {
-    resubscribeMs: 5_000,
     restartBaseMs: 5_000,
     restartMaxMs: 10 * 60_000,
     retryBaseMs: 1_000,
@@ -86,6 +95,7 @@ export const DEFAULT_FUNDING_TIMING: FundingTiming = {
     retryAttempts: 8,
     afterReleaseAttempts: 10,
     quoteDeadlineMs: 9_000,
+    cancelWaitMs: 30_000,
 };
 
 /**
@@ -121,7 +131,7 @@ export interface CancelOffer {
     fee: bigint;
     /** What the user gets back: for a withdrawal, the top-up {@link FundingSession.refund} makes. */
     refund: bigint;
-    /** Unix ms the offer lapses at; the host then declines it for the user. */
+    /** Unix ms the offer lapses at; the core then declines it for the user. */
     expiresAt?: number;
 }
 
@@ -148,7 +158,7 @@ function checkHttps(url: string, what: string): URL {
 /**
  * Follow a host status stream until `final` picks a value. A stream that
  * ends or fails, or an id the host does not know yet, is followed again after
- * a doubling wait, as the RFC asks of undecided statuses.
+ * a doubling wait.
  */
 async function follow<Item, R>(
     open: () => {
@@ -200,6 +210,8 @@ async function follow<Item, R>(
 export interface SessionContext<S> {
     client: FundingClient;
     assignment: FundingAssignment;
+    /** What the session kept in storage, as read when it started. */
+    saved: HexString | undefined;
     spec: SavedStateSpec<S>;
     timing: FundingTiming;
     logger: Logger;
@@ -225,9 +237,9 @@ export class FundingSession<S> {
     readonly amount: bigint | undefined;
     /** The quote the user chose, if any. */
     readonly quote: FundingQuote | undefined;
-    /** Unix ms the session expires at unless the provider reports, if it does. */
+    /** Unix ms the session expires at unless the provider reports, while no funds move. */
     readonly expiresAt: bigint | undefined;
-    /** Whether the host handed back state this provider saved (a restart). */
+    /** Whether storage held state this provider saved for the session (a restart). */
     readonly resumed: boolean;
 
     readonly #client: FundingClient;
@@ -255,7 +267,7 @@ export class FundingSession<S> {
         this.#spec = context.spec;
         this.#timing = context.timing;
         this.#log = context.logger;
-        const restored = decodeEnvelope(assignment, context.spec);
+        const restored = decodeEnvelope(context.saved, assignment, context.spec);
         this.#state = restored.state;
         this.#journal = restored.journal;
         this.#cancel = restored.cancel;
@@ -289,8 +301,9 @@ export class FundingSession<S> {
     }
 
     /**
-     * Whether a cancel can still end the session: no top-up or payment
-     * request started, and the provider has not marked the user's payment received.
+     * Whether a cancel can still stop the session: no top-up or payment
+     * request started, and the provider has not marked the user's payment
+     * received. Money has not moved, as the core counts it.
      */
     get cancellable(): boolean {
         const started = Object.values(this.#journal).some(
@@ -323,10 +336,9 @@ export class FundingSession<S> {
     // ── state ────────────────────────────────────────────────────────────────
 
     /**
-     * Store `next` with the host, retrying transient failures until it sticks.
-     * Only then does {@link state} change. Throws {@link SessionOverError} when
-     * the host no longer serves the session, {@link StateTooLargeError} past
-     * the host's 4 KiB.
+     * Store `next` in the worker's host storage, retrying transient failures
+     * until it sticks. Only then does {@link state} change. Throws
+     * {@link StorageFullError} when the storage is full.
      */
     async checkpoint(next: S | ((current: Readonly<S>) => S)): Promise<void> {
         const state =
@@ -336,21 +348,26 @@ export class FundingSession<S> {
     }
 
     async #save(state: S, journal: Journal, cancel = this.#cancel): Promise<void> {
-        const bytes = encodeEnvelope(this.#spec, state, journal, cancel);
+        const value = encodeEnvelope(this.#spec, state, journal, cancel);
         await this.#retry(async () => {
             try {
                 await call(
-                    this.#client.fundingProvider.save({ intent: this.intent, state: bytes }),
-                    "fundingProvider.save",
+                    this.#client.localStorage.write({ key: sessionStateKey(this.intent), value }),
+                    "localStorage.write",
                 );
             } catch (error) {
-                const tag = hostErrorTag(error);
-                if (tag === "NotFound") throw new SessionOverError(this.intent, { cause: error });
-                if (tag === "TooLarge")
-                    throw new StateTooLargeError((bytes.length - 2) / 2, MAX_SAVED_BYTES);
+                if (hostErrorTag(error) === "Full") throw new StorageFullError({ cause: error });
                 throw error;
             }
         });
+    }
+
+    /** @internal Drop the session's stored state, once the core no longer serves it. */
+    async forgetState(): Promise<void> {
+        await call(
+            this.#client.localStorage.clear({ key: sessionStateKey(this.intent) }),
+            "localStorage.clear",
+        );
     }
 
     async #journalStart(step: string, entry: JournalEntry): Promise<void> {
@@ -379,9 +396,9 @@ export class FundingSession<S> {
      * - a step the core already holds is not sent again (`"already"`);
      * - transient failures are retried, then thrown so the session restarts;
      * - `NotFound` throws {@link SessionOverError}: the session ended;
-     * - `OutOfOrder` on a top-up or payment this session started counts as
-     *   already reported, on `Failed` once funds move as `"funds-moving"`, and on
-     *   a payout update is retried until the core has released the withdrawal;
+     * - `OutOfOrder` on funds this session started counts as already
+     *   reported, on `Failed` once funds move as `"funds-moving"`, and on a
+     *   payout update is retried until the core has released the withdrawal;
      *   any other refusal throws {@link ReportRefusedError}, a provider bug.
      */
     report(update: FundingUpdate): Promise<ReportOutcome> {
@@ -390,15 +407,16 @@ export class FundingSession<S> {
 
     /**
      * @internal Report the session's `Failed` ending. Runs on its own signal,
-     * since the session's may be aborted by the cancel it reports.
+     * since the session's may be aborted already.
      */
     reportFailure(reason: FundingFailure): Promise<ReportOutcome> {
         return this.#report({ tag: "Failed", value: { reason } }, new AbortController().signal);
     }
 
     async #report(update: FundingUpdate, signal: AbortSignal): Promise<ReportOutcome> {
-        if (coreHas(this.#lastStep, update, this.direction)) return "already";
-        const afterRelease = isAfterRelease(update, this.direction);
+        if (coreHas(this.#lastStep, update)) return "already";
+        const step = updateName(update);
+        const afterRelease = isAfterRelease(update);
         const attempts = afterRelease ? this.#timing.afterReleaseAttempts : 1;
         for (let attempt = 1; ; attempt++) {
             try {
@@ -406,7 +424,7 @@ export class FundingSession<S> {
                     () =>
                         call(
                             this.#client.fundingProvider.report({ intent: this.intent, update }),
-                            `fundingProvider.report ${update.tag}`,
+                            `fundingProvider.report ${step}`,
                         ),
                     this.#timing.retryAttempts,
                     signal,
@@ -416,13 +434,15 @@ export class FundingSession<S> {
             } catch (error) {
                 const tag = hostErrorTag(error);
                 if (tag === "NotFound") throw new SessionOverError(this.intent, { cause: error });
-                if (tag === "NotStarted") throw new ReportRefusedError("NotStarted", update.tag);
+                if (tag === "NotStarted" || tag === "InvalidDetail") {
+                    throw new ReportRefusedError(tag, step);
+                }
                 if (tag !== "OutOfOrder") throw error;
                 const settled = this.#outOfOrder(update);
                 if (settled) return settled;
                 if (attempt >= attempts) {
                     if (afterRelease) return "already";
-                    throw new ReportRefusedError("OutOfOrder", update.tag);
+                    throw new ReportRefusedError("OutOfOrder", step);
                 }
                 await sleep(this.#timing.retryBaseMs, signal);
             }
@@ -431,17 +451,12 @@ export class FundingSession<S> {
 
     /** What an `OutOfOrder` answer means for `update`, or undefined to retry or refuse. */
     #outOfOrder(update: FundingUpdate): ReportOutcome | undefined {
-        if (update.tag === "Crediting" || update.tag === "Collecting") {
-            const id = update.tag === "Crediting" ? update.value.topUpId : update.value.paymentId;
-            const started = Object.values(this.#journal).some((entry) => entry.id === id);
-            if (started) {
-                this.#noteStored(update);
-                return "already";
-            }
+        const named = namedFunds(update);
+        if (named && Object.values(this.#journal).some((entry) => entry.id === named.id)) {
+            this.#noteStored(update);
+            return "already";
         }
         if (update.tag === "Failed" && !this.cancellable) return "funds-moving";
-        // The cancel no longer waits on an answer: the user answered, or it lapsed.
-        if (update.tag === "CancelOffer" || update.tag === "CancelRefused") return "already";
         return undefined;
     }
 
@@ -449,51 +464,80 @@ export class FundingSession<S> {
         const rank = updateRank(update);
         const last = this.#lastStep === undefined ? undefined : updateRank(this.#lastStep);
         if (rank !== undefined && (last === undefined || rank >= last)) this.#lastStep = update;
-        if (update.tag === "PaymentReceived") this.#received = true;
+        if (update.tag === "In" && update.value.tag === "PaymentReceived") this.#received = true;
+    }
+
+    #inbound(step: FundingInboundUpdate): Promise<ReportOutcome> {
+        return this.report({ tag: "In", value: step });
+    }
+
+    #outbound(step: FundingOutboundUpdate): Promise<ReportOutcome> {
+        return this.report({ tag: "Out", value: step });
     }
 
     /** Inbound: waiting for the user to pay the provider. */
     awaitingPayment(): Promise<ReportOutcome> {
-        return this.report({ tag: "AwaitingPayment" });
+        return this.#inbound({ tag: "AwaitingPayment" });
     }
 
     /**
      * Inbound: the user's payment reached the provider; `finalized` once it
-     * cannot be reversed. From the moment this is sent the session is no
-     * longer {@link cancellable}: a cancel the host forwards meanwhile is a
-     * request to answer, not a reason to stop.
+     * cannot be reversed, and `mismatch` when what arrived differs from what
+     * was asked. From the moment this is sent the session is no longer
+     * {@link cancellable}: a cancel the core forwards meanwhile is a request
+     * to answer, not a reason to stop.
      */
     paymentReceived(received: {
         finalized: boolean;
         mismatch?: { asset: string; amount: bigint };
     }): Promise<ReportOutcome> {
         this.#received = true;
-        return this.report({ tag: "PaymentReceived", value: received });
+        return this.#inbound({ tag: "PaymentReceived", value: received });
     }
 
-    /** Converting to the user's balance (In), or after a withdrawal is released (Out). */
+    /**
+     * Converting the payment to the user's balance (In), or what was collected
+     * before paying the user out, once the withdrawal is released (Out).
+     */
     converting(): Promise<ReportOutcome> {
-        return this.report({ tag: "Converting" });
+        return this.direction === "In"
+            ? this.#inbound({ tag: "Converting" })
+            : this.#outbound({ tag: "Converting" });
     }
 
     /** Inbound: name a top-up this session started. Prefer {@link credit}. */
     crediting(topUpId: HexString, amount: bigint): Promise<ReportOutcome> {
-        return this.report({ tag: "Crediting", value: { topUpId, amount } });
+        return this.#inbound({ tag: "Crediting", value: { topUpId, amount } });
     }
 
-    /** Inbound: no more top-ups follow. */
+    /** Inbound: no more top-ups follow; the core settles the session from their claims. */
     delivered(): Promise<ReportOutcome> {
-        return this.report({ tag: "Delivered" });
+        return this.#inbound({ tag: "Delivered" });
+    }
+
+    /** Inbound: where and what the user pays, shown by the host until funds move. */
+    deposit(deposit: FundingDeposit): Promise<ReportOutcome> {
+        return this.#inbound({ tag: "Deposit", value: { deposit } });
     }
 
     /** Outbound: name a payment request this session started. Prefer {@link collect}. */
     collecting(paymentId: HexString, amount: bigint): Promise<ReportOutcome> {
-        return this.report({ tag: "Collecting", value: { paymentId, amount } });
+        return this.#outbound({ tag: "Collecting", value: { paymentId, amount } });
     }
 
-    /** Where and what the user pays, shown by the host until funds move. */
-    deposit(deposit: FundingDeposit): Promise<ReportOutcome> {
-        return this.report({ tag: "Deposit", value: { deposit } });
+    /** Outbound, once released: the payout to the user's bank, card or wallet. */
+    payout(outcome: FundingPayout): Promise<ReportOutcome> {
+        return this.#outbound({ tag: "Payout", value: { outcome } });
+    }
+
+    /** Outbound, once released: a payout attempt failed and is being retried. */
+    payoutRetrying(): Promise<ReportOutcome> {
+        return this.#outbound({ tag: "PayoutRetrying" });
+    }
+
+    /** Outbound, after a failed payout or an accepted cancel: name the top-up refunding the user. Prefer {@link refund}. */
+    refunding(topUpId: HexString, amount: bigint): Promise<ReportOutcome> {
+        return this.#outbound({ tag: "Refunding", value: { topUpId, amount } });
     }
 
     /** The provider's references for the session, shown in the user's history. */
@@ -501,19 +545,25 @@ export class FundingSession<S> {
         return this.report({ tag: "Details", value: details });
     }
 
-    /** Outbound, once released: the payout to the user's bank, card or wallet. */
-    payout(outcome: FundingPayout): Promise<ReportOutcome> {
-        return this.report({ tag: "Payout", value: { outcome } });
-    }
-
-    /** Outbound, once released: the payout is being retried. */
-    payoutRetrying(): Promise<ReportOutcome> {
-        return this.report({ tag: "PayoutRetrying" });
-    }
-
-    /** Outbound, after a failed payout or an accepted cancel: name the top-up refunding the user. Prefer {@link refund}. */
-    refunding(topUpId: HexString, amount: bigint): Promise<ReportOutcome> {
-        return this.report({ tag: "Refunding", value: { topUpId, amount } });
+    /**
+     * What the provider is doing within the current step, for the line under
+     * the host's status, such as a deposit's confirmations: `atMs` is when it
+     * happened, or when it is due. The host shows the latest until the session
+     * moves on. A fact the core refuses, such as a count past its total, leaves
+     * the line as it was and resolves `false`.
+     */
+    async progress(fact: FundingFact, atMs?: number): Promise<boolean> {
+        try {
+            await this.report({
+                tag: "Progress",
+                value: { detail: { fact, atMs: atMs === undefined ? undefined : BigInt(atMs) } },
+            });
+            return true;
+        } catch (error) {
+            if (!(error instanceof ReportRefusedError)) throw error;
+            this.#log.info("progress not shown", { intent: this.intent, fact: fact.tag });
+            return false;
+        }
     }
 
     // ── cancelling after money moved ─────────────────────────────────────────
@@ -524,28 +574,22 @@ export class FundingSession<S> {
     }
 
     /**
-     * Offer to cancel on `offer`'s terms. The offer is saved before it is
-     * reported, so a restart knows it is open. `serveFunding` calls this with
-     * what `onCancelRequest` answers; call it directly only outside that hook.
+     * @internal Save `offer` as open, so a restart knows of it, and return the
+     * answer the core takes for it.
      */
-    async offerCancel(offer: CancelOffer): Promise<ReportOutcome> {
+    async recordOffer(offer: CancelOffer): Promise<FundingCancelAnswer> {
         if (offer.fee < 0n || offer.refund < 0n) {
             throw new RangeError("a cancel offer's fee and refund cannot be negative");
         }
         await this.#saveCancel({ state: "offered", ...offer });
-        return this.report({
-            tag: "CancelOffer",
+        return {
+            tag: "Offer",
             value: {
                 fee: offer.fee,
                 refund: offer.refund,
                 expiresAt: offer.expiresAt === undefined ? undefined : BigInt(offer.expiresAt),
             },
-        });
-    }
-
-    /** Refuse the user's cancel; the session carries on and the user sees `reason`. */
-    refuseCancel(reason: string): Promise<ReportOutcome> {
-        return this.report({ tag: "CancelRefused", value: { reason } });
+        };
     }
 
     /**
@@ -569,11 +613,20 @@ export class FundingSession<S> {
         }
     }
 
-    /** @internal The user accepted the open offer: save it, so a restart settles the cancel. */
-    async markCancelAccepted(): Promise<void> {
-        if (this.#cancel?.state === "accepted") return;
-        const offer = this.#cancel ?? { fee: 0n, refund: 0n };
-        await this.#saveCancel({ ...offer, state: "accepted" });
+    /**
+     * @internal The user accepted the offer on `terms`, the terms the host
+     * showed: save them, so a restart settles the cancel on them.
+     */
+    async markCancelAccepted(terms: { fee: bigint; refund: bigint }): Promise<void> {
+        const current = this.#cancel;
+        if (
+            current?.state === "accepted" &&
+            current.fee === terms.fee &&
+            current.refund === terms.refund
+        ) {
+            return;
+        }
+        await this.#saveCancel({ state: "accepted", fee: terms.fee, refund: terms.refund });
     }
 
     /** @internal The user declined the open offer, or it lapsed. Returns whether one was open. */
@@ -598,15 +651,19 @@ export class FundingSession<S> {
     // ── funds ────────────────────────────────────────────────────────────────
 
     /**
-     * Start, or find again, the top-up for `step`: journal it, save, then ask
-     * the host. `AlreadyExists` means it started before a restart, so it
-     * resolves with `resumed: true`. Throws {@link TopUpRefusedError} for a
-     * malformed source or a zero amount.
+     * Start, or find again, the top-up for `step`, for this session: journal
+     * it, save, then ask the host. `AlreadyExists` means it started before a
+     * restart, so it resolves with `resumed: true`, and so does a step started
+     * before a restart that the core no longer takes, as it may have settled
+     * it. Throws {@link TopUpRefusedError} for a malformed source or a zero
+     * amount, and {@link SessionOverError} when the core takes no new top-up
+     * for the session.
      */
     async topUp(
         step: string,
         topUp: { amount: bigint; source: PaymentTopUpSource; into?: number },
     ): Promise<{ id: HexString; resumed: boolean }> {
+        const started = Boolean(this.#journal[step]);
         const id = await this.#start(step, "topUp", topUp.amount);
         try {
             await this.#retry(() =>
@@ -616,6 +673,7 @@ export class FundingSession<S> {
                         amount: topUp.amount,
                         source: topUp.source,
                         into: topUp.into,
+                        funding: this.intent,
                     }),
                     "payment.topUp",
                 ),
@@ -624,6 +682,12 @@ export class FundingSession<S> {
         } catch (error) {
             const tag = hostErrorTag(error);
             if (tag === "AlreadyExists") return { id, resumed: true };
+            if (tag === "FundingNotServed") {
+                // Started before a restart: the core may have settled what it
+                // started, so its report and status decide what follows.
+                if (started) return { id, resumed: true };
+                throw new SessionOverError(this.intent, { cause: error });
+            }
             if (tag === "InvalidSource" || tag === "InvalidAmount")
                 throw new TopUpRefusedError(tag);
             throw error;
@@ -670,7 +734,8 @@ export class FundingSession<S> {
      * Refund a withdrawal whose payout failed, or whose cancel the user
      * accepted: start the top-up for `step` (`"refund"` by convention), name it
      * in a `Refunding` report, and follow it. The core refuses a refund above
-     * what the user paid.
+     * what the user paid, and one that is not exactly the accepted offer's
+     * `refund`.
      */
     async refund(
         step: string,
@@ -682,14 +747,19 @@ export class FundingSession<S> {
     }
 
     /**
-     * Ask the user to approve a payment for `step`: journal it, save, then ask
-     * the host. `AlreadyExists` resolves with `resumed: true`. Throws
-     * {@link PaymentRefusedError} when the user rejects it or cannot cover it.
+     * Ask the user to approve a payment for `step`, for this session: journal
+     * it, save, then ask the host. `AlreadyExists` resolves with
+     * `resumed: true`, and so does a step started before a restart that the
+     * core no longer takes, as its payment may have released the session.
+     * Throws {@link PaymentRefusedError} when the user rejects it, cannot
+     * cover it or leaves the prompt unanswered, and {@link SessionOverError}
+     * when the core takes no new payment for the session.
      */
     async request(
         step: string,
         payment: { amount: bigint; destination: HexString; from?: number },
     ): Promise<{ id: HexString; resumed: boolean }> {
+        const started = Boolean(this.#journal[step]);
         const id = await this.#start(step, "request", payment.amount);
         try {
             await this.#retry(() =>
@@ -699,6 +769,7 @@ export class FundingSession<S> {
                         amount: payment.amount,
                         destination: payment.destination,
                         from: payment.from,
+                        funding: this.intent,
                     }),
                     "payment.request",
                 ),
@@ -707,9 +778,17 @@ export class FundingSession<S> {
         } catch (error) {
             const tag = hostErrorTag(error);
             if (tag === "AlreadyExists") return { id, resumed: true };
+            if (tag === "FundingNotServed") {
+                // Started before a restart: the payment may have completed and
+                // released the withdrawal, so its status decides what follows.
+                if (started) return { id, resumed: true };
+                throw new SessionOverError(this.intent, { cause: error });
+            }
             if (tag === "Rejected" || tag === "InsufficientBalance" || tag === "InvalidAmount") {
                 throw new PaymentRefusedError(tag);
             }
+            // The user never answered the prompt in time.
+            if (error instanceof HostTimeoutError) throw new PaymentRefusedError("Unanswered");
             throw error;
         }
     }
@@ -733,9 +812,10 @@ export class FundingSession<S> {
 
     /**
      * Collect from the user: request the payment for `step` (`"payment"` by
-     * convention), name it in a `Collecting` report, and follow it. A payment
-     * that completed at once may have released the session before the report,
-     * which is fine.
+     * convention), name it in a `Collecting` report, and follow it. A resumed
+     * session may find the payment completed and the withdrawal released
+     * already, which is fine. A payment the host never took, because the user
+     * never approved it, throws {@link PaymentRefusedError} (`Unanswered`).
      */
     async collect(
         step: string,
@@ -745,6 +825,9 @@ export class FundingSession<S> {
         try {
             await this.collecting(id, payment.amount);
         } catch (error) {
+            if (error instanceof ReportRefusedError && error.tag === "NotStarted") {
+                throw new PaymentRefusedError("Unanswered");
+            }
             if (!(error instanceof SessionOverError)) throw error;
         }
         return this.followPayment(id);
@@ -820,7 +903,12 @@ export class FundingSession<S> {
 
     // ── screens ──────────────────────────────────────────────────────────────
 
-    /** Show one of the provider's frames and resolve with how it closed. */
+    /**
+     * Show one of the provider's frames and resolve with how it closed. The
+     * host opens it at once while the user looks at the session, otherwise
+     * once the user taps its notice; until then this waits. A newer frame for
+     * the session replaces a waiting one, which resolves `Dismissed`.
+     */
     async presentFrame(target: FundingFrameTarget): Promise<FundingFrameOutcome> {
         try {
             const response = await this.#retry(() =>
@@ -858,6 +946,27 @@ export class FundingSession<S> {
         if (outcome.tag !== "Returned") return { tag: outcome.tag };
         const reached = new URL(outcome.value.url);
         return { tag: "Returned", url: reached, params: reached.searchParams };
+    }
+
+    /**
+     * Close the frame {@link presentFrame} opened, or drop one that waits to
+     * open, once the provider is done with it, such as a card payment the
+     * user made; that call resolves `Closed` and the host shows the session's
+     * progress instead. Closing with no frame open does nothing.
+     */
+    async closeFrame(): Promise<void> {
+        try {
+            await this.#retry(() =>
+                call(
+                    this.#client.fundingProvider.closeFrame({ intent: this.intent }),
+                    "fundingProvider.closeFrame",
+                ),
+            );
+        } catch (error) {
+            if (hostErrorTag(error) === "NotFound")
+                throw new SessionOverError(this.intent, { cause: error });
+            throw error;
+        }
     }
 
     // ── accounts ─────────────────────────────────────────────────────────────

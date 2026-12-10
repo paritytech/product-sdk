@@ -15,7 +15,6 @@ import type {
 } from "@parity/truapi";
 
 import { type Result, err, ok } from "../result.js";
-import { decodeJson, encodeJson } from "./state.js";
 
 /** Refusals to answer an ask with. */
 export const refuse = {
@@ -103,6 +102,41 @@ export function validateAsk(
     return ok(ask);
 }
 
+/** The longest quote id the core shows. */
+export const QUOTE_ID_MAX_LENGTH = 128;
+
+/**
+ * Why the core would not show `quote` for `ask`, or `undefined` when it
+ * would. The core drops a quote whose id is empty, longer than
+ * {@link QUOTE_ID_MAX_LENGTH} or holds control characters, that does not
+ * price the ask's amount (`receiveAmount` for In, `sendAmount` for Out),
+ * moves nothing either way, charges more in fees than the user sends, or
+ * has expired by `now` (Unix ms).
+ */
+export function quoteProblem(
+    ask: FundingQuoteAsk,
+    quote: FundingQuote,
+    now = Date.now(),
+): string | undefined {
+    const id = quote.quoteId;
+    if (id.length === 0) return "the quote id is empty";
+    if (id.length > QUOTE_ID_MAX_LENGTH) {
+        return `the quote id is ${id.length} characters, over ${QUOTE_ID_MAX_LENGTH}`;
+    }
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: the core refuses these
+    if (/[\u0000-\u001f\u007f-\u009f]/.test(id)) return "the quote id holds control characters";
+    const priced = ask.direction === "In" ? quote.receiveAmount : quote.sendAmount;
+    if (priced !== ask.amount) return `the quote prices ${priced}, the ask is for ${ask.amount}`;
+    if (quote.sendAmount <= 0n || quote.receiveAmount <= 0n) return "the quote moves nothing";
+    if (quote.providerFee + quote.networkFee > quote.sendAmount) {
+        return "the quote charges more in fees than the user sends";
+    }
+    if (quote.expiresAt !== undefined && BigInt(now) >= quote.expiresAt) {
+        return "the quote has expired";
+    }
+    return undefined;
+}
+
 /** The terms a quote priced, which the assignment does not hand back on its own. */
 export interface QuoteTerms {
     direction: FundingDirection;
@@ -117,12 +151,24 @@ export interface QuoteTerms {
     extra?: string;
 }
 
-const QUOTE_ID_PREFIX = "pq1.";
+const QUOTE_ID_VERSION = "pq2";
+const RAIL_CODES: Record<FundingRail, string> = { Card: "c", Bank: "b", Crypto: "x" };
+const RAILS = Object.fromEntries(
+    Object.entries(RAIL_CODES).map(([rail, code]) => [code, rail as FundingRail]),
+);
+const NONE = "-";
+
+/** A text field of a quote id: percent-encoded, with `.` escaped too. */
+const escapeField = (value: string) => encodeURIComponent(value).replaceAll(".", "%2E");
 
 /**
  * A quote id that carries its terms. The assignment hands back only the
  * chosen `FundingQuote`, not the rail, asset or network it priced, so a
  * provider puts them in the id it quotes under and reads them back.
+ *
+ * The id is short, as the core shows ids of at most
+ * {@link QUOTE_ID_MAX_LENGTH} characters: `encode` throws a `RangeError` for
+ * terms that do not fit, which a long `extra` can cause.
  *
  * The id is not authenticated: a provider whose price lives on its own
  * servers should put its own quote or order reference in `extra` and look it
@@ -130,15 +176,46 @@ const QUOTE_ID_PREFIX = "pq1.";
  */
 export const quoteId = {
     encode(terms: QuoteTerms): string {
-        return QUOTE_ID_PREFIX + encodeJson(terms).slice(2);
+        const id = [
+            QUOTE_ID_VERSION,
+            (terms.direction === "In" ? "i" : "o") + RAIL_CODES[terms.rail],
+            escapeField(terms.asset),
+            terms.network === undefined ? NONE : escapeField(terms.network),
+            terms.amount.toString(36),
+            terms.expiresAt.toString(36),
+            terms.extra === undefined ? NONE : escapeField(terms.extra),
+        ].join(".");
+        if (id.length > QUOTE_ID_MAX_LENGTH) {
+            throw new RangeError(
+                `the quote id is ${id.length} characters, over ${QUOTE_ID_MAX_LENGTH}`,
+            );
+        }
+        return id;
     },
     decode(id: string): Result<QuoteTerms, "foreign" | "malformed"> {
-        if (!id.startsWith(QUOTE_ID_PREFIX)) return err("foreign");
+        const fields = id.split(".");
+        if (fields[0] !== QUOTE_ID_VERSION) return err("foreign");
+        if (fields.length !== 7) return err("malformed");
+        const [, kind = "", asset = "", network = "", amount = "", expiresAt = "", extra = ""] =
+            fields;
+        const direction = kind[0] === "i" ? "In" : kind[0] === "o" ? "Out" : undefined;
+        const rail = RAILS[kind.slice(1)];
+        if (!direction || !rail || !/^[0-9a-z]+$/.test(amount) || !/^[0-9a-z]+$/.test(expiresAt)) {
+            return err("malformed");
+        }
         try {
-            const terms = decodeJson(`0x${id.slice(QUOTE_ID_PREFIX.length)}`) as QuoteTerms;
-            if (typeof terms?.rail !== "string" || typeof terms.amount !== "bigint") {
-                return err("malformed");
-            }
+            const terms: QuoteTerms = {
+                direction,
+                rail,
+                asset: decodeURIComponent(asset),
+                amount: [...amount].reduce(
+                    (sum, digit) => sum * 36n + BigInt(Number.parseInt(digit, 36)),
+                    0n,
+                ),
+                expiresAt: Number.parseInt(expiresAt, 36),
+            };
+            if (network !== NONE) terms.network = decodeURIComponent(network);
+            if (extra !== NONE) terms.extra = decodeURIComponent(extra);
             return ok(terms);
         } catch {
             return err("malformed");
@@ -204,13 +281,58 @@ if (import.meta.vitest) {
             extra: "order-7",
         };
 
-        test("round-trips the terms", () => {
-            expect(quoteId.decode(quoteId.encode(terms))).toEqual(ok(terms));
+        test("round-trips the terms in an id the core shows", () => {
+            const id = quoteId.encode(terms);
+            expect(id.length).toBeLessThanOrEqual(QUOTE_ID_MAX_LENGTH);
+            expect(quoteId.decode(id)).toEqual(ok(terms));
+        });
+
+        test("round-trips terms with dots and no network", () => {
+            const fiat: QuoteTerms = {
+                direction: "Out",
+                rail: "Bank",
+                asset: "E.U R",
+                amount: 2n ** 100n,
+                expiresAt: 0,
+            };
+            expect(quoteId.decode(quoteId.encode(fiat))).toEqual(ok(fiat));
+        });
+
+        test("refuses terms too long for the core", () => {
+            expect(() => quoteId.encode({ ...terms, extra: "x".repeat(120) })).toThrow(RangeError);
         });
 
         test("tells another provider's id from a broken one", () => {
             expect(quoteId.decode("their-quote")).toEqual(err("foreign"));
-            expect(quoteId.decode("pq1.zz")).toEqual(err("malformed"));
+            expect(quoteId.decode("pq2.zz")).toEqual(err("malformed"));
+            expect(quoteId.decode("pq2.iq.USDT.-.1.1.-")).toEqual(err("malformed"));
+        });
+    });
+
+    describe("quoteProblem", () => {
+        const quote: FundingQuote = {
+            quoteId: "q",
+            sendAmount: 52n,
+            receiveAmount: 50n,
+            providerFee: 1n,
+            networkFee: 1n,
+            assetDecimals: 2,
+        };
+
+        test("a quote that prices the ask is shown", () => {
+            expect(quoteProblem(ask(), quote)).toBeUndefined();
+        });
+
+        test.each<[string, Partial<FundingQuote>, Partial<FundingQuoteAsk>?]>([
+            ["an empty id", { quoteId: "" }],
+            ["a long id", { quoteId: "q".repeat(129) }],
+            ["a control character", { quoteId: "q\n1" }],
+            ["another amount", { receiveAmount: 49n }],
+            ["the send side on a withdrawal", {}, { direction: "Out" }],
+            ["fees over what is sent", { providerFee: 60n }],
+            ["an expired quote", { expiresAt: 1n }],
+        ])("drops %s", (_what, over, askOver) => {
+            expect(quoteProblem(ask(askOver), { ...quote, ...over })).toBeDefined();
         });
     });
 }

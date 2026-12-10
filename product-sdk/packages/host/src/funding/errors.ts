@@ -6,7 +6,7 @@
  *
  * @module
  */
-import type { FundingFailure, FundingUpdate } from "@parity/truapi";
+import type { FundingFailure } from "@parity/truapi";
 
 import {
     HostCallFailedError,
@@ -45,29 +45,25 @@ export class SessionOverError extends FundingProviderError {
     }
 }
 
-/** The encoded saved state is larger than the host keeps for a session. */
-export class StateTooLargeError extends FundingProviderError {
-    readonly size: number;
-    readonly max: number;
-
-    constructor(size: number, max: number) {
-        super(`saved state is ${size} bytes, over the host's ${max}`);
-        this.name = "StateTooLargeError";
-        this.size = size;
-        this.max = max;
+/** The worker's host storage is full, so the session's state cannot be saved. */
+export class StorageFullError extends FundingProviderError {
+    constructor(options?: ErrorOptions) {
+        super("the worker's host storage is full", options);
+        this.name = "StorageFullError";
     }
 }
 
 /**
- * The host refused a report as out of order or as naming funds it never saw
- * start. Either way the provider reported something the core's rules do not
- * allow, which retrying cannot fix.
+ * The host refused a report: out of order, naming funds it never saw start,
+ * or carrying data past its limits. Either way the provider reported
+ * something the core's rules do not allow, which retrying cannot fix.
  */
 export class ReportRefusedError extends FundingProviderError {
-    readonly tag: "OutOfOrder" | "NotStarted";
-    readonly update: FundingUpdate["tag"];
+    readonly tag: "OutOfOrder" | "NotStarted" | "InvalidDetail";
+    /** The step refused, such as `"Crediting"`. */
+    readonly update: string;
 
-    constructor(tag: "OutOfOrder" | "NotStarted", update: FundingUpdate["tag"]) {
+    constructor(tag: "OutOfOrder" | "NotStarted" | "InvalidDetail", update: string) {
         super(`the host refused ${update} as ${tag}`);
         this.name = "ReportRefusedError";
         this.tag = tag;
@@ -86,11 +82,14 @@ export class TopUpRefusedError extends FundingProviderError {
     }
 }
 
-/** The host refused a payment request: the user rejected it, cannot cover it, or its amount is zero. */
+/**
+ * The host refused a payment request, or never took it: the user rejected
+ * it, cannot cover it, or left the prompt unanswered, or its amount is zero.
+ */
 export class PaymentRefusedError extends FundingProviderError {
-    readonly tag: "Rejected" | "InsufficientBalance" | "InvalidAmount";
+    readonly tag: "Rejected" | "InsufficientBalance" | "InvalidAmount" | "Unanswered";
 
-    constructor(tag: "Rejected" | "InsufficientBalance" | "InvalidAmount") {
+    constructor(tag: "Rejected" | "InsufficientBalance" | "InvalidAmount" | "Unanswered") {
         super(`the host refused the payment as ${tag}`);
         this.name = "PaymentRefusedError";
         this.tag = tag;
@@ -120,17 +119,21 @@ export function hostErrorTag(error: unknown): string | undefined {
 
 /** Domain refusals: the host answered, and asking again gets the same answer. */
 const REFUSALS = new Set([
+    "AccessNotGranted",
     "AlreadyExists",
+    "Full",
+    "FundingNotServed",
     "InsufficientBalance",
     "InvalidAmount",
+    "InvalidDetail",
     "InvalidSource",
     "InvalidUrl",
+    "NoApp",
     "NotFound",
     "NotStarted",
     "OutOfOrder",
     "PermissionDenied",
     "Rejected",
-    "TooLarge",
 ]);
 
 /** Transport failures that mean the host will not serve the call at all. */
@@ -197,6 +200,8 @@ if (import.meta.vitest) {
             ["OutOfOrder", false],
             ["AlreadyExists", false],
             ["NotFound", false],
+            ["FundingNotServed", false],
+            ["InvalidDetail", false],
             ["SourceBusy", true],
             ["TopUpNotFound", true],
             ["PaymentNotFound", true],
