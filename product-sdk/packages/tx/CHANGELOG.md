@@ -1,5 +1,11 @@
 # @parity/product-sdk-tx
 
+## 0.5.14
+
+### Patch Changes
+
+- @parity/product-sdk-keys@0.5.14
+
 ## 0.5.13
 
 ### Patch Changes

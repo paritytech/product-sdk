@@ -117,6 +117,11 @@ export interface PersonhoodParticipant {
     /** Stays true once personhood was reached, after the score falls back below the threshold. */
     hasEverReachedPersonhood: boolean;
     recognition: "ExternallyRecognized" | "NotRecognized" | "Suspended" | "Recognized";
+    /**
+     * Recognized since their last attendance update, so sign-up accepts either
+     * draw-entry variant. Always `false` before individuality-community#270.
+     */
+    newlyRecognized: boolean;
     lastAttendedGame: number | null;
 }
 

@@ -159,6 +159,7 @@ if (import.meta.vitest) {
         reachedPersonhood: true,
         hasEverReachedPersonhood: true,
         recognition: "Recognized",
+        newlyRecognized: false,
         lastAttendedGame: 42,
         ...overrides,
     });
