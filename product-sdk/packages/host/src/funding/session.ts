@@ -141,6 +141,9 @@ export type FailureCode = Exclude<FundingFailure, { tag: "Other" }>["tag"];
 /** Top-ups the core takes for one session. */
 const TOP_UP_LIMIT = 3;
 
+/** The journal step {@link FundingSession.markPaymentSeen} writes. */
+const PAYMENT_SEEN_STEP = "payment-seen";
+
 /** Check `url` is https with a host and no credentials, as the host requires. */
 function checkHttps(url: string, what: string): URL {
     let parsed: URL;
@@ -302,14 +305,27 @@ export class FundingSession<S> {
 
     /**
      * Whether a cancel can still stop the session: no top-up or payment
-     * request started, and the provider has not marked the user's payment
-     * received. Money has not moved, as the core counts it.
+     * request started, the provider has not reported the user's payment
+     * received, and has not marked it seen with {@link markPaymentSeen}.
      */
     get cancellable(): boolean {
-        const started = Object.values(this.#journal).some(
-            (entry) => entry.kind === "topUp" || entry.kind === "request",
+        const moved = Object.values(this.#journal).some(
+            (entry) =>
+                entry.kind === "topUp" || entry.kind === "request" || entry.kind === "paymentSeen",
         );
-        return !started && !this.#received;
+        return !moved && !this.#received;
+    }
+
+    /**
+     * Mark that money moved on the provider's own rail before the provider
+     * reports the payment received: the user confirmed a card or bank payment
+     * on its screen, or part of a crypto deposit landed. It is saved before
+     * this returns, and from then on a cancel no longer stops the session: it
+     * is a request `onCancel` or `onCancelRequest` answers with an offer or a
+     * refusal.
+     */
+    async markPaymentSeen(): Promise<void> {
+        await this.#start(PAYMENT_SEEN_STEP, "paymentSeen");
     }
 
     /** The id for `step` in this session; see {@link deriveId}. */
@@ -596,8 +612,10 @@ export class FundingSession<S> {
      * Wait while a cancel offer is open, so the session does not pass the
      * point the cancel would undo before the user answers: call it before
      * crediting the user, or before paying a withdrawal out. Returns once
-     * there is no open offer, it lapsed, or the user declined it; throws
-     * {@link FundingAbortedError} when the user accepted it.
+     * there is no open offer, or the core passed on that the user declined it
+     * or that it lapsed; throws {@link FundingAbortedError} when the user
+     * accepted it. The core decides that an offer lapsed, not the worker's
+     * clock, so this waits past `expiresAt` until the core says so.
      */
     async untilCancelDecided(): Promise<void> {
         for (;;) {
@@ -606,10 +624,7 @@ export class FundingSession<S> {
                 throw new FundingAbortedError("the session the user cancelled");
             }
             if (cancel === undefined) return;
-            const left = cancel.expiresAt === undefined ? undefined : cancel.expiresAt - Date.now();
-            if (left !== undefined && left <= 0) return;
-            const tick = Math.min(this.#timing.retryMaxMs, 1_000);
-            await sleep(left === undefined ? tick : Math.min(tick, left), this.signal);
+            await sleep(Math.min(this.#timing.retryMaxMs, 1_000), this.signal);
         }
     }
 

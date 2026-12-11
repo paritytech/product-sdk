@@ -43,7 +43,7 @@ import type {
 } from "@parity/truapi";
 import { SubscriptionError } from "@parity/truapi";
 import { blake2b256 } from "@parity/product-sdk-crypto";
-import { errAsync, okAsync } from "neverthrow";
+import { ResultAsync, errAsync, okAsync } from "neverthrow";
 
 import { makeObservable } from "../fake-observable.js";
 import { createFakeTruApiClient } from "../testing.js";
@@ -69,8 +69,12 @@ export interface FakeFundingHostOptions {
     topUpStatus?: (id: HexString) => HostPaymentTopUpStatusSubscribeItem[];
     /** Statuses a payment goes through. Default `Processing`, `Completed`. */
     paymentStatus?: (id: HexString) => HostPaymentStatusSubscribeItem[];
-    /** How each frame closes. Default `Closed`. */
-    frame?: (target: FundingFrameTarget) => FundingFrameOutcome;
+    /**
+     * How each frame closes. Default `Closed` at once. `"open"` keeps it open
+     * until `closeFrame` closes it (`Closed`) or a newer frame replaces it
+     * (`Dismissed`).
+     */
+    frame?: (target: FundingFrameTarget) => FundingFrameOutcome | "open";
     /** Answer a call with a domain error instead, `times` times (default once). */
     faults?: Array<{
         call: FakeFundingCall;
@@ -86,6 +90,12 @@ export interface FakeFundingHostOptions {
     callTimeoutMs?: number;
     /** Wait before handing the worker its sessions again after a call went unanswered. Default 5 ms. */
     catchUpRetryMs?: number;
+    /**
+     * Whether an offer lapses on its own at its `expiresAt`, as the core's
+     * alarm does. Default true; false leaves it open until
+     * `confirmCancel`, which then finds it lapsed.
+     */
+    lapseOffers?: boolean;
 }
 
 /** Where the user's cancel of a session stands, as the core's `FundingCancel`. */
@@ -541,6 +551,8 @@ export function createFakeFundingHost(options: FakeFundingHostOptions = {}): Fak
     const faults = (options.faults ?? []).map((fault) => ({ ...fault, left: fault.times ?? 1 }));
     const crashHandlers = new Set<() => void>();
     const watchers = new Set<() => void>();
+    /** Closes the frame each session has open, when `frame` keeps it open. */
+    const openFrames = new Map<string, (outcome: FundingFrameOutcome) => void>();
     const callTimeoutMs = options.callTimeoutMs ?? 1_000;
     const catchUpRetryMs = options.catchUpRetryMs ?? 5;
     let generation = 0;
@@ -738,6 +750,7 @@ export function createFakeFundingHost(options: FakeFundingHostOptions = {}): Fak
     /** Decline an offer when it lapses, as the core's alarm does, and tell the worker. */
     const lapseLater = (core: Core) => {
         const offer = core.session.cancel;
+        if (options.lapseOffers === false) return;
         if (offer?.tag !== "Offered" || offer.expiresAt === undefined) return;
         const expiresAt = offer.expiresAt;
         setTimeout(
@@ -874,17 +887,32 @@ export function createFakeFundingHost(options: FakeFundingHostOptions = {}): Fak
                         intent,
                         target,
                     }: { intent: string; target: FundingFrameTarget }) =>
-                        answer(gen, "presentFrame", { intent, target }, () => {
-                            if (!sessions.get(intent)?.servesProvider())
-                                return { error: "NotFound" };
-                            return {
-                                ok: { outcome: options.frame?.(target) ?? { tag: "Closed" } },
-                            };
+                        answer<FundingFrameOutcome | "open">(
+                            gen,
+                            "presentFrame",
+                            { intent, target },
+                            () => {
+                                if (!sessions.get(intent)?.servesProvider())
+                                    return { error: "NotFound" };
+                                return { ok: options.frame?.(target) ?? { tag: "Closed" } };
+                            },
+                        ).andThen((shown) => {
+                            if (shown !== "open") return okAsync({ outcome: shown });
+                            openFrames.get(intent)?.({ tag: "Dismissed" });
+                            return ResultAsync.fromSafePromise(
+                                new Promise<FundingFrameOutcome>((resolve) =>
+                                    openFrames.set(intent, (outcome) => {
+                                        openFrames.delete(intent);
+                                        resolve(outcome);
+                                    }),
+                                ),
+                            ).map((outcome) => ({ outcome }));
                         }),
                     closeFrame: ({ intent }: { intent: string }) =>
                         answer(gen, "closeFrame", { intent }, () => {
                             if (!sessions.get(intent)?.servesProvider())
                                 return { error: "NotFound" };
+                            openFrames.get(intent)?.({ tag: "Closed" });
                             return { ok: undefined };
                         }),
                 },

@@ -27,7 +27,7 @@
  *
  * @module
  */
-export { serveFunding } from "./serve.js";
+export { PROVIDER_STUCK, serveFunding } from "./serve.js";
 export type {
     CancelAnswer,
     FundingProviderHandlers,

@@ -35,8 +35,10 @@ export interface ScreenChannel<View, Action extends ScreenAction> {
     /**
      * Write `view`, show `route`, and resolve with the first action of `kind`
      * the screen writes, or with what `onClosed` makes of the frame closing
-     * without one (`undefined` by default). An action stored before a restart
-     * is returned without showing the screen again.
+     * without one (`undefined` by default). Once the action comes back the
+     * frame is closed, so the host shows the session's progress, unless
+     * `keepOpen` is set. An action stored before a restart is returned
+     * without showing the screen again.
      */
     show<K extends Action["kind"]>(
         session: FundingSession<unknown>,
@@ -45,6 +47,8 @@ export interface ScreenChannel<View, Action extends ScreenAction> {
         kind: K,
         options?: {
             onClosed?: (outcome: FundingFrameOutcome) => Extract<Action, { kind: K }> | undefined;
+            /** Leave the frame open after the action, such as to show the next screen in it. */
+            keepOpen?: boolean;
         },
     ): Promise<Extract<Action, { kind: K }> | undefined>;
     /** Drop the session's keys. Done for you when the session ends. */
@@ -151,6 +155,7 @@ export function screenChannel<View, Action extends ScreenAction>(
                 ]);
                 if ("action" in first) {
                     frame.catch(() => {});
+                    if (!options?.keepOpen) await session.closeFrame();
                     return first.action;
                 }
                 const late = (await read(storage, key)) as Action | undefined;

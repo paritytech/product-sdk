@@ -52,7 +52,8 @@ export interface SavedStateSpec<S> {
 
 /** One top-up, payment request or action the session started, by step. */
 export interface JournalEntry {
-    kind: "topUp" | "request" | "action";
+    /** `paymentSeen`: money moved on the provider's own rail. */
+    kind: "topUp" | "request" | "action" | "paymentSeen";
     /** The id it was started under. */
     id: HexString;
     /** The amount of a top-up or payment request. */

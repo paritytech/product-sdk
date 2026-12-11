@@ -12,6 +12,7 @@ import type {
     FundingAssignment,
     FundingCancelAnswer,
     FundingCancelDecision,
+    FundingFailure,
     FundingQuoteAnswer,
     FundingQuoteAsk,
 } from "@parity/truapi";
@@ -52,21 +53,34 @@ export interface FundingProviderHandlers<S> {
      */
     onAssigned(session: FundingSession<S>): Promise<void>;
     /**
-     * The user asked to cancel before money moved (`session.cancellable`).
-     * Return whether to stop; the default stops. Stopping aborts
+     * The user asked to cancel, in any phase. Answer in full: `{ stop: true }`
+     * stops the session, which only works while `session.cancellable` (money
+     * has not moved); `{ offer }` offers terms the host shows the user;
+     * `{ refuse }` refuses with the provider's own words. Stopping aborts
      * `session.signal` and answers `Stopped`, and the core ends the session
-     * as `Failed { Cancelled }`. Not stopping refuses, and a second cancel
-     * from the user ends the session anyway.
+     * as `Failed { Cancelled }`.
+     *
+     * A boolean is shorthand while `session.cancellable`: `true` stops,
+     * `false` refuses (a second cancel from the user ends the session
+     * anyway). Once money moved a boolean, or no `onCancel`, leaves the
+     * answer to `onCancelRequest`. Without `onCancel` a cancellable session
+     * stops.
      */
-    onCancel?(session: FundingSession<S>): boolean;
+    onCancel?(session: FundingSession<S>): boolean | CancelAnswer | Promise<boolean | CancelAnswer>;
     /**
-     * The user asked to cancel after money moved. Answer with an offer, which
-     * the host shows the user, or a refusal. The default refuses. An open
-     * offer is made again as it was when the core asks again after a restart.
-     * While an offer is open, call `session.untilCancelDecided()` before the
-     * step it would undo.
+     * The user asked to cancel after money moved, and `onCancel` left the
+     * answer to this. Answer with an offer, which the host shows the user, or
+     * a refusal. The default refuses. A saved offer is made again as it was
+     * when the core asks again after a restart, whatever its `expiresAt`: the
+     * core decides that it lapsed. While an offer is open, call
+     * `session.untilCancelDecided()` before the step it would undo.
      */
-    onCancelRequest?(session: FundingSession<S>): CancelAnswer | Promise<CancelAnswer>;
+    onCancelRequest?(
+        session: FundingSession<S>,
+    ):
+        | { offer: CancelOffer }
+        | { refuse: string }
+        | Promise<{ offer: CancelOffer } | { refuse: string }>;
     /**
      * The user accepted the offer. `onAssigned` is stopped first (its signal
      * aborts), and this runs on a fresh signal; resolve once the cancel is
@@ -81,8 +95,11 @@ export interface FundingProviderHandlers<S> {
     onCancelDeclined?(session: FundingSession<S>): void;
 }
 
-/** A provider's answer to a cancel after money moved. */
-export type CancelAnswer = { offer: CancelOffer } | { refuse: string };
+/**
+ * A provider's answer to a cancel: stop the session (only before money
+ * moved), offer terms, or refuse with the provider's reason.
+ */
+export type CancelAnswer = { stop: true } | { offer: CancelOffer } | { refuse: string };
 
 /** What a cancel after money moved is answered with when the provider has no `onCancelRequest`. */
 const DEFAULT_REFUSAL = "This payment can no longer be cancelled";
@@ -103,6 +120,13 @@ export interface ServeFundingOptions<S> {
     signal?: AbortSignal;
     /** Waits and retries; see {@link FundingTiming} for the defaults. */
     timing?: Partial<FundingTiming>;
+    /**
+     * Times in a row a session that stops on an error runs again before the
+     * provider gives up on it. Giving up ends a session no money moved for as
+     * `Failed { Other { code: "provider_stuck" } }`; one money moved for keeps
+     * running again, so the user's money is never stranded. Default 6.
+     */
+    maxRestarts?: number;
     logger?: Logger;
     /** The host client; the cached TruAPI client by default. A test passes a fake. */
     client?: FundingClient;
@@ -143,6 +167,15 @@ const unanswered = (reason: string) =>
 
 const refused = (reason: string): FundingCancelAnswer => ({ tag: "Refused", value: { reason } });
 
+/** Restarts in a row before a session no money moved for is given up. */
+const DEFAULT_MAX_RESTARTS = 6;
+
+/** How a session the provider gave up on ends. */
+export const PROVIDER_STUCK: FundingFailure = {
+    tag: "Other",
+    value: { code: "provider_stuck", message: "The provider could not complete this payment" },
+};
+
 /**
  * Serve the funding sessions the core assigns to this provider.
  *
@@ -181,6 +214,7 @@ export function serveFunding<S>(
     const client = options.client ?? (getClientSync() as FundingClient | null);
     if (!client) throw new HostUnavailableError("serveFunding: TruAPI unavailable");
     const timing: FundingTiming = { ...DEFAULT_FUNDING_TIMING, ...options.timing };
+    const maxRestarts = options.maxRestarts ?? DEFAULT_MAX_RESTARTS;
     const log = options.logger ?? createLogger("funding-provider");
     const held = new Map<string, Held<S>>();
     const running = new Map<string, Running<S>>();
@@ -276,11 +310,10 @@ export function serveFunding<S>(
         await run.session.runEndHooks();
     };
 
-    const end = (run: Running<S>) => release(run, true);
-
-    /** The core no longer serves the session, and never hands it back: drop its state. */
-    const over = async (run: Running<S>) => {
+    /** The provider is done with the session: drop its state, unless the core still needs it. */
+    const end = async (run: Running<S>, keepState = false) => {
         await release(run, true);
+        if (keepState) return;
         await run.session.forgetState().catch((error: unknown) =>
             log.warn("dropping an ended session's state failed", {
                 intent: run.session.intent,
@@ -288,6 +321,9 @@ export function serveFunding<S>(
             }),
         );
     };
+
+    /** The core no longer serves the session, and never hands it back. */
+    const over = (run: Running<S>) => end(run);
 
     const settle = async (run: Running<S>, error: unknown) => {
         const { session } = run;
@@ -308,10 +344,13 @@ export function serveFunding<S>(
             }
             if (error instanceof FundingFailed) {
                 const outcome = await session.reportFailure(error.reason);
+                // Funds are moving, so the core keeps the session and may hand
+                // it back: its state stays.
                 if (outcome === "funds-moving") {
                     log.info("funds are moving; the core settles the session", {
                         intent: session.intent,
                     });
+                    return await end(run, true);
                 }
                 return await end(run);
             }
@@ -325,8 +364,32 @@ export function serveFunding<S>(
         restart(run, error);
     };
 
-    /** A session that stopped on an error runs again after a doubling wait. */
+    /**
+     * A session that stopped on an error runs again after a doubling wait,
+     * unless it stopped `maxRestarts` times in a row and no money moved for
+     * it: then the provider gives up on it.
+     */
     const restart = (run: Running<S>, error: unknown) => {
+        const attempt = (restarts.get(run.session.intent) ?? 0) + 1;
+        if (attempt > maxRestarts && run.session.cancellable) return void giveUp(run, error);
+        runAgain(run, error);
+    };
+
+    /** End a session that keeps failing as `provider_stuck`. */
+    const giveUp = async (run: Running<S>, error: unknown) => {
+        const { session } = run;
+        log.error("session keeps failing; giving up on it", { intent: session.intent, error });
+        try {
+            const outcome = await session.reportFailure(PROVIDER_STUCK);
+            // The core saw funds start after all, so the session must go on.
+            if (outcome === "funds-moving") return runAgain(run, error);
+        } catch (reportError) {
+            if (!(reportError instanceof SessionOverError)) return runAgain(run, reportError);
+        }
+        await end(run);
+    };
+
+    const runAgain = (run: Running<S>, error: unknown) => {
         const { session } = run;
         running.delete(session.intent);
         const entry = held.get(session.intent);
@@ -382,29 +445,40 @@ export function serveFunding<S>(
         }
     };
 
-    /** Answer a cancel: stop before money moved, else an open offer again, else what `onCancelRequest` says. */
+    /**
+     * Answer a cancel: a saved offer again, as the core decides when it
+     * lapsed; else what `onCancel` answers in full; else stop while money has
+     * not moved, or what `onCancelRequest` says once it has.
+     */
     const answerCancel = async (run: Running<S>): Promise<FundingCancelAnswer> => {
         const { session } = run;
         if (run.cancelAccepted) return refused(DEFAULT_REFUSAL);
-        if (session.cancellable) {
-            if (handlers.onCancel && !handlers.onCancel(session)) {
-                log.info("cancel not honoured", { intent: session.intent });
-                return refused(NOT_STOPPED);
+        const open = session.cancel;
+        if (open?.state === "offered") return session.recordOffer(open);
+        let reply = handlers.onCancel ? await handlers.onCancel(session) : undefined;
+        if (typeof reply === "boolean") {
+            reply = !session.cancellable
+                ? undefined
+                : reply
+                  ? { stop: true }
+                  : { refuse: NOT_STOPPED };
+        }
+        if (reply === undefined) {
+            if (session.cancellable) reply = { stop: true };
+            else if (handlers.onCancelRequest) reply = await handlers.onCancelRequest(session);
+            else reply = { refuse: DEFAULT_REFUSAL };
+        }
+        if ("stop" in reply) {
+            if (!session.cancellable) {
+                log.error("money moved, so the session cannot stop; refusing", {
+                    intent: session.intent,
+                });
+                return refused(DEFAULT_REFUSAL);
             }
             run.cancelRequested = true;
             run.controller.abort();
             return { tag: "Stopped" };
         }
-        const open = session.cancel;
-        if (
-            open?.state === "offered" &&
-            (open.expiresAt ?? Number.POSITIVE_INFINITY) > Date.now()
-        ) {
-            return session.recordOffer(open);
-        }
-        const reply: CancelAnswer = handlers.onCancelRequest
-            ? await handlers.onCancelRequest(session)
-            : { refuse: DEFAULT_REFUSAL };
         if ("refuse" in reply) return refused(reply.refuse);
         if (session.direction === "Out" && !handlers.onCancelAccepted) {
             log.error("a withdrawal's cancel offer needs onCancelAccepted; refusing", {

@@ -19,7 +19,7 @@ import { deriveId } from "./ids.js";
 import { updateName } from "./order.js";
 import { quoted, refuse, validateAsk } from "./quotes.js";
 import { screenChannel, screenSession, submitScreenAction } from "./screen.js";
-import { type FundingProviderHandlers, serveFunding } from "./serve.js";
+import { type FundingProviderHandlers, PROVIDER_STUCK, serveFunding } from "./serve.js";
 import type { FundingSession } from "./session.js";
 import { type SavedStateSpec, decodeJson, sessionStateKey } from "./state.js";
 
@@ -113,6 +113,7 @@ async function serve<S>(
     host: FakeFundingHost,
     handlers: FundingProviderHandlers<S>,
     spec: SavedStateSpec<S>,
+    options: { maxRestarts?: number } = {},
 ) {
     const controller = new AbortController();
     serveFunding(handlers, {
@@ -120,6 +121,7 @@ async function serve<S>(
         state: spec,
         timing: FAST_FUNDING_TIMING,
         signal: controller.signal,
+        ...options,
     });
     return controller;
 }
@@ -1042,5 +1044,297 @@ describe("cancelling after money moved", () => {
         worker.abort();
         expect(session.stage).toEqual({ tag: "Failed", reason: { tag: "Refunded" } });
         expect(host.funds.size).toBe(0);
+    });
+
+    test("an open cancel offer holds the step until the core answers, even past its expiry", async () => {
+        const host = createFakeFundingHost({ lapseOffers: false });
+        const intent = host.assign({ direction: "Out", amount: 30n });
+        const worker = await serve(
+            host,
+            cancellableWithdrawal({ payoutAfterMs: 40, offerFor: 20 }),
+            PAYOUT_SPEC,
+        );
+        await cancelOnceReleasedNoAnswer(host, intent);
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        expect(host.session(intent)?.updates.map(updateName)).not.toContain("Payout");
+        expect(host.confirmCancel(intent, true)).toBe("Lapsed");
+        const session = await host.settled(intent);
+        worker.abort();
+        expect(session.updates.map(updateName).at(-1)).toBe("Payout");
+    });
+});
+
+/** The user cancels once the withdrawal is released and leaves the offer open. */
+async function cancelOnceReleasedNoAnswer(host: FakeFundingHost, intent: string) {
+    await until(() => host.session(intent)?.stage.tag === "Released");
+    host.cancel(intent);
+    await until(() => host.session(intent)?.cancel?.tag === "Offered");
+}
+
+// ── money moved on the provider's own rail ─────────────────────────────────
+
+/** A top-up that marks the user's payment seen, then waits for its card to settle. */
+function seenTopUp(over: Partial<FundingProviderHandlers<CardState>> = {}) {
+    return {
+        ...cardProvider(),
+        async onAssigned(session: FundingSession<CardState>) {
+            await session.awaitingPayment();
+            await session.markPaymentSeen();
+            await session.untilCancelDecided();
+            await session.waitUntil(Date.now() + 60_000);
+        },
+        ...over,
+    } satisfies FundingProviderHandlers<CardState>;
+}
+
+describe("cancelling once money moved on the provider's rail", () => {
+    test("onCancel refuses in its own words before money moved", async () => {
+        const host = createFakeFundingHost();
+        const intent = host.assign({ direction: "In", amount: 50n });
+        const worker = await serve(
+            host,
+            {
+                ...cardProvider(),
+                async onAssigned(session) {
+                    await session.awaitingPayment();
+                    await session.waitUntil(Date.now() + 60_000);
+                },
+                onCancel: () => ({ refuse: "Your card payment is being processed" }),
+            },
+            CARD_SPEC,
+        );
+        await until(() => (host.session(intent)?.updates.length ?? 0) > 0);
+        expect(host.cancel(intent)).toBe("Requested");
+        await until(() => host.session(intent)?.cancel?.tag === "Refused");
+        worker.abort();
+        expect(host.session(intent)?.cancel).toEqual({
+            tag: "Refused",
+            reason: "Your card payment is being processed",
+        });
+        expect(host.session(intent)?.stage).toEqual({ tag: "Open" });
+    });
+
+    test("markPaymentSeen is saved, and a cancel no longer stops the session", async () => {
+        const host = createFakeFundingHost();
+        const intent = host.assign({ direction: "In", amount: 50n });
+        let aborted = false;
+        const worker = await serve(
+            host,
+            seenTopUp({
+                async onAssigned(session) {
+                    await session.awaitingPayment();
+                    await session.markPaymentSeen();
+                    expect(session.cancellable).toBe(false);
+                    session.signal.addEventListener("abort", () => {
+                        aborted = true;
+                    });
+                    await session.waitUntil(Date.now() + 60_000);
+                },
+            }),
+            CARD_SPEC,
+        );
+        await until(() => host.log.filter((entry) => entry.call === "save").length > 0);
+        const stored = await host
+            .connect()
+            .localStorage.read({ key: sessionStateKey(intent) })
+            .match(
+                ({ value }) => value,
+                () => undefined,
+            );
+        expect(decodeJson(stored as HexString)).toMatchObject({
+            j: { "payment-seen": { kind: "paymentSeen" } },
+        });
+        expect(host.cancel(intent)).toBe("Requested");
+        await until(() => host.session(intent)?.cancel?.tag === "Refused");
+        expect(aborted).toBe(false);
+        worker.abort();
+        expect(host.session(intent)?.cancel).toEqual({
+            tag: "Refused",
+            reason: "This payment can no longer be cancelled",
+        });
+    });
+
+    test("once the payment is seen, onCancelRequest offers terms and an accepted offer refunds", async () => {
+        const host = createFakeFundingHost();
+        const intent = host.assign({ direction: "In", amount: 50n });
+        const worker = await serve(
+            host,
+            seenTopUp({ onCancelRequest: () => ({ offer: { fee: 1n, refund: 49n } }) }),
+            CARD_SPEC,
+        );
+        await until(() => (host.session(intent)?.updates.length ?? 0) > 0);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(host.cancel(intent)).toBe("Requested");
+        await until(() => host.session(intent)?.cancel?.tag === "Offered");
+        expect(host.confirmCancel(intent, true)).toBe("Accepted");
+        const session = await host.settled(intent);
+        worker.abort();
+        expect(session.stage).toEqual({ tag: "Failed", reason: { tag: "Refunded" } });
+    });
+
+    test("onCancel answers with an offer once money moved, and true still stops before", async () => {
+        const host = createFakeFundingHost();
+        const offerOnceSeen: FundingProviderHandlers<CardState>["onCancel"] = (session) =>
+            session.cancellable ? true : { offer: { fee: 2n, refund: 48n } };
+        const seen = host.assign({ direction: "In", amount: 50n });
+        const worker = await serve(host, seenTopUp({ onCancel: offerOnceSeen }), CARD_SPEC);
+        await until(() => (host.session(seen)?.updates.length ?? 0) > 0);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        host.cancel(seen);
+        await until(() => host.session(seen)?.cancel?.tag === "Offered");
+        expect(host.session(seen)?.cancel).toMatchObject({ fee: 2n, refund: 48n });
+        worker.abort();
+
+        const fresh = createFakeFundingHost();
+        const intent = fresh.assign({ direction: "In", amount: 50n });
+        const second = await serve(
+            fresh,
+            {
+                ...cardProvider(),
+                async onAssigned(session) {
+                    await session.awaitingPayment();
+                    await session.waitUntil(Date.now() + 60_000);
+                },
+                onCancel: offerOnceSeen,
+            },
+            CARD_SPEC,
+        );
+        await until(() => (fresh.session(intent)?.updates.length ?? 0) > 0);
+        fresh.cancel(intent);
+        const session = await fresh.settled(intent);
+        second.abort();
+        expect(session.stage).toEqual({ tag: "Failed", reason: { tag: "Cancelled" } });
+    });
+});
+
+describe("ending a session", () => {
+    const storedState = (host: FakeFundingHost, intent: string) =>
+        host
+            .connect()
+            .localStorage.read({ key: sessionStateKey(intent) })
+            .match(
+                ({ value }) => value,
+                () => "unreadable",
+            );
+
+    test("a delivered session's state is dropped", async () => {
+        const host = createFakeFundingHost();
+        const intent = host.assign({ direction: "In", amount: 50n });
+        const worker = await serve(host, cardProvider(), CARD_SPEC);
+        await host.settled(intent);
+        await until(() => host.log.some((entry) => entry.call === "save"));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        worker.abort();
+        expect(await storedState(host, intent)).toBeUndefined();
+    });
+
+    test("a failed session's state is dropped", async () => {
+        const host = createFakeFundingHost();
+        const intent = host.assign({ direction: "In", amount: 50n });
+        const worker = await serve(
+            host,
+            {
+                ...cardProvider(),
+                async onAssigned(session) {
+                    await session.checkpoint({ phase: "paid", order: "o" });
+                    session.fail("Declined");
+                },
+            },
+            CARD_SPEC,
+        );
+        await host.settled(intent);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        worker.abort();
+        expect(await storedState(host, intent)).toBeUndefined();
+    });
+
+    test("a session that keeps failing with no money moved ends as provider_stuck", async () => {
+        const host = createFakeFundingHost();
+        const intent = host.assign({ direction: "In", amount: 50n });
+        let attempts = 0;
+        const worker = await serve(
+            host,
+            {
+                ...cardProvider(),
+                async onAssigned() {
+                    attempts += 1;
+                    throw new Error("the onramp is down");
+                },
+            },
+            CARD_SPEC,
+            { maxRestarts: 2 },
+        );
+        const session = await host.settled(intent);
+        worker.abort();
+        expect(attempts).toBe(3);
+        expect(session.stage).toEqual({ tag: "Failed", reason: PROVIDER_STUCK });
+    });
+
+    test("a session that keeps failing once funds moved keeps running", async () => {
+        const host = createFakeFundingHost();
+        const intent = host.assign({ direction: "In", amount: 50n });
+        let attempts = 0;
+        const worker = await serve(
+            host,
+            {
+                ...cardProvider(),
+                async onAssigned(session) {
+                    attempts += 1;
+                    const source = (await session.account()).topUpSource();
+                    await session.topUp("topup/0", { amount: 50n, source });
+                    throw new Error("the onramp is down");
+                },
+            },
+            CARD_SPEC,
+            { maxRestarts: 1 },
+        );
+        await until(() => attempts >= 5);
+        worker.abort();
+        expect(host.session(intent)?.stage).toEqual({ tag: "Open" });
+        expect(
+            host.log.some(
+                (entry) =>
+                    entry.call === "report" &&
+                    (entry.request as { update: FundingUpdate }).update.tag === "Failed",
+            ),
+        ).toBe(false);
+    });
+});
+
+describe("screens close once the action comes back", () => {
+    async function showAndAnswer(keepOpen: boolean) {
+        const host = createFakeFundingHost({ frame: () => "open" });
+        const client = host.connect();
+        type Action = { kind: "confirmed" };
+        const screens = screenChannel<{ amount: string }, Action>("acme", client);
+        const intent = host.assign({ direction: "In", amount: 10n });
+        let action: Action | undefined;
+        const worker = await serve<{ phase: string }>(
+            host,
+            {
+                onQuote: () => refuse.unavailable(),
+                async onAssigned(session) {
+                    action = await screens.show(session, "confirm", { amount: "10" }, "confirmed", {
+                        keepOpen,
+                    });
+                    session.fail("Cancelled");
+                },
+            },
+            { version: 1, initial: () => ({ phase: "new" }) },
+        );
+        await until(() => host.log.some((entry) => entry.call === "presentFrame"));
+        await submitScreenAction("acme", intent, { kind: "confirmed" }, client);
+        await host.settled(intent);
+        worker.abort();
+        expect(action).toEqual({ kind: "confirmed" });
+        return host.log.some((entry) => entry.call === "closeFrame");
+    }
+
+    test("the frame closes after the action", async () => {
+        expect(await showAndAnswer(false)).toBe(true);
+    });
+
+    test("keepOpen leaves it open", async () => {
+        expect(await showAndAnswer(true)).toBe(false);
     });
 });
