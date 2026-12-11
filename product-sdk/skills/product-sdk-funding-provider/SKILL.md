@@ -97,7 +97,8 @@ A worker can be killed between any two lines. The library makes the dangerous st
   API as the idempotency key. A step that started but did not finish runs again with the same key; a
   finished one returns its saved result.
 - **Your own progress goes through `session.checkpoint(next)`.** Checkpoint the phase you are entering,
-  then do it. `state` only changes once it is stored.
+  then do it. `state` only changes once it is stored. Saves run one at a time, each written from what the
+  ones before it stored, so a slow checkpoint never writes back over a cancel the user accepted meanwhile.
 - **Waits are saved too.** Save the time you wait for, then `session.waitUntil(at)`, so a restart waits
   only the rest.
 
@@ -127,8 +128,10 @@ fact for another rail) resolves `false` and changes nothing.
 
 The core only takes updates forward. After a restart a report may already be stored; the session knows
 the core's last step and answers `"already"` instead of sending it, and an `OutOfOrder` on funds this
-session started also counts as already reported. Payout reports retry an `OutOfOrder` until the core has
-released the withdrawal. Any other `OutOfOrder`, a `NotStarted` or an `InvalidDetail` is a provider bug
+session started also counts as already reported. A payout report the core refuses `OutOfOrder` before it
+released the withdrawal waits for the session's payment to complete, however long that takes, then is
+sent again; only once the payment completed does a refusal that persists count as already reported. Any
+other `OutOfOrder`, a `NotStarted` or an `InvalidDetail` is a provider bug
 and throws `ReportRefusedError`. `NotFound` throws `SessionOverError`: the session ended, and
 `serveFunding` ends it quietly and drops its state.
 
@@ -136,10 +139,10 @@ How a session ends:
 
 | `onAssigned` | Becomes |
 |---|---|
-| resolves | the session is done for this provider |
+| resolves | the session is done for this provider; a later cancel is answered `Refused` ("This payment is already complete") without running it again |
 | `session.fail("Declined")` | reported `Failed { Declined }`, unless funds are moving |
 | user cancel before money moved | answered `Stopped`; the core ends it `Failed { Cancelled }` |
-| user accepts a cancel offer | `onAssigned` is stopped and `onCancelAccepted` settles the cancel |
+| user accepts a cancel offer | `onAssigned` is stopped and `onCancelAccepted` settles the cancel, even when `onAssigned` swallows the abort and resolves |
 | any other throw | logged, and the session runs again after a doubling wait |
 | `maxRestarts` throws in a row (default 6) | if no money moved: reported `Failed { Other { code: "provider_stuck" } }` (`PROVIDER_STUCK`); if it did, it keeps running again |
 
@@ -213,8 +216,8 @@ async onAssigned(session) {
 
 `collect` throws `PaymentRefusedError` when the user rejects the payment, cannot cover it, or never
 answers the prompt (`Unanswered`). The session is released once the user's payment completes;
-`converting`, `payoutRetrying`, `payout` and `refunding` only make sense after that, and the session
-retries them until the core has released it. A failed payout, or a cancel the user accepted, is refunded
+`converting`, `payoutRetrying`, `payout` and `refunding` only make sense after that; sent before, they
+wait for the payment to complete and are sent again, with no time limit. A failed payout, or a cancel the user accepted, is refunded
 with a top-up the provider names in `Refunding`; the core ends the session once it is claimed.
 
 ## Quotes
@@ -246,7 +249,9 @@ their reference in `extra`.
   storage: the worker `show`s a view and waits for an action of a kind; the App reads it with
   `screenSession(prefix, route)` and answers with `submitScreenAction(prefix, intent, action)`. `show`
   closes the frame once the action comes back, so the host shows the session's progress; pass
-  `keepOpen: true` to leave it open.
+  `keepOpen: true` to leave it open. An action is returned once and then cleared, so showing the same
+  screen again waits for a new one; checkpoint what it decided before you show the next screen, as a
+  restart in between asks the user again.
 
 ## Icons
 
@@ -294,8 +299,9 @@ start under a different id than without a crash, or if a report is refused `NotS
 step names as `updateName` gives them. Pass `drive` to act as the user during every run, such as cancelling
 once the withdrawal is released and accepting the offer with `host.cancel(intent)` and
 `host.confirmCancel(intent, true)`. Use `createFakeFundingHost` directly for anything else: asks, cancels,
-frames, faults. `frame: () => "open"` keeps a frame open until `closeFrame`, and `lapseOffers: false`
-leaves an offer open past its expiry until `confirmCancel` finds it lapsed.
+frames, faults. `frame: () => "open"` keeps a frame open until `closeFrame`, `lapseOffers: false`
+leaves an offer open past its expiry until `confirmCancel` finds it lapsed, `paymentDelayMs` holds a
+payment's completion and the release, and `delay` holds a call's answer like a slow host.
 
 ## Not in this module
 
