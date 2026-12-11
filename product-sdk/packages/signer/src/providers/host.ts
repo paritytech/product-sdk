@@ -278,6 +278,15 @@ export class HostProvider implements SignerProvider {
     private statusCleanup: (() => void) | null = null;
     private statusListeners = new Set<(status: ConnectionStatus) => void>();
     private accountListeners = new Set<(accounts: SignerAccount[]) => void>();
+    /**
+     * Whether the user is signed in to the host, as last seen. `connect()` sets it
+     * from the account fetch: `true` when it got an account, `false` when the host
+     * refused it as signed out, and otherwise `undefined` until the host's first
+     * status sets it.
+     */
+    private signedIn: boolean | undefined = undefined;
+    /** Aborts the account fetch a sign-in started. */
+    private signInFetch: AbortController | null = null;
 
     constructor(options?: HostProviderOptions) {
         this.ss58Prefix = options?.ss58Prefix ?? 42;
@@ -319,11 +328,19 @@ export class HostProvider implements SignerProvider {
             this.statusCleanup = null;
         }
         this.accountsProvider = null;
+        this.signedIn = undefined;
+        this.signInFetch?.abort();
+        this.signInFetch = null;
         this.statusListeners.clear();
         this.accountListeners.clear();
         log.debug("host provider disconnected");
     }
 
+    /**
+     * Fires when the user signs in to the host (`"connected"`) or out of it
+     * (`"disconnected"`). The host stays reachable either way, so this is not a
+     * lost connection: the accounts follow through {@link onAccountsChange}.
+     */
     onStatusChange(callback: (status: ConnectionStatus) => void): Unsubscribe {
         this.statusListeners.add(callback);
         return () => {
@@ -331,6 +348,10 @@ export class HostProvider implements SignerProvider {
         };
     }
 
+    /**
+     * Fires `[]` when the user signs out of the host, and the accounts fetched
+     * again when they sign in.
+     */
     onAccountsChange(callback: (accounts: SignerAccount[]) => void): Unsubscribe {
         this.accountListeners.add(callback);
         return () => {
@@ -669,6 +690,77 @@ export class HostProvider implements SignerProvider {
 
     // ── Private ──────────────────────────────────────────────────────
 
+    /**
+     * Fetch the accounts `connect()` resolves with (step 3), and whether an empty
+     * list is because the user is signed out.
+     */
+    private async fetchAccounts(
+        provider: AccountsProvider,
+        isFinalAttempt: boolean,
+    ): Promise<Result<{ accounts: SignerAccount[]; signedOut: boolean }, SignerError>> {
+        let signerAccounts: SignerAccount[];
+        let signedOut = false;
+        if (this.productAccount) {
+            const accountResult = await this.fetchProductSignerAccount(
+                provider,
+                this.productAccount.dotNsIdentifier,
+                this.productAccount.derivationIndex ?? 0,
+                this.productAccount.requestName ?? true,
+            );
+            if (!accountResult.ok) {
+                if (degradeOnAccountFailure(accountResult.error, isFinalAttempt)) {
+                    signedOut = isSignedOutError(accountResult.error);
+                    log.warn(
+                        "product account unavailable (signed out or unregistered); resolving with empty accounts",
+                        { dotNsIdentifier: this.productAccount.dotNsIdentifier },
+                    );
+                    signerAccounts = [];
+                } else {
+                    return err(accountResult.error);
+                }
+            } else {
+                signerAccounts = [accountResult.value];
+            }
+        } else if (this.dappName) {
+            // Local hosts and already-qualified dotNS names are complete identifiers.
+            // Only a bare product label receives the legacy `.dot` suffix.
+            const dotNsIdentifier = productIdentifierFromDappName(this.dappName);
+            const accountResult = await this.fetchProductSignerAccount(
+                provider,
+                dotNsIdentifier,
+                0,
+                true,
+            );
+            if (!accountResult.ok) {
+                if (!degradeOnAccountFailure(accountResult.error, isFinalAttempt)) {
+                    return err(accountResult.error);
+                }
+                signedOut = isSignedOutError(accountResult.error);
+                log.warn(
+                    "host could not derive a product account for dappName; resolving with empty accounts",
+                    {
+                        dotNsIdentifier,
+                        error: accountResult.error.message,
+                    },
+                );
+                signerAccounts = [];
+            } else {
+                signerAccounts = [accountResult.value];
+            }
+        } else {
+            // No `productAccount`, no `dappName` — caller asked the SDK to
+            // pick accounts with no hints. We can't, so resolve with an
+            // empty list. Consumers driving explicit-name signing still
+            // work; consumers expecting enumeration get a clear `[]`.
+            log.warn(
+                "no productAccount or dappName configured; resolving connect() with empty accounts",
+            );
+            signerAccounts = [];
+        }
+
+        return ok({ accounts: signerAccounts, signedOut });
+    }
+
     private async tryConnect(
         isFinalAttempt: boolean,
     ): Promise<Result<SignerAccount[], SignerError>> {
@@ -731,62 +823,9 @@ export class HostProvider implements SignerProvider {
         // with an empty accounts list rather than throwing so consumers
         // can still drive the explicit-name signing paths
         // (`signMessageWithDotNsIdentity`, `getLegacyAccountSigner`).
-        let signerAccounts: SignerAccount[];
-        if (this.productAccount) {
-            const accountResult = await this.fetchProductSignerAccount(
-                provider,
-                this.productAccount.dotNsIdentifier,
-                this.productAccount.derivationIndex ?? 0,
-                this.productAccount.requestName ?? true,
-            );
-            if (!accountResult.ok) {
-                if (degradeOnAccountFailure(accountResult.error, isFinalAttempt)) {
-                    log.warn(
-                        "product account unavailable (signed out or unregistered); resolving with empty accounts",
-                        { dotNsIdentifier: this.productAccount.dotNsIdentifier },
-                    );
-                    signerAccounts = [];
-                } else {
-                    return accountResult;
-                }
-            } else {
-                signerAccounts = [accountResult.value];
-            }
-        } else if (this.dappName) {
-            // Local hosts and already-qualified dotNS names are complete identifiers.
-            // Only a bare product label receives the legacy `.dot` suffix.
-            const dotNsIdentifier = productIdentifierFromDappName(this.dappName);
-            const accountResult = await this.fetchProductSignerAccount(
-                provider,
-                dotNsIdentifier,
-                0,
-                true,
-            );
-            if (!accountResult.ok) {
-                if (!degradeOnAccountFailure(accountResult.error, isFinalAttempt)) {
-                    return accountResult;
-                }
-                log.warn(
-                    "host could not derive a product account for dappName; resolving with empty accounts",
-                    {
-                        dotNsIdentifier,
-                        error: accountResult.error.message,
-                    },
-                );
-                signerAccounts = [];
-            } else {
-                signerAccounts = [accountResult.value];
-            }
-        } else {
-            // No `productAccount`, no `dappName` — caller asked the SDK to
-            // pick accounts with no hints. We can't, so resolve with an
-            // empty list. Consumers driving explicit-name signing still
-            // work; consumers expecting enumeration get a clear `[]`.
-            log.warn(
-                "no productAccount or dappName configured; resolving connect() with empty accounts",
-            );
-            signerAccounts = [];
-        }
+        const fetched = await this.fetchAccounts(provider, isFinalAttempt);
+        if (!fetched.ok) return err(fetched.error);
+        const signerAccounts = fetched.value.accounts;
 
         // Step 4: Request ChainSubmit permission up-front.
         //
@@ -823,19 +862,74 @@ export class HostProvider implements SignerProvider {
 
         log.info("host connected", { accounts: signerAccounts.length });
 
-        // Step 5: Subscribe to connection status. The host reports a string
+        // Step 5: Watch whether the user is signed in. The host reports a string
         // union (`"Connected"` / `"Disconnected"`); match case-insensitively.
+        this.signedIn =
+            signerAccounts.length > 0 ? true : fetched.value.signedOut ? false : undefined;
         const sub = provider.subscribeAccountConnectionStatus((status) => {
-            const mapped: ConnectionStatus =
-                String(status).toLowerCase() === "connected" ? "connected" : "disconnected";
-            log.debug("host status changed", { status: mapped });
-            for (const listener of this.statusListeners) {
-                listener(mapped);
-            }
+            this.handleSignInStatus(provider, String(status).toLowerCase() === "connected");
         });
         this.statusCleanup = typeof sub === "function" ? sub : () => sub.unsubscribe();
 
         return ok(signerAccounts);
+    }
+
+    /**
+     * Act on the host's sign-in status. The host sends its current status to each
+     * new subscription first, so only a change from what is known counts.
+     *
+     * A sign-out clears the accounts, and a sign-in fetches them again here, on
+     * this provider. Neither is a lost connection: a caller that connected again
+     * on a sign-out would connect while signed out, get no accounts, and be told
+     * it is signed out again, for as long as the user stays signed out.
+     */
+    private handleSignInStatus(provider: AccountsProvider, signedIn: boolean): void {
+        const known = this.signedIn;
+        this.signedIn = signedIn;
+        log.debug("host sign-in status", { signedIn });
+        if (known === undefined || known === signedIn) return;
+
+        this.signInFetch?.abort();
+        this.signInFetch = null;
+        for (const listener of this.statusListeners) {
+            listener(signedIn ? "connected" : "disconnected");
+        }
+        if (signedIn) {
+            log.info("signed in to the host; fetching accounts");
+            void this.fetchAccountsAfterSignIn(provider);
+        } else {
+            log.info("signed out of the host; clearing accounts");
+            for (const listener of this.accountListeners) listener([]);
+        }
+    }
+
+    /**
+     * Fetch the accounts after a sign-in, with the same retries as `connect()`
+     * (a session the host is still setting up refuses as signed out at first),
+     * and pass them to the account listeners unless a sign-out or `disconnect()`
+     * came first.
+     */
+    private async fetchAccountsAfterSignIn(provider: AccountsProvider): Promise<void> {
+        const controller = new AbortController();
+        this.signInFetch = controller;
+        const result = await withRetry(
+            (attempt) => this.fetchAccounts(provider, attempt >= this.maxRetries - 1),
+            {
+                maxAttempts: this.maxRetries,
+                initialDelay: this.retryDelay,
+                signal: controller.signal,
+            },
+        );
+        if (controller.signal.aborted) return;
+        this.signInFetch = null;
+        if (!result.ok) {
+            log.warn("could not fetch accounts after signing in", {
+                error: result.error.message,
+            });
+            return;
+        }
+        if (result.value.accounts.length === 0) return;
+        for (const listener of this.accountListeners) listener(result.value.accounts);
     }
 
     private async fetchProductSignerAccount(
@@ -923,6 +1017,14 @@ const NON_TRANSIENT_HOST_TAGS: ReadonlySet<string> = new Set([
  * connected with no accounts and nothing to prompt another try.
  */
 const RETRY_BEFORE_DEGRADING_TAGS: ReadonlySet<string> = new Set(["NotConnected"]);
+
+/** Is a failed product-account fetch the host saying the user is signed out? */
+function isSignedOutError(error: SignerError): boolean {
+    return error instanceof HostRejectedError && hasHostErrorTag(error.cause, SIGNED_OUT_TAGS);
+}
+
+/** The host's tag for a user who is not signed in. */
+const SIGNED_OUT_TAGS: ReadonlySet<string> = new Set(["NotConnected"]);
 
 /**
  * Should a failed product-account fetch degrade `connect()` to read-only

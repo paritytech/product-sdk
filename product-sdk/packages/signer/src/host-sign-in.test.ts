@@ -1,0 +1,335 @@
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+
+import { type AccountsProvider, HostProvider } from "./providers/host.js";
+import { SignerManager } from "./signer-manager.js";
+import type { ConnectionStatus, SignerAccount } from "./types.js";
+
+type HostStatus = "Connected" | "Disconnected";
+
+/**
+ * An accounts provider over a host session the test signs in and out of. Like
+ * the host, each status subscription is sent the current status first, as a
+ * message that arrives after the subscribe call returns; and a product account
+ * request while signed out is refused with `NotConnected`.
+ */
+function hostSession(initial: HostStatus = "Connected") {
+    let status = initial;
+    let refuseWhileSignedIn = false;
+    let accountDelayMs = 0;
+    const watchers = new Set<(status: HostStatus) => void>();
+    let subscriptions = 0;
+    let accountRequests = 0;
+
+    const provider = {
+        getProductAccount: () => {
+            accountRequests++;
+            const signedIn = status === "Connected" && !refuseWhileSignedIn;
+            const delay = accountDelayMs;
+            return {
+                match: async (onOk: (v: unknown) => unknown, onErr: (e: unknown) => unknown) => {
+                    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+                    return signedIn
+                        ? onOk({ publicKey: new Uint8Array(32).fill(0xa2) })
+                        : onErr({
+                              tag: "Domain",
+                              value: { tag: "V1", value: { tag: "NotConnected" } },
+                          });
+                },
+            };
+        },
+        subscribeAccountConnectionStatus: (callback: (status: string) => void) => {
+            subscriptions++;
+            watchers.add(callback);
+            setTimeout(() => {
+                if (watchers.has(callback)) callback(status);
+            }, 0);
+            return () => {
+                watchers.delete(callback);
+            };
+        },
+    };
+
+    const set = (next: HostStatus) => {
+        status = next;
+        for (const watcher of watchers) watcher(next);
+    };
+
+    return {
+        load: () => Promise.resolve(provider as unknown as AccountsProvider),
+        signOut: () => set("Disconnected"),
+        signIn: () => set("Connected"),
+        /** Sign in or out without telling anyone, as before a subscription exists. */
+        setSilently: (next: HostStatus) => {
+            status = next;
+        },
+        /** Keep refusing the product account as signed out, even when signed in. */
+        refuseAccount: () => {
+            refuseWhileSignedIn = true;
+        },
+        /** Answer each product account request after this long. */
+        delayAccount: (ms: number) => {
+            accountDelayMs = ms;
+        },
+        get subscriptions() {
+            return subscriptions;
+        },
+        get accountRequests() {
+            return accountRequests;
+        },
+    };
+}
+
+function hostProvider(session: ReturnType<typeof hostSession>) {
+    return new HostProvider({
+        maxRetries: 1,
+        loadAccountsProvider: session.load,
+        requestChainSubmitPermission: false,
+        productAccount: { dotNsIdentifier: "myapp.dot", requestName: false },
+    });
+}
+
+beforeEach(() => {
+    vi.useFakeTimers();
+});
+
+afterEach(() => {
+    vi.useRealTimers();
+});
+
+describe("HostProvider sign-in status", () => {
+    async function connected(session: ReturnType<typeof hostSession>) {
+        const provider = hostProvider(session);
+        const statuses: ConnectionStatus[] = [];
+        const accounts: SignerAccount[][] = [];
+        provider.onStatusChange((s) => statuses.push(s));
+        provider.onAccountsChange((a) => accounts.push(a));
+        const result = await provider.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        return { provider, result, statuses, accounts };
+    }
+
+    test("the status the host sends first is not a change", async () => {
+        const signedIn = await connected(hostSession("Connected"));
+        expect(signedIn.result.ok && signedIn.result.value.length).toBe(1);
+        expect(signedIn.statuses).toEqual([]);
+        expect(signedIn.accounts).toEqual([]);
+
+        const signedOut = await connected(hostSession("Disconnected"));
+        expect(signedOut.result.ok && signedOut.result.value.length).toBe(0);
+        expect(signedOut.statuses).toEqual([]);
+        expect(signedOut.accounts).toEqual([]);
+    });
+
+    test("a sign-out is reported once and clears the accounts", async () => {
+        const session = hostSession();
+        const { statuses, accounts } = await connected(session);
+        session.signOut();
+        session.signOut();
+        expect(statuses).toEqual(["disconnected"]);
+        expect(accounts).toEqual([[]]);
+    });
+
+    test("a sign-in after a sign-out is reported once and fetches the accounts again", async () => {
+        const session = hostSession();
+        const { statuses, accounts } = await connected(session);
+        session.signOut();
+        session.signIn();
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(statuses).toEqual(["disconnected", "connected"]);
+        expect(accounts.map((a) => a.length)).toEqual([0, 1]);
+        expect(session.accountRequests).toBe(2);
+        expect(session.subscriptions).toBe(1);
+    });
+
+    test("a sign-in before the first status, after connect() found the user signed out, fetches the accounts", async () => {
+        const session = hostSession("Disconnected");
+        const provider = hostProvider(session);
+        const accounts: SignerAccount[][] = [];
+        provider.onAccountsChange((a) => accounts.push(a));
+        const result = await provider.connect();
+        expect(result.ok && result.value).toEqual([]);
+        // Signed in while, say, the ChainSubmit prompt was open: the first status says Connected.
+        session.setSilently("Connected");
+        await vi.advanceTimersByTimeAsync(0);
+        expect(accounts.map((a) => a.length)).toEqual([1]);
+    });
+
+    test("a sign-in whose account stays refused fetches with the retries and stops", async () => {
+        const session = hostSession();
+        const provider = new HostProvider({
+            maxRetries: 3,
+            retryDelay: 10,
+            loadAccountsProvider: session.load,
+            requestChainSubmitPermission: false,
+            productAccount: { dotNsIdentifier: "myapp.dot", requestName: false },
+        });
+        const accounts: SignerAccount[][] = [];
+        provider.onAccountsChange((a) => accounts.push(a));
+        await provider.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        session.signOut();
+        session.refuseAccount();
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(accounts).toEqual([[]]);
+        expect(session.accountRequests).toBe(1 + 3);
+        expect(session.subscriptions).toBe(1);
+    });
+
+    test("a sign-out while the sign-in fetch is in flight drops what it fetches", async () => {
+        const session = hostSession();
+        const { accounts } = await connected(session);
+        session.signOut();
+        session.delayAccount(20);
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(5);
+        session.signOut();
+        await vi.advanceTimersByTimeAsync(60_000);
+        // The fetch answered with the account, but after the sign-out.
+        expect(session.accountRequests).toBe(2);
+        expect(accounts).toEqual([[], []]);
+    });
+    test("a sign-out between the account fetch and the first status still clears the accounts", async () => {
+        const session = hostSession();
+        const provider = hostProvider(session);
+        const accounts: SignerAccount[][] = [];
+        provider.onAccountsChange((a) => accounts.push(a));
+        await provider.connect();
+        session.signOut();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(accounts).toEqual([[]]);
+    });
+});
+
+describe("SignerManager over a host the user signs out of", () => {
+    function manager(session: ReturnType<typeof hostSession>) {
+        return new SignerManager({
+            createProvider: () => hostProvider(session),
+            persistence: null,
+        });
+    }
+
+    test("a sign-out clears the account and connects no more", async () => {
+        const session = hostSession();
+        const signer = manager(session);
+        const states: string[] = [];
+        signer.subscribe((s) => states.push(`${s.status}:${s.accounts.length}`));
+        await signer.connect("host");
+        await vi.advanceTimersByTimeAsync(0);
+
+        session.signOut();
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(signer.getState()).toMatchObject({
+            status: "connected",
+            accounts: [],
+            selectedAccount: null,
+            error: null,
+        });
+        expect(states).toEqual(["connecting:0", "connected:1", "connected:0"]);
+        expect(session.accountRequests).toBe(1);
+        expect(session.subscriptions).toBe(1);
+        signer.destroy();
+    });
+
+    test("a sign-in after a sign-out fetches the account again and fires onConnect", async () => {
+        const session = hostSession();
+        const onConnect = vi.fn();
+        const signer = new SignerManager({
+            createProvider: () => hostProvider(session),
+            persistence: null,
+            onConnect,
+        });
+        await signer.connect("host");
+        await vi.advanceTimersByTimeAsync(0);
+        session.signOut();
+        await vi.advanceTimersByTimeAsync(0);
+
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(signer.getState().status).toBe("connected");
+        expect(signer.getState().accounts).toHaveLength(1);
+        expect(signer.getState().selectedAccount).not.toBeNull();
+        expect(session.accountRequests).toBe(2);
+        expect(session.subscriptions).toBe(1);
+        expect(onConnect).toHaveBeenCalledTimes(2);
+        signer.destroy();
+    });
+
+    test("opening signed out connects once, and a sign-in then fetches the account", async () => {
+        const session = hostSession("Disconnected");
+        const signer = manager(session);
+        await signer.connect("host");
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(signer.getState()).toMatchObject({ status: "connected", accounts: [] });
+        expect(session.accountRequests).toBe(1);
+
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(signer.getState().accounts).toHaveLength(1);
+        expect(session.accountRequests).toBe(2);
+        signer.destroy();
+    });
+
+    test("a sign-out aborts a running onConnect", async () => {
+        const session = hostSession();
+        const signals: AbortSignal[] = [];
+        const signer = new SignerManager({
+            createProvider: () => hostProvider(session),
+            persistence: null,
+            onConnect: (_account, ctx) => {
+                signals.push(ctx.signal);
+                return new Promise<void>(() => {});
+            },
+        });
+        await signer.connect("host");
+        await vi.advanceTimersByTimeAsync(0);
+        expect(signals[0]?.aborted).toBe(false);
+        session.signOut();
+        expect(signals[0]?.aborted).toBe(true);
+        signer.destroy();
+    });
+
+    test("a sign-out while connect() loads the saved account is not undone", async () => {
+        const session = hostSession();
+        const signer = new SignerManager({
+            createProvider: () => hostProvider(session),
+            persistence: {
+                getItem: () => new Promise((resolve) => setTimeout(() => resolve(null), 50)),
+                setItem: () => {},
+                removeItem: () => {},
+            },
+        });
+        const connecting = signer.connect("host");
+        await vi.advanceTimersByTimeAsync(0);
+        session.signOut();
+        await vi.advanceTimersByTimeAsync(100);
+        await connecting;
+        expect(signer.getState()).toMatchObject({
+            status: "connected",
+            accounts: [],
+            selectedAccount: null,
+        });
+        signer.destroy();
+    });
+});
+
+describe("SignerManager over a provider other than the host", () => {
+    test("a disconnected status still connects again, and connected does nothing", async () => {
+        const { createFakeSignerProvider } = await import("./testing.js");
+        const provider = createFakeSignerProvider({ accounts: [] });
+        const signer = new SignerManager({ createProvider: () => provider, persistence: null });
+        await signer.connect("dev");
+        provider.emitStatus("connected");
+        expect(provider.calls.map((c) => c.method)).toEqual(["connect"]);
+        provider.emitStatus("disconnected");
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(provider.calls.map((c) => c.method)).toContain("disconnect");
+        expect(provider.calls.filter((c) => c.method === "connect")).toHaveLength(2);
+        signer.destroy();
+    });
+});
