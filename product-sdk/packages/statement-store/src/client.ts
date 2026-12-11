@@ -159,7 +159,8 @@ export class StatementStoreClient {
      * @returns A {@link Result}: `ok(undefined)` if the statement was accepted, or `err`
      *   carrying a `StatementStoreError` — a `StatementConnectionError` (not connected), a
      *   `StatementDataTooLargeError` (encoded data exceeds 512 bytes), or a
-     *   `StatementSubmitError` (the network rejected the submission).
+     *   `StatementSubmitError` (the host refused to sign or submit it, with the host's
+     *   reason in its message and the thrown error as its `cause`).
      */
     async publish<T>(
         data: T,
@@ -208,7 +209,11 @@ export class StatementStoreClient {
             log.error("Publish failed", {
                 error: error instanceof Error ? error.message : String(error),
             });
-            return err(new StatementSubmitError(error));
+            // A StatementStoreError from the transport (a StatementConnectionError for
+            // credentials it can't use) is already typed, so pass it through as is.
+            return err(
+                error instanceof StatementStoreError ? error : new StatementSubmitError(error),
+            );
         }
     }
 
@@ -476,6 +481,49 @@ if (import.meta.vitest) {
                 wire("0xbbbb", later, "bob"),
             );
             expect(seen).toEqual(["alice", "bob"]);
+        });
+    });
+
+    describe("StatementStoreClient publish failures", () => {
+        async function publishThrough(signAndSubmit: () => Promise<void>) {
+            const transport = createFakeStatementTransport();
+            transport.signAndSubmit = signAndSubmit;
+            const client = new StatementStoreClient({ appName: APP, transport });
+            await client.connect({ mode: "host" });
+            const result = await client.publish({ hi: 1 });
+            client.destroy();
+            if (result.ok) throw new Error("expected publish to fail");
+            return result.error;
+        }
+
+        test("a host refusal reads as the host's reason, with the thrown error as cause", async () => {
+            // The shape the host package throws for a refused submit: its label and the
+            // host's reason in the message, the host's payload as `cause`.
+            const payload = {
+                tag: "V1",
+                value: { reason: 'not accepted: {"reason":"accountFull"}' },
+            };
+            const thrown = new Error(
+                'statement submit failed: not accepted: {"reason":"accountFull"}',
+                { cause: payload },
+            );
+            const error = await publishThrough(async () => {
+                throw thrown;
+            });
+            expect(error).toBeInstanceOf(StatementSubmitError);
+            expect(error.message).toBe(
+                'Statement submission rejected: statement submit failed: not accepted: {"reason":"accountFull"}',
+            );
+            expect(error.cause).toBe(thrown);
+            expect((error.cause as Error).cause).toBe(payload);
+        });
+
+        test("a StatementStoreError from the transport is returned as it is", async () => {
+            const thrown = new StatementConnectionError("HostTransport requires host credentials.");
+            const error = await publishThrough(async () => {
+                throw thrown;
+            });
+            expect(error).toBe(thrown);
         });
     });
 }
