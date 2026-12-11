@@ -75,6 +75,16 @@ export interface FakeFundingHostOptions {
      * (`Dismissed`).
      */
     frame?: (target: FundingFrameTarget) => FundingFrameOutcome | "open";
+    /**
+     * How long after the host takes a payment request its final status comes,
+     * and with it the withdrawal's release. Default 0: at once.
+     */
+    paymentDelayMs?: number;
+    /**
+     * Hold a call's answer, and what it does, for the milliseconds this
+     * returns, as a slow host would. Default: none held.
+     */
+    delay?: (call: FakeFundingCall, request: unknown) => number | undefined;
     /** Answer a call with a domain error instead, `times` times (default once). */
     faults?: Array<{
         call: FakeFundingCall;
@@ -553,6 +563,8 @@ export function createFakeFundingHost(options: FakeFundingHostOptions = {}): Fak
     const watchers = new Set<() => void>();
     /** Closes the frame each session has open, when `frame` keeps it open. */
     const openFrames = new Map<string, (outcome: FundingFrameOutcome) => void>();
+    /** When each payment's final status comes, under `paymentDelayMs`. */
+    const paymentFinalAt = new Map<HexString, number>();
     const callTimeoutMs = options.callTimeoutMs ?? 1_000;
     const catchUpRetryMs = options.catchUpRetryMs ?? 5;
     let generation = 0;
@@ -579,7 +591,22 @@ export function createFakeFundingHost(options: FakeFundingHostOptions = {}): Fak
         call: FakeFundingCall,
         request: unknown,
         run: () => { ok: T } | { error: string; value?: unknown },
-    ) {
+    ): ResultAsync<T, never> {
+        const held = options.delay?.(call, request);
+        if (held) {
+            return ResultAsync.fromSafePromise(
+                new Promise<void>((resolve) => setTimeout(resolve, held)),
+            ).andThen(() => answerNow(gen, call, request, run));
+        }
+        return answerNow(gen, call, request, run);
+    }
+
+    function answerNow<T>(
+        gen: number,
+        call: FakeFundingCall,
+        request: unknown,
+        run: () => { ok: T } | { error: string; value?: unknown },
+    ): ResultAsync<T, never> {
         if (gen !== generation) return errAsync({ tag: "Denied" } as never);
         const fault = faults.find(
             (f) => f.call === call && f.left > 0 && (f.when?.(request) ?? true),
@@ -727,6 +754,15 @@ export function createFakeFundingHost(options: FakeFundingHostOptions = {}): Fak
                           },
                       };
         } else if (step?.tag === "Collecting") {
+            const left = (paymentFinalAt.get(step.value.paymentId) ?? 0) - Date.now();
+            if (left > 0) {
+                setTimeout(() => {
+                    if (core.session.stage.tag !== "Open") return;
+                    settle(core, update);
+                    notify();
+                }, left);
+                return;
+            }
             const final = finalOf(paymentStatuses(step.value.paymentId));
             if (final?.tag === "Completed")
                 session.stage = { tag: "Released", debited: step.value.amount };
@@ -791,14 +827,35 @@ export function createFakeFundingHost(options: FakeFundingHostOptions = {}): Fak
         if (funds.has(request.id)) return { error: "AlreadyExists" };
         core.session.started.push({ id: request.id, amount: request.amount, named: false });
         funds.set(request.id, { kind, amount: request.amount });
+        if (kind === "request" && options.paymentDelayMs) {
+            paymentFinalAt.set(request.id, Date.now() + options.paymentDelayMs);
+        }
         return { ok: undefined };
     };
 
-    function statusStream<Item>(gen: number, items: Item[] | undefined, notFound: string) {
+    function statusStream<Item>(
+        gen: number,
+        items: Item[] | undefined,
+        notFound: string,
+        finalAt?: number,
+    ) {
         return makeObservable<Item, unknown>((observer) => {
             let open = true;
+            let timer: ReturnType<typeof setTimeout> | undefined;
             queueMicrotask(() => {
                 if (!open || gen !== generation) return;
+                const left = (finalAt ?? 0) - Date.now();
+                if (items !== undefined && left > 0) {
+                    // The final status comes later: the rest now.
+                    for (const item of items.slice(0, -1)) if (open) observer?.next?.(item);
+                    const final = items.at(-1);
+                    timer = setTimeout(() => {
+                        if (open && gen === generation && final !== undefined) {
+                            observer?.next?.(final);
+                        }
+                    }, left);
+                    return;
+                }
                 if (items === undefined) {
                     observer?.error?.(
                         new SubscriptionError(notFound, {
@@ -815,6 +872,7 @@ export function createFakeFundingHost(options: FakeFundingHostOptions = {}): Fak
             return {
                 unsubscribe: () => {
                     open = false;
+                    clearTimeout(timer);
                 },
                 subscriptionId: "fake-status",
             } satisfies Subscription;
@@ -932,6 +990,7 @@ export function createFakeFundingHost(options: FakeFundingHostOptions = {}): Fak
                             gen,
                             funds.get(id)?.kind === "request" ? paymentStatuses(id) : undefined,
                             "PaymentNotFound",
+                            paymentFinalAt.get(id),
                         ),
                     balanceSubscribe: () => statusStream(gen, [], "Unknown"),
                 },

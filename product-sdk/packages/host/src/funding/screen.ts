@@ -38,7 +38,9 @@ export interface ScreenChannel<View, Action extends ScreenAction> {
      * without one (`undefined` by default). Once the action comes back the
      * frame is closed, so the host shows the session's progress, unless
      * `keepOpen` is set. An action stored before a restart is returned
-     * without showing the screen again.
+     * without showing the screen again. An action is returned once, then
+     * cleared, so showing the same screen again waits for a new one:
+     * checkpoint what it decided before showing another.
      */
     show<K extends Action["kind"]>(
         session: FundingSession<unknown>,
@@ -51,7 +53,10 @@ export interface ScreenChannel<View, Action extends ScreenAction> {
             keepOpen?: boolean;
         },
     ): Promise<Extract<Action, { kind: K }> | undefined>;
-    /** Drop the session's keys. Done for you when the session ends. */
+    /**
+     * Drop the session's keys, and the routes it showed through this channel
+     * that still point at it. Done for you when the session ends.
+     */
     forget(intent: string): Promise<void>;
 }
 
@@ -81,7 +86,10 @@ async function write(storage: Storage, key: string, value: unknown): Promise<voi
     await call(storage.localStorage.write({ key, value: encodeJson(value) }), "localStorage.write");
 }
 
-/** Resolve with the first action of `kind` written under `key`, until `signal` fires. */
+/**
+ * Resolve with the first action of `kind` written under `key`, until `signal`
+ * fires. Rejects when the subscription fails or ends before one comes.
+ */
 function nextAction<Action extends ScreenAction>(
     storage: Storage,
     key: string,
@@ -90,6 +98,18 @@ function nextAction<Action extends ScreenAction>(
 ): Promise<Action> {
     return new Promise((resolve, reject) => {
         if (signal.aborted) return reject(new FundingAbortedError("waiting for a screen"));
+        let settled = false;
+        // The stream may answer while `subscribe` runs, before `subscription`
+        // is assigned, so unsubscribing waits a microtask, as `follow` does.
+        const finish = (outcome: () => void) => {
+            if (settled) return;
+            settled = true;
+            signal.removeEventListener("abort", onAbort);
+            queueMicrotask(() => subscription.unsubscribe());
+            outcome();
+        };
+        const onAbort = () => finish(() => reject(new FundingAbortedError("waiting for a screen")));
+        signal.addEventListener("abort", onAbort, { once: true });
         const subscription = storage.localStorage.subscribe({ request: { key } }).subscribe({
             next: ({ value }: { value?: HexString }) => {
                 if (value === undefined) return;
@@ -99,20 +119,12 @@ function nextAction<Action extends ScreenAction>(
                 } catch {
                     return;
                 }
-                if (action?.kind === kind) {
-                    subscription.unsubscribe();
-                    resolve(action);
-                }
+                if (action?.kind === kind) finish(() => resolve(action));
             },
+            error: (reason: unknown) => finish(() => reject(reason)),
+            complete: () =>
+                finish(() => reject(new Error(`the screen channel's ${key} stream ended`))),
         });
-        signal.addEventListener(
-            "abort",
-            () => {
-                subscription.unsubscribe();
-                reject(new FundingAbortedError("waiting for a screen"));
-            },
-            { once: true },
-        );
     });
 }
 
@@ -132,16 +144,31 @@ export function screenChannel<View, Action extends ScreenAction>(
     prefix: string,
     client?: Storage,
 ): ScreenChannel<View, Action> {
+    /** The routes each session showed, so `forget` can drop what still points at it. */
+    const routes = new Map<string, Set<string>>();
+    /** The sessions whose end drops their keys already. */
+    const cleaned = new WeakSet<FundingSession<unknown>>();
     const channel: ScreenChannel<View, Action> = {
         async show(session, route, view, kind, options) {
             const storage = storageOf(client, "screenChannel");
             type Wanted = Extract<Action, { kind: typeof kind }>;
             const key = actionKey(prefix, session.intent);
+            // An action is used once: clear it, so showing the same screen
+            // again waits for a new one.
+            const take = async (action: Action) => {
+                await call(storage.localStorage.clear({ key }), "localStorage.clear");
+                return action as Wanted;
+            };
             const stored = (await read(storage, key)) as Action | undefined;
-            if (stored?.kind === kind) return stored as Wanted;
+            if (stored?.kind === kind) return take(stored);
+            if (!cleaned.has(session)) {
+                cleaned.add(session);
+                session.onEnd(() => channel.forget(session.intent));
+            }
+            const shown = routes.get(session.intent) ?? new Set<string>();
+            routes.set(session.intent, shown.add(activeKey(prefix, route)));
             await write(storage, viewKey(prefix, session.intent), view);
             await write(storage, activeKey(prefix, route), session.intent);
-            session.onEnd(() => channel.forget(session.intent));
 
             const waiting = new AbortController();
             const stop = () => waiting.abort();
@@ -155,11 +182,12 @@ export function screenChannel<View, Action extends ScreenAction>(
                 ]);
                 if ("action" in first) {
                     frame.catch(() => {});
+                    const action = await take(first.action);
                     if (!options?.keepOpen) await session.closeFrame();
-                    return first.action;
+                    return action;
                 }
                 const late = (await read(storage, key)) as Action | undefined;
-                if (late?.kind === kind) return late as Wanted;
+                if (late?.kind === kind) return take(late);
                 return options?.onClosed?.(first.outcome);
             } finally {
                 session.signal.removeEventListener("abort", stop);
@@ -172,6 +200,13 @@ export function screenChannel<View, Action extends ScreenAction>(
             for (const key of [viewKey(prefix, intent), actionKey(prefix, intent)]) {
                 await call(storage.localStorage.clear({ key }), "localStorage.clear");
             }
+            // A route another session showed since points at that one: keep it.
+            for (const key of routes.get(intent) ?? []) {
+                if ((await read(storage, key)) === intent) {
+                    await call(storage.localStorage.clear({ key }), "localStorage.clear");
+                }
+            }
+            routes.delete(intent);
         },
     };
     return channel;

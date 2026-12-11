@@ -72,8 +72,10 @@ export interface FundingTiming {
     /** Tries of a report, save or call before the session restarts. Default 8. */
     retryAttempts: number;
     /**
-     * Tries of a payout report the core refuses until it has released the
-     * withdrawal, which follows the payment completing. Default 10.
+     * Tries of a payout report the core still refuses once the withdrawal's
+     * payment completed, after which the core is taken to have it already,
+     * as after a restart. Before the payment completes such a report waits
+     * for it, however long it takes. Default 10.
      */
     afterReleaseAttempts: number;
     /** Time `onQuote` has to answer; the core gives up at 10 s. Default 9 s. */
@@ -222,6 +224,13 @@ export interface SessionContext<S> {
     signal: AbortSignal;
 }
 
+/** What a session keeps in storage. */
+interface Stored<S> {
+    state: S;
+    journal: Journal;
+    cancel: SavedCancel | undefined;
+}
+
 /** What a session's open or accepted cancel offer is. */
 export type SessionCancel = CancelOffer & { state: "offered" | "accepted" };
 
@@ -253,8 +262,12 @@ export class FundingSession<S> {
     #state: S;
     #journal: Journal;
     #cancel: SavedCancel | undefined;
+    /** The last save queued; the next one starts once it ends. */
+    #saving: Promise<void> = Promise.resolve();
     #lastStep: FundingUpdate | undefined;
     #received = false;
+    /** The withdrawal's payment completed, so the core has released it. */
+    #released = false;
     readonly #onEnd = new Set<() => Promise<void> | void>();
     readonly #accounts = new Map<string, Promise<EntropyAccount>>();
 
@@ -357,25 +370,51 @@ export class FundingSession<S> {
      * {@link StorageFullError} when the storage is full.
      */
     async checkpoint(next: S | ((current: Readonly<S>) => S)): Promise<void> {
-        const state =
-            typeof next === "function" ? (next as (current: Readonly<S>) => S)(this.#state) : next;
-        await this.#save(state, this.#journal);
-        this.#state = state;
+        await this.#save((stored) => ({
+            ...stored,
+            state:
+                typeof next === "function"
+                    ? (next as (current: Readonly<S>) => S)(stored.state)
+                    : next,
+        }));
     }
 
-    async #save(state: S, journal: Journal, cancel = this.#cancel): Promise<void> {
-        const value = encodeEnvelope(this.#spec, state, journal, cancel);
-        await this.#retry(async () => {
-            try {
-                await call(
-                    this.#client.localStorage.write({ key: sessionStateKey(this.intent), value }),
-                    "localStorage.write",
-                );
-            } catch (error) {
-                if (hostErrorTag(error) === "Full") throw new StorageFullError({ cause: error });
-                throw error;
-            }
-        });
+    /**
+     * Store `change` applied to the stored fields, then apply it here. Saves
+     * run one at a time, and each builds what it writes from the fields as the
+     * saves before it left them, so a save that was called earlier but
+     * finishes later never writes back an older state, journal or cancel.
+     */
+    #save(change: (stored: Stored<S>) => Stored<S>): Promise<void> {
+        const run = async () => {
+            const next = change({
+                state: this.#state,
+                journal: this.#journal,
+                cancel: this.#cancel,
+            });
+            const value = encodeEnvelope(this.#spec, next.state, next.journal, next.cancel);
+            await this.#retry(async () => {
+                try {
+                    await call(
+                        this.#client.localStorage.write({
+                            key: sessionStateKey(this.intent),
+                            value,
+                        }),
+                        "localStorage.write",
+                    );
+                } catch (error) {
+                    if (hostErrorTag(error) === "Full")
+                        throw new StorageFullError({ cause: error });
+                    throw error;
+                }
+            });
+            this.#state = next.state;
+            this.#journal = next.journal;
+            this.#cancel = next.cancel;
+        };
+        const saved = this.#saving.then(run, run);
+        this.#saving = saved.catch(() => {});
+        return saved;
     }
 
     /** @internal Drop the session's stored state, once the core no longer serves it. */
@@ -386,10 +425,11 @@ export class FundingSession<S> {
         );
     }
 
-    async #journalStart(step: string, entry: JournalEntry): Promise<void> {
-        const journal = { ...this.#journal, [step]: entry };
-        await this.#save(this.#state, journal);
-        this.#journal = journal;
+    #journalStart(step: string, entry: JournalEntry): Promise<void> {
+        return this.#save((stored) => ({
+            ...stored,
+            journal: { [step]: entry, ...stored.journal },
+        }));
     }
 
     #retry<T>(
@@ -413,9 +453,11 @@ export class FundingSession<S> {
      * - transient failures are retried, then thrown so the session restarts;
      * - `NotFound` throws {@link SessionOverError}: the session ended;
      * - `OutOfOrder` on funds this session started counts as already
-     *   reported, on `Failed` once funds move as `"funds-moving"`, and on a
-     *   payout update is retried until the core has released the withdrawal;
-     *   any other refusal throws {@link ReportRefusedError}, a provider bug.
+     *   reported, and on `Failed` once funds move as `"funds-moving"`. A
+     *   payout update waits until the withdrawal's payment completes, so the
+     *   core has released it, then is tried again; refused still, it counts
+     *   as already reported. Any other refusal throws
+     *   {@link ReportRefusedError}, a provider bug.
      */
     report(update: FundingUpdate): Promise<ReportOutcome> {
         return this.#report(update, this.signal);
@@ -433,8 +475,9 @@ export class FundingSession<S> {
         if (coreHas(this.#lastStep, update)) return "already";
         const step = updateName(update);
         const afterRelease = isAfterRelease(update);
-        const attempts = afterRelease ? this.#timing.afterReleaseAttempts : 1;
-        for (let attempt = 1; ; attempt++) {
+        let wait = this.#timing.retryBaseMs;
+        let refusedOnceReleased = 0;
+        for (;;) {
             try {
                 await this.#retry(
                     () =>
@@ -456,11 +499,24 @@ export class FundingSession<S> {
                 if (tag !== "OutOfOrder") throw error;
                 const settled = this.#outOfOrder(update);
                 if (settled) return settled;
-                if (attempt >= attempts) {
-                    if (afterRelease) return "already";
-                    throw new ReportRefusedError("OutOfOrder", step);
+                if (!afterRelease) throw new ReportRefusedError("OutOfOrder", step);
+                if (!this.#released) {
+                    // The core takes it once it releases the withdrawal, which
+                    // follows the user's payment completing, however long
+                    // that takes: wait for the payment, then try again.
+                    if (await this.#paymentFinal(step, signal)) {
+                        wait = this.#timing.retryBaseMs;
+                        continue;
+                    }
+                } else {
+                    // Released, yet refused: the core may lag the payment a
+                    // little, else it has the update from before a restart,
+                    // or takes none after a payout or an accepted cancel.
+                    refusedOnceReleased += 1;
+                    if (refusedOnceReleased >= this.#timing.afterReleaseAttempts) return "already";
                 }
-                await sleep(this.#timing.retryBaseMs, signal);
+                await sleep(wait, signal);
+                wait = Math.min(wait * 2, this.#timing.retryMaxMs);
             }
         }
     }
@@ -476,7 +532,24 @@ export class FundingSession<S> {
         return undefined;
     }
 
+    /**
+     * Follow the withdrawal's payment, the last one this session requested,
+     * until it is final: `true` once it completed, so the core releases the
+     * withdrawal; `false` when the session requested none, so there is
+     * nothing to follow. Throws {@link ReportRefusedError} for `step` when
+     * the payment failed, as the withdrawal is then never released.
+     */
+    async #paymentFinal(step: string, signal: AbortSignal): Promise<boolean> {
+        const requests = Object.values(this.#journal).filter((entry) => entry.kind === "request");
+        const payment = requests.sort((a, b) => a.at - b.at).at(-1);
+        if (!payment) return false;
+        const outcome = await this.#followPayment(payment.id, signal);
+        if (outcome.tag === "Failed") throw new ReportRefusedError("OutOfOrder", step);
+        return true;
+    }
+
     #noteStored(update: FundingUpdate): void {
+        if (isAfterRelease(update)) this.#released = true;
         const rank = updateRank(update);
         const last = this.#lastStep === undefined ? undefined : updateRank(this.#lastStep);
         if (rank !== undefined && (last === undefined || rank >= last)) this.#lastStep = update;
@@ -597,7 +670,11 @@ export class FundingSession<S> {
         if (offer.fee < 0n || offer.refund < 0n) {
             throw new RangeError("a cancel offer's fee and refund cannot be negative");
         }
-        await this.#saveCancel({ state: "offered", ...offer });
+        const offered: SavedCancel = { state: "offered", ...offer };
+        // An offer the user accepted meanwhile stays accepted.
+        await this.#save((stored) =>
+            stored.cancel?.state === "accepted" ? stored : { ...stored, cancel: offered },
+        );
         return {
             tag: "Offer",
             value: {
@@ -641,19 +718,17 @@ export class FundingSession<S> {
         ) {
             return;
         }
-        await this.#saveCancel({ state: "accepted", fee: terms.fee, refund: terms.refund });
+        const accepted: SavedCancel = { state: "accepted", fee: terms.fee, refund: terms.refund };
+        await this.#save((stored) => ({ ...stored, cancel: accepted }));
     }
 
     /** @internal The user declined the open offer, or it lapsed. Returns whether one was open. */
     async markCancelDeclined(): Promise<boolean> {
         if (this.#cancel?.state !== "offered") return false;
-        await this.#saveCancel(undefined);
+        await this.#save((stored) =>
+            stored.cancel?.state === "offered" ? { ...stored, cancel: undefined } : stored,
+        );
         return true;
-    }
-
-    async #saveCancel(cancel: SavedCancel | undefined): Promise<void> {
-        await this.#save(this.#state, this.#journal, cancel);
-        this.#cancel = cancel;
     }
 
     /** End the session as `Failed`. `serveFunding` reports it when the session unwinds. */
@@ -810,7 +885,11 @@ export class FundingSession<S> {
 
     /** Follow a payment to `Completed`, `ClaimedPartially` or `Failed`. */
     followPayment(id: HexString): Promise<PaymentOutcome> {
-        return follow<HostPaymentStatusSubscribeItem, PaymentOutcome>(
+        return this.#followPayment(id, this.signal);
+    }
+
+    async #followPayment(id: HexString, signal: AbortSignal): Promise<PaymentOutcome> {
+        const outcome = await follow<HostPaymentStatusSubscribeItem, PaymentOutcome>(
             () => this.#client.payment.statusSubscribe({ request: { id } }),
             (status) => {
                 if (status.tag === "Completed") return { tag: "Completed" };
@@ -820,9 +899,12 @@ export class FundingSession<S> {
                 if (status.tag === "Failed") return { tag: "Failed", reason: status.value.reason };
                 return undefined;
             },
-            this.signal,
+            signal,
             this.#timing,
         );
+        // A withdrawal's payment that completed releases it.
+        if (outcome.tag !== "Failed" && this.direction === "Out") this.#released = true;
+        return outcome;
     }
 
     /**
@@ -861,12 +943,13 @@ export class FundingSession<S> {
         if (entry?.done) return entry.result as R;
         const id = await this.#start(step, "action");
         const result = await run(id);
-        const journal: Journal = {
-            ...this.#journal,
-            [step]: { ...(this.#journal[step] as JournalEntry), done: true, result },
-        };
-        await this.#save(this.#state, journal);
-        this.#journal = journal;
+        await this.#save((stored) => ({
+            ...stored,
+            journal: {
+                ...stored.journal,
+                [step]: { ...(stored.journal[step] as JournalEntry), done: true, result },
+            },
+        }));
         return result;
     }
 

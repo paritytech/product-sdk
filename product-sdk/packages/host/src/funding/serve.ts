@@ -105,6 +105,8 @@ export type CancelAnswer = { stop: true } | { offer: CancelOffer } | { refuse: s
 const DEFAULT_REFUSAL = "This payment can no longer be cancelled";
 /** What a cancel before money moved is answered with when `onCancel` keeps the session. */
 const NOT_STOPPED = "This payment cannot be stopped right now";
+/** What a cancel of a session the provider already finished is answered with. */
+const ALREADY_COMPLETE = "This payment is already complete";
 
 /** Context for answering one ask. */
 export interface QuoteContext {
@@ -157,9 +159,10 @@ interface Held<S> {
     ready?: Promise<Running<S>>;
     /** A run after a session stopped on an error. */
     restartTimer?: ReturnType<typeof setTimeout>;
-    /** `onAssigned` (or the cancel it settled) returned. */
-    finished: boolean;
 }
+
+/** How many finished sessions the worker remembers, to answer a late cancel for one. */
+const FINISHED_KEPT = 1_000;
 
 /** An error answer: the worker did not answer, so the core asks again later. */
 const unanswered = (reason: string) =>
@@ -219,6 +222,8 @@ export function serveFunding<S>(
     const held = new Map<string, Held<S>>();
     const running = new Map<string, Running<S>>();
     const restarts = new Map<string, number>();
+    /** Sessions the provider finished, oldest first, so a late cancel is answered without running them again. */
+    const finished = new Set<string>();
     let stopped = false;
     let resolveDone: () => void = () => {};
     const done = new Promise<void>((resolve) => {
@@ -228,10 +233,9 @@ export function serveFunding<S>(
     /** Load the session's state and run it, unless it runs already. */
     const start = (intent: string) => {
         const entry = held.get(intent);
-        if (stopped || !entry || entry.ready) return;
+        if (stopped || !entry || entry.ready || finished.has(intent)) return;
         if (entry.restartTimer !== undefined) clearTimeout(entry.restartTimer);
         entry.restartTimer = undefined;
-        entry.finished = false;
         const ready = (async (): Promise<Running<S>> => {
             const { value: saved } = await call(
                 client.localStorage.read({ key: sessionStateKey(intent) }),
@@ -272,6 +276,12 @@ export function serveFunding<S>(
     const runSession = async (run: Running<S>) => {
         try {
             await handlers.onAssigned(run.session);
+            // `onAssigned` swallowed the abort of a cancel: settle what the
+            // user accepted, or leave a stopped session as `settle` does.
+            if (run.cancelAccepted && !run.settlingCancel) return await settleCancel(run);
+            if (run.cancelRequested && run.controller.signal.aborted) {
+                return await release(run);
+            }
             await end(run);
         } catch (error) {
             await settle(run, error);
@@ -297,22 +307,30 @@ export function serveFunding<S>(
         }
     };
 
-    /** The session stopped running here; `finished` when the provider is done with it. */
-    const release = async (run: Running<S>, finished: boolean) => {
+    /** The session stopped running here. The core may hand it back. */
+    const release = async (run: Running<S>) => {
         const { intent } = run.session;
         running.delete(intent);
         restarts.delete(intent);
         const entry = held.get(intent);
-        if (entry) {
-            entry.ready = undefined;
-            entry.finished = finished;
-        }
+        if (entry) entry.ready = undefined;
         await run.session.runEndHooks();
     };
 
-    /** The provider is done with the session: drop its state, unless the core still needs it. */
+    /**
+     * The provider is done with the session: forget it but for its intent,
+     * so a late cancel is answered, and drop its state, unless the core
+     * still needs it.
+     */
     const end = async (run: Running<S>, keepState = false) => {
-        await release(run, true);
+        const { intent } = run.session;
+        await release(run);
+        held.delete(intent);
+        finished.add(intent);
+        if (finished.size > FINISHED_KEPT) {
+            const oldest = finished.values().next().value;
+            if (oldest !== undefined) finished.delete(oldest);
+        }
         if (keepState) return;
         await run.session.forgetState().catch((error: unknown) =>
             log.warn("dropping an ended session's state failed", {
@@ -356,7 +374,7 @@ export function serveFunding<S>(
             }
             // The worker answered `Stopped`, so the core ended the session as
             // cancelled. Its state stays, in case the core hands it back.
-            if (run.cancelRequested && aborted) return await release(run, false);
+            if (run.cancelRequested && aborted) return await release(run);
         } catch (reportError) {
             if (reportError instanceof SessionOverError) return await over(run);
             return restart(run, reportError);
@@ -414,28 +432,35 @@ export function serveFunding<S>(
 
     /**
      * The running session `intent` names, started now when it is held but
-     * not running, as a cancel may come for one that stopped or finished.
+     * not running, as a cancel may come for one that stopped on an error.
      * Waits a while for the assignment, which the core may hand over after
-     * the call. `undefined` when it does not run in time.
+     * the call. `"finished"` for a session the provider finished, which does
+     * not run again; `undefined` when it does not run in time.
      */
-    const runningOf = async (intent: string): Promise<Running<S> | undefined> => {
+    const runningOf = async (intent: string): Promise<Running<S> | "finished" | undefined> => {
         const deadline = Date.now() + timing.cancelWaitMs;
         for (;;) {
             if (stopped) return undefined;
+            if (finished.has(intent)) return "finished";
             const entry = held.get(intent);
             if (entry) {
                 start(intent);
                 const ready = entry.ready;
                 if (ready) {
-                    const left = deadline - Date.now();
-                    const timeout = new Promise<undefined>((resolve) =>
-                        setTimeout(() => resolve(undefined), Math.max(0, left)),
-                    );
+                    let timer: ReturnType<typeof setTimeout> | undefined;
+                    const timeout = new Promise<undefined>((resolve) => {
+                        timer = setTimeout(
+                            () => resolve(undefined),
+                            Math.max(0, deadline - Date.now()),
+                        );
+                    });
                     try {
                         const run = await Promise.race([ready, timeout]);
                         if (run) return run;
                     } catch {
                         // Loading failed; it runs again later.
+                    } finally {
+                        clearTimeout(timer);
                     }
                     return undefined;
                 }
@@ -494,6 +519,9 @@ export function serveFunding<S>(
         if (decision.tag === "Accepted") {
             if (run.cancelAccepted) return;
             await run.session.markCancelAccepted(decision.value);
+            // The core may pass the decision on again while the first is
+            // saving: only the first stops the session.
+            if (run.cancelAccepted) return;
             run.cancelAccepted = true;
             run.controller.abort();
             return;
@@ -539,17 +567,20 @@ export function serveFunding<S>(
         client.fundingProvider.onQuote(async ({ ask }, { signal }) => ok(await quote(ask, signal))),
         client.fundingProvider.onAssign(({ session: assignment }) => {
             if (stopped) return unanswered("the worker is stopping");
+            // A session the provider finished does not run again.
+            if (finished.has(assignment.intent)) return ok(undefined);
             const entry = held.get(assignment.intent);
             if (!entry) {
-                held.set(assignment.intent, { assignment, finished: false });
+                held.set(assignment.intent, { assignment });
                 start(assignment.intent);
-            } else if (!entry.ready && !entry.finished && entry.restartTimer === undefined) {
+            } else if (!entry.ready && entry.restartTimer === undefined) {
                 start(assignment.intent);
             }
             return ok(undefined);
         }),
         client.fundingProvider.onCancel(async ({ intent }) => {
             const run = await runningOf(intent);
+            if (run === "finished") return ok(refused(ALREADY_COMPLETE));
             if (!run) return unanswered(`session ${intent} is not running here`);
             try {
                 return ok(await answerCancel(run));
@@ -560,6 +591,8 @@ export function serveFunding<S>(
         }),
         client.fundingProvider.onSettleCancel(async ({ intent, decision }) => {
             const run = await runningOf(intent);
+            // Nothing is left to settle for a session the provider finished.
+            if (run === "finished") return ok(undefined);
             if (!run) return unanswered(`session ${intent} is not running here`);
             try {
                 await hearDecision(run, decision);
