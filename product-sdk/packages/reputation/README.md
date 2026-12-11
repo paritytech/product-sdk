@@ -106,6 +106,27 @@ if (!tallies.ok) throw tallies.error;
 ```
 
 `readHonourTallies` reads up to `MAX_HONOUR_TALLY_READ_IDS` (1000) subjects at one block in one storage request, through `individuality.query.Honour.Tally.getValues`, and returns them in the requested order. Votes are cast and cleared through the host's `honour.vote` and `honour.clear` calls, not this package.
+
+`readHonour` reads the scores and the up and down votes of many subjects at one block, one storage request per map, so a score and its counts come from the same state:
+
+```ts
+import { honourCountsMatchScore, readHonour } from "@parity/product-sdk-reputation";
+
+const read = await readHonour(peopleChain, ids);
+if (!read.ok) throw read.error;
+const { at, tallies, counts } = read.value;
+tallies.forEach((tally, i) => {
+    const votes = counts?.[i];
+    if (votes && honourCountsMatchScore(tally.score, votes)) {
+        console.log(tally.score, votes.up, votes.down);
+    }
+});
+```
+
+Votes are counted in `Honour.Counts`, which only People runtimes with vote counts keep. `counts` is `null`, not an error, when the runtime at `at` has no `Counts`, and while they may be incomplete there: at the block that sets new code, whose migrations run from the next block, and while a multi-block migration runs, since a backfill of `Counts` can span several blocks. The runtime keeps `score == up - down - 1` for each subject, unless it logged an error for a vote removed from a count of 0 or the score saturated at its bounds; `honourCountsMatchScore` checks it, and the values are returned as the chain holds them. `Counts` is read through `raw.individuality.getUnsafeApi()`, because generated descriptors predate it. `readHonourCounts` reads the counts alone. Both take up to `MAX_HONOUR_TALLY_READ_IDS` subjects, return entries in the order asked, read a missing entry as 0 and 0 with `hasStoredCounts: false`, and report `at` once.
+
+A `Counts` value that isn't two 32-bit unsigned integers fails the whole read with `ReputationDecodeError`, the scores included. To keep the scores in that case, read them in two calls at one block: `readHonourTallies`, then `readHonourCounts(peopleChain, ids, { at })` with the `at` of its entries.
+
 Attestation reads do not prove the author's personhood. The package does not
 provide a global vote history or a combined profile view.
 

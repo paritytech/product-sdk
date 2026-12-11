@@ -33,3 +33,14 @@ export {
     type ReadHonourTallyOptions,
     type SubjectId,
 } from "./honour.js";
+export {
+    honourCountsMatchScore,
+    readHonour,
+    readHonourCounts,
+    type HonourCounts,
+    type HonourCountsChain,
+    type HonourCountsPage,
+    type HonourReads,
+    type HonourReadsChain,
+    type HonourTallyEntry,
+} from "./honour-counts.js";
