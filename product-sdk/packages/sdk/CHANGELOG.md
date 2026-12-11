@@ -1,5 +1,57 @@
 # @parity/product-sdk
 
+## 0.50.0
+
+### Minor Changes
+
+- e2e4762: Re-pin the descriptors to the live runtime of `previewnet-asset-hub`, `previewnet-bulletin`, `previewnet-individuality`.
+  Refresh the stack copies of `previewnet` from their links.
+- a4d939c: `HonourSubject` covers three kinds of subject, matching the host's `honour.vote`:
+
+  - `{ tag: "DotNs", value: asProductId("chess.dot") }`: a product or a person by dotNS name. ID: `blake2b-256("honour/subject/dotns:" ++ name)`.
+  - `{ tag: "Tag", value: "rust" }`: a word anyone can vote on, shared by every product. ID: `blake2b-256("honour/subject/tag:" ++ tag)`.
+  - `{ tag: "Item", value: { scope: asProductId("market.dot"), id: "item-8f3a" } }`: something that belongs to a dotNS name, a product's or a person's. ID: `blake2b-256("honour/subject/item:" ++ scope ++ "/" ++ id)`.
+
+  The `Product` subject is replaced by `DotNs`, and its ID changes from the `honour/subject/product:` prefix to `honour/subject/dotns:`. To migrate, replace `tag: "Product"` with `tag: "DotNs"` and recompute any subject ID stored under the old prefix. `honourSubjectId` fails with `ReputationInputError` for a tag that is not 1 to 128 bytes of `a-z`, `0-9`, `-`, `_`, or an item ID that is not 1 to 128 bytes of `a-z`, `0-9`, `-`, `.`, `_`, `/`, since the host does not vote on such subjects.
+
+  On a stack with its own TLD, such as `paseo`, the host votes on a `.dot` name under that TLD, in a `DotNs` subject and in an item's `scope` alike, so a product there hashes `chess.paseo`, not `chess.dot`. The host refuses a name under any other TLD. `STACK_TLDS` from `@parity/product-sdk-descriptors/stacks` gives the TLD of each environment.
+
+- 114cb57: `SignerManager` no longer reconnects without end while the user is signed out of the host.
+
+  - `HostProvider` treats the host's status as whether the user is signed in. `onStatusChange` fires only when that changes, not for the status the host sends when the subscription opens. A sign-out also clears the accounts through `onAccountsChange`, and a sign-in fetches them again and reports them there.
+  - `SignerManager` no longer reconnects on a host status. On a sign-out it stays `connected` with no account, as when the app opens signed out, and aborts a running `onConnect`. On a sign-in it selects the account and fires `onConnect` again.
+  - An account list that arrives while the manager has none is now selected as on connect, for any provider.
+
+- 6d442ed: **Read and publish the avatar under a person's DotNS name, through `@parity/product-sdk/profile`.**
+
+  A profile is the `profile` text record on the deployment's content resolver: base64 of a SCALE `ProfileRecord` in the core's layout, so the avatar this module reads is the one hosts show. The avatar is a Bulletin CID, carried as its 32-byte digest, and a format: `png`, `jpeg`, `webp` or `gif`. Every other entry is kept as read when the record is rewritten.
+
+  - `getProfile(label, opts)` accepts a DNS label or a dotted lite username such as `alice.01`, and answers `Found`, `NoProfile` (clear a cached avatar) or `err` (keep it). `getProfileRecord` is the stored text and `decodeProfileRecord` the decoder alone. `loadAvatar` fetches the bytes through the host's preimage lookup and answers `Loaded` only if they hash to the CID and are an image in the declared format, otherwise `Missing`, `Mismatch`, `TooLarge`, `Rejected` or `Unreadable`, with `err` for a lookup that could not be made.
+  - A write is read, change, write back, in the core publisher's order. `profileAvatar(bytes)` builds the avatar from the bytes' digest and the format their header names, with no host call. `rewriteProfileRecord(live, { avatar })` sets the avatar, or clears it with `null`, and refuses a live text that is not a profile. `prepareSetProfile(label, text, opts)` is the `setText` call, sized by a dry-run as `opts.origin`, which the registry must authorise for the name. `submitAvatar(bytes, manager)` stores the bytes on Bulletin after the prepare and before the submit, and `verifyPublishedProfile` reads the record back once the write is included.
+
+  `ProfileError` reasons: `NotBase64`, `TooLarge`, `Malformed`, `InvalidEntry`, `Host`, `Timeout` for a host call whose deadline passed, which an avatar store may still outlive, and `Aborted` for an avatar lookup its signal ended. The identity module gains `resolveDotNsContentResolver`, `DOTNS_CONTENT_RESOLVER_KEY`, the `contentResolverAddress` option and the `Unauthorised` reason on `DotNsError`. `setDotNsRecord` now refuses an undecodable origin as `InvalidOrigin` before any call, as `prepareDotNsRegistration` already did.
+
+### Patch Changes
+
+- Updated dependencies [c4549a8]
+- Updated dependencies [a491a41]
+- Updated dependencies [e2e4762]
+- Updated dependencies [89b0232]
+- Updated dependencies [a4d939c]
+- Updated dependencies [114cb57]
+  - @parity/product-sdk-descriptors@0.17.0
+  - @parity/product-sdk-host@0.37.2
+  - @parity/product-sdk-reputation@0.3.0
+  - @parity/product-sdk-signer@0.18.0
+  - @parity/product-sdk-chain-client@0.14.2
+  - @parity/product-sdk-cloud-storage@0.14.2
+  - @parity/product-sdk-individuality@0.13.1
+  - @parity/product-sdk-nfts@0.5.1
+  - @parity/product-sdk-local-storage@0.3.31
+  - @parity/product-sdk-contracts@0.12.2
+  - @parity/product-sdk-keys@0.5.15
+  - @parity/product-sdk-tx@0.5.15
+
 ## 0.49.0
 
 ### Minor Changes
