@@ -9,33 +9,79 @@ export type SubjectId = `0x${string}`;
 
 /**
  * What an Honour vote is about, in the shape the host's `honour.vote` takes.
- * A product is identified by its normalized dotNS name, such as a product id
- * the host returned or `asProductId("chess.dot")`. The host votes on the
- * normalized id, so one in another form hashes to a subject without votes.
+ * - `DotNs`: a product or a person, by their dotNS name, such as `chess.dot` or `alice.dot`.
+ * - `Tag`: a word anyone can vote on, shared by every product, such as `rust`.
+ * - `Item`: something that belongs to `scope`, by the scope's own `id`, such as
+ *   item `item-8f3a` of `market.dot`.
+ *
+ * dotNS names are expected in the normalized form the host returns, such as
+ * `asProductId("chess.dot")`. A name in another form hashes to a subject without votes.
  */
-export type HonourSubject = { tag: "Product"; value: ProductId };
+export type HonourSubject =
+    | { tag: "DotNs"; value: ProductId }
+    | { tag: "Tag"; value: string }
+    | { tag: "Item"; value: { scope: ProductId; id: string } };
 
-const PRODUCT_PREFIX = "honour/subject/product:";
+const DOTNS_PREFIX = "honour/subject/dotns:";
+const TAG_PREFIX = "honour/subject/tag:";
+const ITEM_PREFIX = "honour/subject/item:";
+// ASCII only, so the character count is the byte count.
+const TAG_PATTERN = /^[a-z0-9_-]{1,128}$/;
+const ITEM_ID_PATTERN = /^[a-z0-9._/-]{1,128}$/;
 
 /** The most subject ids {@link readHonourTallies} reads in one call. */
 export const MAX_HONOUR_TALLY_READ_IDS = 1000;
 
 /**
- * The subject id the People chain keys scores by:
- * `blake2b-256("honour/subject/product:" ++ id)`.
+ * The subject id the People chain keys scores by, `blake2b-256` of:
+ * - `DotNs`: `"honour/subject/dotns:" ++ name`
+ * - `Tag`: `"honour/subject/tag:" ++ tag`
+ * - `Item`: `"honour/subject/item:" ++ scope ++ "/" ++ id`
+ *
+ * Fails with {@link ReputationInputError} for a tag or item id the host does
+ * not vote on: not 1 to 128 bytes, or with characters outside `a-z`, `0-9`,
+ * `-`, `_` (tag) or `a-z`, `0-9`, `-`, `.`, `_`, `/` (item id).
  */
 export function honourSubjectId(subject: HonourSubject): Result<SubjectId, ReputationError> {
     try {
-        const { tag, value } = subject;
-        if (tag !== "Product") {
-            const unknown: never = tag;
-            throw new ReputationInputError(`Unknown Honour subject kind: ${String(unknown)}`);
-        }
-        const id: SubjectId = `0x${bytesToHex(blake2b256(utf8ToBytes(PRODUCT_PREFIX + value)))}`;
-        return ok(id);
+        return ok(hashSubject(buildSubjectPreimage(subject)));
     } catch (cause) {
         return err(normalizeError(cause, ReputationError));
     }
+}
+
+function buildSubjectPreimage(subject: HonourSubject): string {
+    const kind: string = subject.tag;
+    switch (subject.tag) {
+        case "DotNs":
+            return DOTNS_PREFIX + subject.value;
+        case "Tag":
+            checkSubjectText(subject.value, TAG_PATTERN, "Honour tag", "a-z, 0-9, -, _");
+            return TAG_PREFIX + subject.value;
+        case "Item": {
+            const { scope, id } = subject.value;
+            checkSubjectText(id, ITEM_ID_PATTERN, "Honour item id", "a-z, 0-9, -, ., _, /");
+            return `${ITEM_PREFIX}${scope}/${id}`;
+        }
+        default: {
+            const unknown: never = subject;
+            throw new ReputationInputError(`Unknown Honour subject kind: ${kind}`, {
+                cause: unknown,
+            });
+        }
+    }
+}
+
+function checkSubjectText(text: string, pattern: RegExp, label: string, charset: string): void {
+    if (!pattern.test(text)) {
+        throw new ReputationInputError(
+            `${label} must be 1 to 128 bytes of ${charset}: ${JSON.stringify(text)}`,
+        );
+    }
+}
+
+function hashSubject(preimage: string): SubjectId {
+    return `0x${bytesToHex(blake2b256(utf8ToBytes(preimage)))}`;
 }
 
 export interface HonourSnapshot {
