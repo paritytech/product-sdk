@@ -37,7 +37,7 @@ The core calls the worker, and awaits one answer to each call:
 |---|---|
 | `quote` | `onQuote(ask)` |
 | `assign` | `onAssigned(session)`, once the session's state is loaded |
-| `cancel` | `session.cancellable` decides: `onCancel` before money moved, `onCancelRequest` after |
+| `cancel` | `onCancel` in any phase; without its full answer, stop before money moved and `onCancelRequest` after |
 | `settleCancel` | `onCancelAccepted` on `Accepted`, `onCancelDeclined` on `Declined` |
 
 The worker calls the core to `report` progress and to `presentFrame` / `closeFrame` its screens, and the
@@ -108,7 +108,9 @@ The state lives in the worker's own host storage, under `sessionStateKey(intent)
 (`product-sdk:funding-provider:session:<intent>`); keep your own keys out of that prefix. It is JSON with
 bigints kept as they are, inside a versioned envelope. Bump `version` on an incompatible change and give
 `migrate`; anything unreadable starts the session from `initial`, but the journal survives, so funds still
-never move twice. A full storage throws `StorageFullError`.
+never move twice. A full storage throws `StorageFullError`. The state is dropped once the session ends;
+it stays while the core may still hand the session back (a cancel answered `Stopped`, or a failure the core
+refused because funds are moving).
 
 ## Reports
 
@@ -139,13 +141,23 @@ How a session ends:
 | user cancel before money moved | answered `Stopped`; the core ends it `Failed { Cancelled }` |
 | user accepts a cancel offer | `onAssigned` is stopped and `onCancelAccepted` settles the cancel |
 | any other throw | logged, and the session runs again after a doubling wait |
+| `maxRestarts` throws in a row (default 6) | if no money moved: reported `Failed { Other { code: "provider_stuck" } }` (`PROVIDER_STUCK`); if it did, it keeps running again |
 
 ## Cancelling
 
-Before money moved (`session.cancellable`: nothing started, and the user's payment not reported received)
-a cancel stops the session by default: `session.signal` aborts and the core ends it as cancelled. `onCancel`
-can keep it going, which refuses; a second cancel from the user ends it anyway. Pass `session.signal` to
-everything that waits, so a cancel unwinds at once.
+Before money moved (`session.cancellable`: nothing started, the user's payment not reported received, and
+not marked seen) a cancel stops the session by default: `session.signal` aborts and the core ends it as
+cancelled. Pass `session.signal` to everything that waits, so a cancel unwinds at once.
+
+Money often moves on the provider's own rail before the provider can report it received: the user
+confirmed a card or bank payment on its screen, or part of a crypto deposit landed. Call
+`await session.markPaymentSeen()` then; it is saved before it returns, and from then on a cancel no longer
+stops the session.
+
+`onCancel` answers a cancel in any phase, in full: `{ stop: true }` (only while `session.cancellable`),
+`{ offer: { fee, refund, expiresAt? } }`, or `{ refuse: "your own words" }`. A boolean is shorthand while
+cancellable (`true` stops, `false` refuses; a second cancel from the user ends the session anyway); once
+money moved, a boolean or no `onCancel` leaves the answer to `onCancelRequest`.
 
 After money moved a cancel is a request, and only the provider can end the session:
 
@@ -169,8 +181,10 @@ async onCancelAccepted(session) {
   Anything else counts as a refusal.
 - A declined or lapsed offer calls `onCancelDeclined` and `onAssigned` carries on. While an offer is open,
   call `await session.untilCancelDecided()` before the step the cancel would undo, the credit or the payout:
-  it returns once the offer is gone and throws when the user accepted. A payout that lands first wins: the
-  session ends paid out.
+  it returns once the core passes on that the user declined it or that it lapsed, and throws when the user
+  accepted. The core decides lapsing, so it waits past `expiresAt` until the core says so, and a saved offer
+  is made again unchanged when the core asks again. A payout that lands first wins: the session ends paid
+  out.
 - With no `onCancelRequest` every cancel after money moved is refused. The core refuses a cancel of a
   top-up whose credit started; the provider is not asked.
 - The offer and an acceptance are saved with the session, and the core repeats an unanswered cancel and an
@@ -230,7 +244,9 @@ their reference in `extra`.
   the user made; the host shows the session's progress instead.
 - `screenChannel(prefix)` lets an App screen hand the user's choice back to the worker through host
   storage: the worker `show`s a view and waits for an action of a kind; the App reads it with
-  `screenSession(prefix, route)` and answers with `submitScreenAction(prefix, intent, action)`.
+  `screenSession(prefix, route)` and answers with `submitScreenAction(prefix, intent, action)`. `show`
+  closes the frame once the action comes back, so the host shows the session's progress; pass
+  `keepOpen: true` to leave it open.
 
 ## Icons
 
@@ -278,7 +294,8 @@ start under a different id than without a crash, or if a report is refused `NotS
 step names as `updateName` gives them. Pass `drive` to act as the user during every run, such as cancelling
 once the withdrawal is released and accepting the offer with `host.cancel(intent)` and
 `host.confirmCancel(intent, true)`. Use `createFakeFundingHost` directly for anything else: asks, cancels,
-frames, faults.
+frames, faults. `frame: () => "open"` keeps a frame open until `closeFrame`, and `lapseOffers: false`
+leaves an offer open past its expiry until `confirmCancel` finds it lapsed.
 
 ## Not in this module
 
