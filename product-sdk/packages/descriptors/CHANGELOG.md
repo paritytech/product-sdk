@@ -1,5 +1,17 @@
 # @parity/product-sdk-descriptors
 
+## 0.17.0
+
+### Minor Changes
+
+- e2e4762: Re-pin the descriptors to the live runtime of `previewnet-asset-hub`, `previewnet-bulletin`, `previewnet-individuality`.
+  Refresh the stack copies of `previewnet` from their links.
+
+### Patch Changes
+
+- c4549a8: Refresh the stack copies of `previewnet` from their links.
+- a491a41: Refresh the stack copies of `polkadot`, `previewnet` from their links.
+
 ## 0.16.0
 
 ### Minor Changes
