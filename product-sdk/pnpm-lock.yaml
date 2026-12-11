@@ -831,6 +831,31 @@ importers:
         specifier: ^3.0.0
         version: 3.2.6(@types/node@22.19.17)
 
+  packages/merchant:
+    dependencies:
+      '@noble/ciphers':
+        specifier: ^1.2.1
+        version: 1.3.0
+      '@noble/curves':
+        specifier: ^1.8.0
+        version: 1.9.7
+      '@parity/product-sdk-crypto':
+        specifier: workspace:*
+        version: link:../crypto
+      '@polkadot-api/substrate-bindings':
+        specifier: 'catalog:'
+        version: 0.21.2
+    devDependencies:
+      tsup:
+        specifier: 'catalog:'
+        version: 8.5.1(postcss@8.5.15)(typescript@5.9.3)
+      typescript:
+        specifier: 'catalog:'
+        version: 5.9.3
+      vitest:
+        specifier: 'catalog:'
+        version: 3.2.6(@types/node@26.6.5)
+
   packages/nfts:
     dependencies:
       '@parity/product-sdk-errors':
@@ -981,6 +1006,9 @@ importers:
       '@parity/product-sdk-logger':
         specifier: workspace:*
         version: link:../logger
+      '@parity/product-sdk-merchant':
+        specifier: workspace:*
+        version: link:../merchant
       '@parity/product-sdk-nfts':
         specifier: workspace:*
         version: link:../nfts
