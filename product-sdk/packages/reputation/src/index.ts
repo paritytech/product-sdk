@@ -24,26 +24,17 @@ export {
 export {
     honourSubjectId,
     MAX_HONOUR_TALLY_READ_IDS,
+    readHonour,
     readHonourTallies,
     readHonourTally,
     type HonourChain,
-    type HonourTalliesChain,
-    type HonourTypedChain,
-    type HonourTypedTalliesChain,
-    type HonourSubject,
+    type HonourScore,
+    type HonourScores,
     type HonourSnapshot,
+    type HonourSubject,
+    type HonourTalliesChain,
     type HonourTally,
+    type ReadHonourOptions,
     type ReadHonourTallyOptions,
     type SubjectId,
 } from "./honour.js";
-export {
-    readHonour,
-    readHonourCounts,
-    type HonourCounts,
-    type HonourCountsChain,
-    type HonourCountsPage,
-    type HonourReads,
-    type HonourReadsChain,
-    type HonourTallyEntry,
-} from "./honour-counts.js";
-export type { HonourUntypedChain } from "./honour-storage.js";

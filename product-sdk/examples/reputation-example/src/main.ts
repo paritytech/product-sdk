@@ -10,7 +10,7 @@ import {
     ATTESTATION_SERVICE_ABI,
     SCHEMA_REGISTRY_ABI,
     createAttestationClient,
-    readHonourTally,
+    readHonour,
     type SubjectId,
 } from "@parity/product-sdk-reputation";
 import type { Result } from "@parity/result";
@@ -202,33 +202,40 @@ async function main(): Promise<void> {
     unwrap(await attestations.prepareRevocation({ schemaId: SCHEMA_ID, id }, { origin: ORIGIN }));
     console.log("Prepared attestation and revocation calls. No transaction submitted.");
 
-    const tally = unwrap(
-        await readHonourTally(
-            {
-                individuality: {
+    // A People chain stub on a runtime that counts votes (individuality-community#299).
+    // A live app passes its People chain client, whose raw client is polkadot-api 3.
+    const peopleChain = {
+        raw: {
+            individuality: {
+                getFinalizedBlock: async () => ({ hash: BLOCK_HASH, number: 100 }),
+                getUnsafeApi: () => ({
+                    getStaticApis: async () => ({
+                        compat: { query: { Honour: { Counts: { isCompatible: () => true } } } },
+                    }),
                     query: {
                         Honour: {
-                            Tally: {
-                                async getValue(subjectId, options) {
-                                    assert.equal(subjectId, SUBJECT);
+                            Counts: {
+                                async getValues(keys: [string][], options: { at: string }) {
+                                    assert.deepEqual(keys, [[SUBJECT]]);
                                     assert.equal(options.at, BLOCK_HASH);
-                                    return 3;
+                                    return [{ up: 5, down: 1 }];
                                 },
                             },
                         },
                     },
-                },
-                raw: {
-                    individuality: {
-                        getFinalizedBlock: async () => ({ hash: BLOCK_HASH, number: 100 }),
-                    },
-                },
+                }),
+                // pallet-honour's storage version 2: every vote is counted.
+                rawQuery: async () => "0x0200",
             },
-            SUBJECT,
-        ),
+        },
+    };
+    const honour = unwrap(await readHonour(peopleChain, [SUBJECT]));
+    const [{ score, votes }] = honour.scores;
+    assert.equal(score, 3);
+    assert.deepEqual(votes, { up: 5, down: 1 });
+    console.log(
+        `Honour score ${score} (${votes?.up} up, ${votes?.down} down) at block ${honour.at.blockNumber} (offline fixture).`,
     );
-    assert.equal(tally.score, 3);
-    console.log(`Honour score ${tally.score} at block ${tally.at.blockNumber} (offline fixture).`);
 }
 
 main().catch((error) => {
