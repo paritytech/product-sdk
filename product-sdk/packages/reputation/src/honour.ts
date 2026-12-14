@@ -4,6 +4,14 @@ import { blake2b256, bytesToHex, utf8ToBytes } from "@parity/product-sdk-utils";
 import { err, normalizeError, ok, type Result } from "@parity/result";
 import type { ProductId } from "@parity/truapi";
 import { ReputationDecodeError, ReputationError, ReputationInputError } from "./errors.js";
+import {
+    abortable,
+    readHonourStorage,
+    type ScoreEntry,
+    toScore,
+    type HonourUntypedChain,
+    untypedClient,
+} from "./honour-storage.js";
 
 export type SubjectId = `0x${string}`;
 
@@ -98,7 +106,13 @@ export interface FinalizedBlocks {
     };
 }
 
-export interface HonourChain extends FinalizedBlocks {
+/**
+ * A client whose generated descriptors list `Honour.Tally`, read typed: the
+ * shape `HonourChain` had in 0.3.0. It reads only runtimes that keep `Tally`;
+ * a client with `raw.individuality.getUnsafeApi` and `rawQuery` reads runtimes
+ * that count votes too.
+ */
+export interface HonourTypedChain extends FinalizedBlocks {
     individuality: {
         query: {
             Honour: {
@@ -113,8 +127,8 @@ export interface HonourChain extends FinalizedBlocks {
     };
 }
 
-/** The part of a People chain client that {@link readHonourTallies} uses. */
-export interface HonourTalliesChain extends FinalizedBlocks {
+/** {@link HonourTypedChain} for a page of subjects: the shape `HonourTalliesChain` had in 0.3.0. */
+export interface HonourTypedTalliesChain extends FinalizedBlocks {
     individuality: {
         query: {
             Honour: {
@@ -129,6 +143,15 @@ export interface HonourTalliesChain extends FinalizedBlocks {
     };
 }
 
+/**
+ * The part of a People chain client that {@link readHonourTally} uses. A
+ * chain client fits: its `raw.individuality` reads every runtime, untyped.
+ */
+export type HonourChain = HonourUntypedChain | HonourTypedChain;
+
+/** The part of a People chain client that {@link readHonourTallies} uses. */
+export type HonourTalliesChain = HonourUntypedChain | HonourTypedTalliesChain;
+
 export interface ReadHonourTallyOptions {
     at?: "finalized" | HonourSnapshot;
     signal?: AbortSignal;
@@ -137,32 +160,47 @@ export interface ReadHonourTallyOptions {
 export interface HonourTally {
     subjectId: SubjectId;
     score: number;
+    /**
+     * Whether the chain holds an entry for the subject: its `Honour.Tally`
+     * entry, or its `Honour.Counts` entry on a runtime that counts votes. A
+     * missing entry has the default score, -1.
+     */
     hasStoredTally: boolean;
     at: HonourSnapshot;
 }
 
 const HASH_32 = /^0x[0-9a-fA-F]{64}$/;
-const I32_MIN = -2_147_483_648;
-const I32_MAX = 2_147_483_647;
 
-/** Read the tally at one block. A missing entry has the pallet's default score, -1. */
+/**
+ * Read a subject's score at one block. See {@link readHonourTallies} for
+ * where it comes from on each runtime.
+ */
 export async function readHonourTally(
     chain: HonourChain,
     subjectId: SubjectId,
     options: ReadHonourTallyOptions = {},
 ): Promise<Result<HonourTally, ReputationError>> {
     const read = await readTallies(chain, [subjectId], options, (at, signal) =>
-        chain.individuality.query.Honour.Tally.getValue(subjectId, { at, signal }).then((score) => [
-            score,
-        ]),
+        (chain as HonourTypedChain).individuality.query.Honour.Tally.getValue(subjectId, {
+            at,
+            signal,
+        }).then((score) => [score]),
     );
     return read.ok ? ok(read.value[0]) : read;
 }
 
 /**
- * Read the tallies of `subjectIds`, at most {@link MAX_HONOUR_TALLY_READ_IDS},
- * at one block in one storage request, in their order. A missing entry has the
- * pallet's default score, -1.
+ * Read the scores of `subjectIds`, at most {@link MAX_HONOUR_TALLY_READ_IDS},
+ * at one block, in their order. A subject without an entry has the pallet's
+ * default score, -1.
+ *
+ * The runtime's metadata at that block decides where a score comes from. A
+ * runtime that keeps `Honour.Tally` stores it there. A runtime that counts
+ * votes in `Honour.Counts` instead derives it as `up - down - 1`, saturating
+ * at the bounds of an i32. Until pallet-honour has counted the votes of the
+ * upgrade to such a runtime into `Counts` (its storage version reaches 2), the
+ * scores fail with {@link ReputationUnavailableError}: at the block that sets
+ * the new code, and while its counting migration runs.
  */
 export async function readHonourTallies(
     chain: HonourTalliesChain,
@@ -170,19 +208,22 @@ export async function readHonourTallies(
     options: ReadHonourTallyOptions = {},
 ): Promise<Result<HonourTally[], ReputationError>> {
     return readTallies(chain, subjectIds, options, (at, signal) =>
-        chain.individuality.query.Honour.Tally.getValues(
+        (chain as HonourTypedTalliesChain).individuality.query.Honour.Tally.getValues(
             subjectIds.map((subjectId) => [subjectId]),
             { at, signal },
         ),
     );
 }
 
-/** The tallies `query` answers for `subjectIds` at the snapshot `options` picks. */
+/**
+ * The scores of `subjectIds` at the snapshot `options` picks: read untyped
+ * when the client allows it, or through `typedQuery` from `Honour.Tally`.
+ */
 async function readTallies(
     chain: FinalizedBlocks,
     subjectIds: SubjectId[],
     options: ReadHonourTallyOptions,
-    query: (at: string, signal?: AbortSignal) => Promise<unknown[]>,
+    typedQuery: (at: string, signal?: AbortSignal) => Promise<unknown[]>,
 ): Promise<Result<HonourTally[], ReputationError>> {
     try {
         if (!Array.isArray(subjectIds) || subjectIds.length > MAX_HONOUR_TALLY_READ_IDS) {
@@ -200,17 +241,45 @@ async function readTallies(
                 ? await readFinalizedSnapshot(chain, signal)
                 : checkSnapshot(at);
         signal?.throwIfAborted();
-        const rawScores = await abortable(query(snapshot.blockHash, signal), signal);
-        signal?.throwIfAborted();
-        if (!Array.isArray(rawScores) || rawScores.length !== subjectIds.length) {
-            throw new ReputationDecodeError("Honour tally read must return one score per subject");
+        const client = untypedClient(chain);
+        const untyped = client
+            ? await readHonourStorage(client, subjectIds, snapshot, signal, {
+                  scores: true,
+                  counts: false,
+              })
+            : undefined;
+        let scores: ScoreEntry[];
+        if (untyped) {
+            scores = untyped.scores as ScoreEntry[];
+        } else if (hasTypedTally(chain)) {
+            scores = typedScores(
+                subjectIds,
+                await abortable(typedQuery(snapshot.blockHash, signal), signal),
+            );
+        } else {
+            throw new ReputationInputError(
+                "The chain client reads Honour neither untyped, through a polkadot-api 3 raw client, nor through individuality.query.Honour.Tally",
+            );
         }
-        return ok(
-            subjectIds.map((subjectId, index) => toTally(subjectId, rawScores[index], snapshot)),
-        );
+        signal?.throwIfAborted();
+        return ok(scores.map((score) => ({ ...score, at: snapshot })));
     } catch (cause) {
         return err(normalizeError(cause, ReputationError));
     }
+}
+
+function hasTypedTally(chain: object): boolean {
+    const { individuality } = chain as {
+        individuality?: { query?: { Honour?: { Tally?: unknown } } };
+    };
+    return individuality?.query?.Honour?.Tally != null;
+}
+
+function typedScores(subjectIds: SubjectId[], rawScores: unknown): ScoreEntry[] {
+    if (!Array.isArray(rawScores) || rawScores.length !== subjectIds.length) {
+        throw new ReputationDecodeError("Honour tally read must return one score per subject");
+    }
+    return subjectIds.map((subjectId, index) => toScore(subjectId, rawScores[index]));
 }
 
 export function checkSubjectId(subjectId: SubjectId): void {
@@ -238,28 +307,6 @@ export function checkSnapshot(at: HonourSnapshot): HonourSnapshot {
     return { ...at };
 }
 
-export function toTally(
-    subjectId: SubjectId,
-    rawScore: unknown,
-    snapshot: HonourSnapshot,
-): HonourTally {
-    if (
-        rawScore !== undefined &&
-        (typeof rawScore !== "number" ||
-            !Number.isInteger(rawScore) ||
-            rawScore < I32_MIN ||
-            rawScore > I32_MAX)
-    ) {
-        throw new ReputationDecodeError("Honour tally must be a signed 32-bit integer");
-    }
-    return {
-        subjectId,
-        score: rawScore === undefined ? -1 : rawScore,
-        hasStoredTally: rawScore !== undefined,
-        at: snapshot,
-    };
-}
-
 function validSnapshot(value: unknown): value is HonourSnapshot {
     if (typeof value !== "object" || value === null) return false;
     const snapshot = value as HonourSnapshot;
@@ -269,27 +316,4 @@ function validSnapshot(value: unknown): value is HonourSnapshot {
         Number.isSafeInteger(snapshot.blockNumber) &&
         snapshot.blockNumber >= 0
     );
-}
-
-// The finalized-block API has no signal argument. Stop waiting when the caller aborts.
-export function abortable<T>(operation: Promise<T>, signal?: AbortSignal): Promise<T> {
-    if (!signal) return operation;
-    return new Promise((resolve, reject) => {
-        const onAbort = () => {
-            signal.removeEventListener("abort", onAbort);
-            reject(signal.reason);
-        };
-        signal.addEventListener("abort", onAbort, { once: true });
-        operation.then(
-            (value) => {
-                signal.removeEventListener("abort", onAbort);
-                resolve(value);
-            },
-            (cause) => {
-                signal.removeEventListener("abort", onAbort);
-                reject(cause);
-            },
-        );
-        if (signal.aborted) onAbort();
-    });
 }

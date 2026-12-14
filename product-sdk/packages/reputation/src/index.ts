@@ -19,6 +19,7 @@ export {
     ReputationError,
     ReputationInputError,
     ReputationQueryError,
+    ReputationUnavailableError,
 } from "./errors.js";
 export {
     honourSubjectId,
@@ -27,6 +28,8 @@ export {
     readHonourTally,
     type HonourChain,
     type HonourTalliesChain,
+    type HonourTypedChain,
+    type HonourTypedTalliesChain,
     type HonourSubject,
     type HonourSnapshot,
     type HonourTally,
@@ -34,7 +37,6 @@ export {
     type SubjectId,
 } from "./honour.js";
 export {
-    honourCountsMatchScore,
     readHonour,
     readHonourCounts,
     type HonourCounts,
@@ -44,3 +46,4 @@ export {
     type HonourReadsChain,
     type HonourTallyEntry,
 } from "./honour-counts.js";
+export type { HonourUntypedChain } from "./honour-storage.js";

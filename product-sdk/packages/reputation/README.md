@@ -1,7 +1,7 @@
 # @parity/product-sdk-reputation
 
 Create, read, and revoke attestations through the AttestationService contracts.
-Read Honour tallies from a connected People chain.
+Read Honour scores and vote counts from a connected People chain.
 
 The caller supplies the chains, contract addresses, schema IDs, and recipient IDs.
 The package does not resolve names or classify recipients as people or apps.
@@ -72,11 +72,29 @@ if (!tally.ok) throw tally.error;
 console.log(tally.value.score, tally.value.at);
 ```
 
-`peopleChain` supplies `individuality.query.Honour.Tally.getValue` and
-`raw.individuality.getFinalizedBlock`. Each read pins one finalized block and
-reports its hash and number. You can pass a snapshot through `options.at` and an
-abort signal through `options.signal`. An absent tally has the pallet default
-score of -1. `hasStoredTally` distinguishes absence from a stored -1.
+`peopleChain` is a People chain client. Its `raw.individuality` client reads
+Honour untyped, through `getUnsafeApi()` and `rawQuery`, because generated
+descriptors follow the live runtimes and may list a map the runtime at the read's
+block does not keep. A client without them, or whose untyped api reports no metadata
+compatibility, must supply `individuality.query.Honour.Tally` and can read only
+runtimes that keep `Tally`.
+Each read pins one finalized block and reports its hash and number. You can pass
+a snapshot through `options.at` and an abort signal through `options.signal`.
+
+Where a score comes from depends on the runtime at that block:
+
+- A runtime that keeps `Honour.Tally` stores each subject's score there.
+- A runtime that counts votes in `Honour.Counts` instead derives the score as
+  `up - down - 1`, saturating at the bounds of an i32, as pallet-honour does.
+- Until pallet-honour has counted the votes of the upgrade to such a runtime
+  into `Counts`, which it marks with storage version 2, the read fails with
+  `ReputationUnavailableError`: at the block that sets the new code, and while
+  its counting migration runs. Read again once the migration has run.
+
+A subject without an entry has the default score of -1. `hasStoredTally` says
+whether the chain holds an entry for the subject, a tally or vote counts, so it
+distinguishes absence from a stored -1. A subject with as many up as down votes
+keeps its `Counts` entry, at -1.
 
 `honourSubjectId` computes a subject's ID the same way the host does before it votes. A subject is one of:
 
@@ -105,27 +123,23 @@ const tallies = await readHonourTallies(peopleChain, ids);
 if (!tallies.ok) throw tallies.error;
 ```
 
-`readHonourTallies` reads up to `MAX_HONOUR_TALLY_READ_IDS` (1000) subjects at one block in one storage request, through `individuality.query.Honour.Tally.getValues`, and returns them in the requested order. Votes are cast and cleared through the host's `honour.vote` and `honour.clear` calls, not this package.
+`readHonourTallies` reads up to `MAX_HONOUR_TALLY_READ_IDS` (1000) subjects at one block in one storage request for the map, plus one for pallet-honour's storage version on a runtime that counts votes, and returns them in the requested order. Votes are cast and cleared through the host's `honour.vote` and `honour.clear` calls, not this package.
 
-`readHonour` reads the scores and the up and down votes of many subjects at one block, one storage request per map, so a score and its counts come from the same state:
+`readHonour` reads the scores and the up and down votes of many subjects at one block, so a score and its counts come from the same state:
 
 ```ts
-import { honourCountsMatchScore, readHonour } from "@parity/product-sdk-reputation";
+import { readHonour } from "@parity/product-sdk-reputation";
 
 const read = await readHonour(peopleChain, ids);
 if (!read.ok) throw read.error;
 const { at, tallies, counts } = read.value;
 tallies.forEach((tally, i) => {
     const votes = counts?.[i];
-    if (votes && honourCountsMatchScore(tally.score, votes)) {
-        console.log(tally.score, votes.up, votes.down);
-    }
+    console.log(tally.score, votes ? `${votes.up} up, ${votes.down} down` : "no counts");
 });
 ```
 
-Votes are counted in `Honour.Counts`, which only People runtimes with vote counts keep. `counts` is `null`, not an error, when the runtime at `at` has no `Counts`, and while they may be incomplete there: at the block that sets new code, whose migrations run from the next block, and while a multi-block migration runs, since a backfill of `Counts` can span several blocks. The runtime keeps `score == up - down - 1` for each subject, unless it logged an error for a vote removed from a count of 0 or the score saturated at its bounds; `honourCountsMatchScore` checks it, and the values are returned as the chain holds them. `Counts` is read through `raw.individuality.getUnsafeApi()`, because generated descriptors predate it. `readHonourCounts` reads the counts alone. Both take up to `MAX_HONOUR_TALLY_READ_IDS` subjects, return entries in the order asked, read a missing entry as 0 and 0 with `hasStoredCounts: false`, and report `at` once.
-
-A `Counts` value that isn't two 32-bit unsigned integers fails the whole read with `ReputationDecodeError`, the scores included. To keep the scores in that case, read them in two calls at one block: `readHonourTallies`, then `readHonourCounts(peopleChain, ids, { at })` with the `at` of its entries.
+On a runtime that counts votes, each score is derived from the counts `readHonour` returns, read once for both. On a runtime that keeps `Honour.Tally`, the scores come from `Tally` and `counts` is `null`, an answer and not an error. While pallet-honour counts the votes of an upgrade, `readHonour` fails with `ReputationUnavailableError`, as the score reads do. `readHonourCounts` reads the counts alone, and answers `counts: null` on a runtime without `Counts` and until every vote is counted into it. Both take up to `MAX_HONOUR_TALLY_READ_IDS` subjects, return entries in the order asked, read a missing entry as 0 and 0 with `hasStoredCounts: false`, and report `at` once. A `Counts` value that isn't two 32-bit unsigned integers fails the whole read with `ReputationDecodeError`.
 
 Attestation reads do not prove the author's personhood. The package does not
 provide a global vote history or a combined profile view.

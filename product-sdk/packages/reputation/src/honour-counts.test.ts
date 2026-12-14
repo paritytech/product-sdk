@@ -3,13 +3,14 @@
 import { unwrapErr, unwrapOk } from "@parity/result";
 import { CompatibilityLevel } from "polkadot-api";
 import { describe, expect, it, vi } from "vitest";
-import { ReputationDecodeError, ReputationInputError } from "./errors.js";
 import {
-    honourCountsMatchScore,
-    readHonour,
-    readHonourCounts,
-    type HonourReadsChain,
-} from "./honour-counts.js";
+    ReputationDecodeError,
+    ReputationError,
+    ReputationInputError,
+    ReputationUnavailableError,
+} from "./errors.js";
+import { readHonour, readHonourCounts, type HonourReadsChain } from "./honour-counts.js";
+import { HONOUR_STORAGE_VERSION_KEY } from "./honour-storage.js";
 import { type HonourSnapshot, MAX_HONOUR_TALLY_READ_IDS, type SubjectId } from "./honour.js";
 
 const A: SubjectId = `0x${"ab".repeat(32)}`;
@@ -17,20 +18,25 @@ const B: SubjectId = `0x${"cd".repeat(32)}`;
 const BLOCK = { hash: `0x${"12".repeat(32)}`, number: 42 };
 const AT: HonourSnapshot = { blockHash: BLOCK.hash, blockNumber: BLOCK.number };
 const GIVEN: HonourSnapshot = { blockHash: `0x${"34".repeat(32)}`, blockNumber: 17 };
+const U32_MAX = 4_294_967_295;
+
+/** The runtime of individuality-community#299: votes counted, no `Tally`. */
+const COUNTING = ["Honour.Counts"];
+/** A runtime from before it: scores in `Tally`, no counts. */
+const TALLYING = ["Honour.Tally"];
+/** pallet-honour's storage version once every vote is counted, little-endian. */
+const COUNTED = "0x0200";
+/** The storage version before the counting migration completes. */
+const COUNTING_VOTES = "0x0100";
 
 interface FakeOptions {
     scores?: unknown[];
     counts?: unknown[];
     /** Entries the runtime's metadata lists, as `Pallet.Entry`. */
     entries?: string[];
-    cursor?: unknown;
-    /** `System.LastRuntimeUpgrade` at the block; the runtime's own version is `VERSION`. */
-    lastUpgrade?: unknown;
+    /** pallet-honour's raw storage version; `null` when the chain holds none. */
+    version?: unknown;
 }
-
-const VERSION = { spec_name: "next-people-paseo", spec_version: 3006900 };
-/** A storage entry the chain does not hold; `undefined` would take the default. */
-const ABSENT = Symbol("absent");
 
 // What polkadot-api's untyped compatibility helpers answer: an entry the
 // runtime has rates Partial (no bindings to compare against), an absent one
@@ -54,90 +60,92 @@ function compatOf(entries: string[]) {
 function fakeChain({
     scores = [],
     counts = [],
-    entries = [
-        "Honour.Tally",
-        "Honour.Counts",
-        "MultiBlockMigrations.Cursor",
-        "System.LastRuntimeUpgrade",
-    ],
-    cursor = undefined,
-    lastUpgrade = VERSION,
+    entries = COUNTING,
+    version = COUNTED,
 }: FakeOptions = {}) {
     const getFinalizedBlock = vi.fn(async () => BLOCK);
     const getTallies = vi.fn(async () => scores);
     const getCounts = vi.fn(async () => counts);
-    const getCursor = vi.fn(async () => cursor);
-    const getLastUpgrade = vi.fn(async () => (lastUpgrade === ABSENT ? undefined : lastUpgrade));
-    const getStaticApis = vi.fn(async () => ({
-        compat: compatOf(entries),
-        constants: { System: { Version: VERSION } },
-    }));
+    const rawQuery = vi.fn(async () => version as string | null);
+    const getStaticApis = vi.fn(async () => ({ compat: compatOf(entries) }));
     const chain: HonourReadsChain = {
-        individuality: { query: { Honour: { Tally: { getValues: getTallies } } } },
         raw: {
             individuality: {
                 getFinalizedBlock,
                 getUnsafeApi: () => ({
                     getStaticApis,
                     query: {
-                        Honour: { Counts: { getValues: getCounts } },
-                        MultiBlockMigrations: { Cursor: { getValue: getCursor } },
-                        System: { LastRuntimeUpgrade: { getValue: getLastUpgrade } },
+                        Honour: {
+                            Tally: { getValues: getTallies },
+                            Counts: { getValues: getCounts },
+                        },
                     },
                 }),
+                rawQuery,
             },
         },
     };
-    return {
-        chain,
-        getFinalizedBlock,
-        getTallies,
-        getCounts,
-        getCursor,
-        getLastUpgrade,
-        getStaticApis,
-    };
+    return { chain, getFinalizedBlock, getTallies, getCounts, rawQuery, getStaticApis };
 }
 
-describe("readHonour", () => {
-    // Browse shows a score with its counts, so both must come from one state.
-    it("reads scores and counts at one block, the snapshot once", async () => {
-        const fake = fakeChain({ scores: [0, undefined], counts: [{ up: 1, down: 0 }, undefined] });
+describe("readHonour on a runtime that counts votes", () => {
+    // Browse shows a score with its counts; here both come from one read.
+    it("derives the scores from the counts it reads, at one block", async () => {
+        const fake = fakeChain({ counts: [{ up: 3, down: 1 }, undefined] });
         expect(unwrapOk(await readHonour(fake.chain, [A, B]))).toEqual({
             at: AT,
             tallies: [
-                { subjectId: A, score: 0, hasStoredTally: true },
+                { subjectId: A, score: 1, hasStoredTally: true },
                 { subjectId: B, score: -1, hasStoredTally: false },
             ],
             counts: [
-                { subjectId: A, up: 1, down: 0, hasStoredCounts: true },
+                { subjectId: A, up: 3, down: 1, hasStoredCounts: true },
                 { subjectId: B, up: 0, down: 0, hasStoredCounts: false },
             ],
         });
-        expect(fake.getFinalizedBlock).toHaveBeenCalledOnce();
         const at = { at: BLOCK.hash, signal: undefined };
+        expect(fake.getFinalizedBlock).toHaveBeenCalledOnce();
         expect(fake.getStaticApis).toHaveBeenCalledExactlyOnceWith(at);
-        expect(fake.getTallies).toHaveBeenCalledExactlyOnceWith([[A], [B]], at);
         expect(fake.getCounts).toHaveBeenCalledExactlyOnceWith([[A], [B]], at);
-        expect(fake.getCursor).toHaveBeenCalledExactlyOnceWith(at);
-        expect(fake.getLastUpgrade).toHaveBeenCalledExactlyOnceWith(at);
+        expect(fake.rawQuery).toHaveBeenCalledExactlyOnceWith(HONOUR_STORAGE_VERSION_KEY, at);
+        expect(fake.getTallies).not.toHaveBeenCalled();
     });
 
-    it("reads both maps at a given snapshot without asking for the finalized block", async () => {
-        const fake = fakeChain({ scores: [2], counts: [{ up: 3, down: 0 }] });
+    // The pallet keeps an entry until both counts return to 0.
+    it("reports a stored entry at the default score when the votes cancel out", async () => {
+        const fake = fakeChain({ counts: [{ up: 2, down: 2 }] });
+        expect(unwrapOk(await readHonour(fake.chain, [A])).tallies).toEqual([
+            { subjectId: A, score: -1, hasStoredTally: true },
+        ]);
+    });
+
+    // VoteCounts::score saturates at the bounds of the pallet's i32 score.
+    it.each([
+        [{ up: 0, down: U32_MAX }, -2_147_483_648],
+        [{ up: U32_MAX, down: 0 }, 2_147_483_647],
+        [{ up: 2_147_483_648, down: 0 }, 2_147_483_647],
+        [{ up: 2_147_483_647, down: 0 }, 2_147_483_646],
+        [{ up: 0, down: 2_147_483_647 }, -2_147_483_648],
+        [{ up: 0, down: 2_147_483_646 }, -2_147_483_647],
+    ])("saturates the score of %o at %s", async (counts, score) => {
+        const fake = fakeChain({ counts: [counts] });
+        expect(unwrapOk(await readHonour(fake.chain, [A])).tallies[0].score).toBe(score);
+    });
+
+    it("reads at a given snapshot without asking for the finalized block", async () => {
+        const fake = fakeChain({ counts: [{ up: 3, down: 0 }] });
         const read = unwrapOk(await readHonour(fake.chain, [A], { at: GIVEN }));
         expect(read.at).toEqual(GIVEN);
         expect(fake.getFinalizedBlock).not.toHaveBeenCalled();
         const at = { at: GIVEN.blockHash, signal: undefined };
         expect(fake.getStaticApis).toHaveBeenCalledWith(at);
-        expect(fake.getTallies).toHaveBeenCalledWith([[A]], at);
         expect(fake.getCounts).toHaveBeenCalledWith([[A]], at);
+        expect(fake.rawQuery).toHaveBeenCalledWith(HONOUR_STORAGE_VERSION_KEY, at);
     });
 
     it("keeps order and duplicates, and takes a readonly list", async () => {
         const ids = [A, B, A] as const;
         const fake = fakeChain({
-            scores: [0, 4, 0],
             counts: [
                 { up: 1, down: 0 },
                 { up: 6, down: 1 },
@@ -145,90 +153,50 @@ describe("readHonour", () => {
             ],
         });
         const read = unwrapOk(await readHonour(fake.chain, ids));
-        expect(read.tallies.map((t) => t.subjectId)).toEqual(ids);
-        expect(read.counts?.map((c) => [c.subjectId, c.up])).toEqual([
-            [A, 1],
-            [B, 6],
-            [A, 1],
+        expect(read.tallies.map((t) => [t.subjectId, t.score])).toEqual([
+            [A, 0],
+            [B, 4],
+            [A, 0],
         ]);
+        expect(read.counts?.map((c) => c.subjectId)).toEqual(ids);
     });
 
-    // A runtime from before the upgrade is an answer, not a failure.
-    it("answers counts null and sends no counts query when the runtime has none", async () => {
-        const fake = fakeChain({
-            scores: [3],
-            entries: ["Honour.Tally", "MultiBlockMigrations.Cursor"],
-        });
-        const read = unwrapOk(await readHonour(fake.chain, [A]));
-        expect(read.counts).toBeNull();
-        expect(read.tallies).toEqual([{ subjectId: A, score: 3, hasStoredTally: true }]);
-        expect(fake.getCounts).not.toHaveBeenCalled();
-        expect(fake.getCursor).not.toHaveBeenCalled();
-    });
-
-    it("answers counts null when the runtime has no Honour pallet at all", async () => {
-        const fake = fakeChain({ scores: [undefined], entries: [] });
-        expect(unwrapOk(await readHonour(fake.chain, [A])).counts).toBeNull();
-        expect(fake.getCounts).not.toHaveBeenCalled();
-    });
-
-    // The new runtime lists Counts from its first block, while the backfill
-    // still runs.
-    it("answers counts null while a runtime migration runs", async () => {
-        const fake = fakeChain({ scores: [0], counts: [undefined], cursor: { type: "Active" } });
-        expect(unwrapOk(await readHonour(fake.chain, [A])).counts).toBeNull();
-    });
-
-    // The block that sets new code has its metadata, Counts included, but its
-    // migrations start in the next block, which also records the upgrade.
-    it("answers counts null at the block that sets new code", async () => {
-        const fake = fakeChain({
-            scores: [0],
-            counts: [undefined],
-            lastUpgrade: { spec_name: "next-people-paseo", spec_version: 3006000 },
-        });
-        expect(unwrapOk(await readHonour(fake.chain, [A])).counts).toBeNull();
-    });
-
-    it("answers counts null when the runtime has not recorded any upgrade yet", async () => {
-        const fake = fakeChain({ scores: [0], counts: [undefined], lastUpgrade: ABSENT });
-        expect(unwrapOk(await readHonour(fake.chain, [A])).counts).toBeNull();
-    });
-
-    it("answers counts null when the last upgrade names another runtime", async () => {
-        const fake = fakeChain({
-            scores: [0],
-            counts: [undefined],
-            lastUpgrade: { spec_name: "other", spec_version: 3006900 },
-        });
-        expect(unwrapOk(await readHonour(fake.chain, [A])).counts).toBeNull();
-    });
-
-    it("reads counts on a runtime that does not record upgrades", async () => {
-        const fake = fakeChain({
-            scores: [0],
-            counts: [{ up: 1, down: 0 }],
-            entries: ["Honour.Tally", "Honour.Counts", "MultiBlockMigrations.Cursor"],
-        });
+    it("reads counts at a later storage version too", async () => {
+        const fake = fakeChain({ counts: [{ up: 1, down: 0 }], version: "0x0300" });
         expect(unwrapOk(await readHonour(fake.chain, [A])).counts).toHaveLength(1);
-        expect(fake.getLastUpgrade).not.toHaveBeenCalled();
     });
 
-    it("reads counts on a runtime without multi-block migrations", async () => {
-        const fake = fakeChain({
-            scores: [0],
-            counts: [{ up: 1, down: 0 }],
-            entries: ["Honour.Tally", "Honour.Counts"],
-        });
-        expect(unwrapOk(await readHonour(fake.chain, [A])).counts).toHaveLength(1);
-        expect(fake.getCursor).not.toHaveBeenCalled();
+    // At the block that sets the new code its migrations have not run, and
+    // while they run, Counts misses votes and the subjects it reached have
+    // lost their Tally: no score at that block is right.
+    it.each([
+        ["the counting migration runs", COUNTING_VOTES],
+        ["the chain holds no storage version", null],
+        ["the migration from version 0 runs first", "0x0000"],
+    ])("fails as unavailable while %s", async (_name, version) => {
+        const fake = fakeChain({ counts: [{ up: 1, down: 0 }], version });
+        const error = unwrapErr(await readHonour(fake.chain, [A]));
+        expect(error).toBeInstanceOf(ReputationUnavailableError);
+        expect(error.message).toContain("#42");
+        expect(fake.getTallies).not.toHaveBeenCalled();
     });
+
+    it.each([["0x02"], ["0x020000"], ["0xzz00"], [2]])(
+        "rejects the storage version %j as undecodable",
+        async (version) => {
+            const fake = fakeChain({ counts: [undefined], version });
+            expect(unwrapErr(await readHonour(fake.chain, [A]))).toBeInstanceOf(
+                ReputationDecodeError,
+            );
+        },
+    );
 
     it("reads a null entry as no votes", async () => {
-        const fake = fakeChain({ scores: [undefined], counts: [null] });
-        expect(unwrapOk(await readHonour(fake.chain, [A])).counts).toEqual([
-            { subjectId: A, up: 0, down: 0, hasStoredCounts: false },
-        ]);
+        const fake = fakeChain({ counts: [null] });
+        expect(unwrapOk(await readHonour(fake.chain, [A]))).toMatchObject({
+            tallies: [{ subjectId: A, score: -1, hasStoredTally: false }],
+            counts: [{ subjectId: A, up: 0, down: 0, hasStoredCounts: false }],
+        });
     });
 
     // Metadata only proves Counts exists; untyped, any layout looks identical.
@@ -240,18 +208,86 @@ describe("readHonour", () => {
         ["a fraction", { up: 1.5, down: 0 }],
         ["a missing field", { up: 1 }],
         ["a plain number", 7],
-    ])("rejects %s as undecodable", async (_name, value) => {
-        const fake = fakeChain({ scores: [0], counts: [value] });
+    ])("fails the whole read on %s", async (_name, value) => {
+        const fake = fakeChain({ counts: [value] });
         expect(unwrapErr(await readHonour(fake.chain, [A]))).toBeInstanceOf(ReputationDecodeError);
     });
 
-    it("rejects answers that do not cover every subject", async () => {
-        expect(
-            unwrapErr(await readHonour(fakeChain({ scores: [0], counts: [] }).chain, [A])),
-        ).toBeInstanceOf(ReputationDecodeError);
-        expect(
-            unwrapErr(await readHonour(fakeChain({ scores: [], counts: [undefined] }).chain, [A])),
-        ).toBeInstanceOf(ReputationDecodeError);
+    it("rejects counts that do not cover every subject", async () => {
+        const fake = fakeChain({ counts: [undefined] });
+        expect(unwrapErr(await readHonour(fake.chain, [A, B]))).toBeInstanceOf(
+            ReputationDecodeError,
+        );
+    });
+});
+
+describe("readHonour on a runtime that keeps Tally", () => {
+    // A runtime from before the upgrade is an answer, not a failure.
+    it("reads the scores from Tally and answers counts null", async () => {
+        const fake = fakeChain({ scores: [3, undefined], entries: TALLYING });
+        expect(unwrapOk(await readHonour(fake.chain, [A, B]))).toEqual({
+            at: AT,
+            tallies: [
+                { subjectId: A, score: 3, hasStoredTally: true },
+                { subjectId: B, score: -1, hasStoredTally: false },
+            ],
+            counts: null,
+        });
+        expect(fake.getTallies).toHaveBeenCalledExactlyOnceWith([[A], [B]], {
+            at: BLOCK.hash,
+            signal: undefined,
+        });
+        expect(fake.getCounts).not.toHaveBeenCalled();
+        expect(fake.rawQuery).not.toHaveBeenCalled();
+    });
+
+    // Local copies ran an earlier version of #299 that kept both maps.
+    it("reads both maps from a runtime that keeps both", async () => {
+        const fake = fakeChain({
+            scores: [0],
+            counts: [{ up: 1, down: 0 }],
+            entries: ["Honour.Tally", "Honour.Counts"],
+        });
+        expect(unwrapOk(await readHonour(fake.chain, [A]))).toEqual({
+            at: AT,
+            tallies: [{ subjectId: A, score: 0, hasStoredTally: true }],
+            counts: [{ subjectId: A, up: 1, down: 0, hasStoredCounts: true }],
+        });
+    });
+
+    it("keeps the scores from Tally and answers counts null while they are counted", async () => {
+        const fake = fakeChain({
+            scores: [0],
+            counts: [undefined],
+            entries: ["Honour.Tally", "Honour.Counts"],
+            version: COUNTING_VOTES,
+        });
+        expect(unwrapOk(await readHonour(fake.chain, [A]))).toEqual({
+            at: AT,
+            tallies: [{ subjectId: A, score: 0, hasStoredTally: true }],
+            counts: null,
+        });
+    });
+
+    it("rejects tallies that do not cover every subject", async () => {
+        const fake = fakeChain({ scores: [], entries: TALLYING });
+        expect(unwrapErr(await readHonour(fake.chain, [A]))).toBeInstanceOf(ReputationDecodeError);
+    });
+
+    it("rejects a tally outside the i32 range", async () => {
+        const fake = fakeChain({ scores: [2_147_483_648], entries: TALLYING });
+        expect(unwrapErr(await readHonour(fake.chain, [A]))).toBeInstanceOf(ReputationDecodeError);
+    });
+});
+
+describe("readHonour", () => {
+    it("fails on a runtime that keeps no Honour scores, not as unavailable", async () => {
+        const fake = fakeChain({ entries: [] });
+        const error = unwrapErr(await readHonour(fake.chain, [A]));
+        expect(error).toBeInstanceOf(ReputationError);
+        expect(error).not.toBeInstanceOf(ReputationUnavailableError);
+        expect(fake.getTallies).not.toHaveBeenCalled();
+        expect(fake.getCounts).not.toHaveBeenCalled();
     });
 
     it("rejects an invalid subject id before any read", async () => {
@@ -276,10 +312,9 @@ describe("readHonour", () => {
         expect(fake.getFinalizedBlock).not.toHaveBeenCalled();
         const most = Array<SubjectId>(MAX_HONOUR_TALLY_READ_IDS).fill(A);
         const full = fakeChain({
-            scores: Array(MAX_HONOUR_TALLY_READ_IDS).fill(0),
             counts: Array(MAX_HONOUR_TALLY_READ_IDS).fill({ up: 1, down: 0 }),
         });
-        expect(unwrapOk(await readHonour(full.chain, most)).counts).toHaveLength(
+        expect(unwrapOk(await readHonour(full.chain, most)).tallies).toHaveLength(
             MAX_HONOUR_TALLY_READ_IDS,
         );
     });
@@ -291,7 +326,7 @@ describe("readHonour", () => {
         const error = unwrapErr(await readHonour(fake.chain, [A], { signal: controller.signal }));
         expect(error.message).toBe("stop");
         expect(fake.getFinalizedBlock).not.toHaveBeenCalled();
-        expect(fake.getTallies).not.toHaveBeenCalled();
+        expect(fake.getStaticApis).not.toHaveBeenCalled();
     });
 
     it("stops waiting when the signal aborts during the reads", async () => {
@@ -306,32 +341,75 @@ describe("readHonour", () => {
 });
 
 describe("readHonourCounts", () => {
-    it("reads counts at one block and reports it once", async () => {
+    it("reads counts at one block and reports it once, without the scores", async () => {
         const fake = fakeChain({ counts: [{ up: 2, down: 1 }] });
         expect(unwrapOk(await readHonourCounts(fake.chain, [A]))).toEqual({
             at: AT,
             counts: [{ subjectId: A, up: 2, down: 1, hasStoredCounts: true }],
         });
+        expect(fake.getTallies).not.toHaveBeenCalled();
     });
 
-    it("answers counts null on a runtime without them", async () => {
-        const fake = fakeChain({ entries: ["Honour.Tally"] });
+    it("answers counts null on a runtime without them, without reading the version", async () => {
+        const fake = fakeChain({ entries: TALLYING });
         expect(unwrapOk(await readHonourCounts(fake.chain, [A], { at: GIVEN }))).toEqual({
             at: GIVEN,
             counts: null,
         });
+        expect(fake.getTallies).not.toHaveBeenCalled();
+        expect(fake.rawQuery).not.toHaveBeenCalled();
+    });
+
+    it("answers counts null while they are counted, not an error", async () => {
+        const fake = fakeChain({ counts: [{ up: 1, down: 0 }], version: COUNTING_VOTES });
+        expect(unwrapOk(await readHonourCounts(fake.chain, [A])).counts).toBeNull();
+    });
+
+    it("answers counts null on a runtime without Honour", async () => {
+        const fake = fakeChain({ entries: [] });
+        expect(unwrapOk(await readHonourCounts(fake.chain, [A])).counts).toBeNull();
     });
 });
 
-describe("honourCountsMatchScore", () => {
-    it("holds when the score is up minus down minus one", () => {
-        expect(honourCountsMatchScore(-1, { up: 0, down: 0 })).toBe(true);
-        expect(honourCountsMatchScore(0, { up: 1, down: 0 })).toBe(true);
-        expect(honourCountsMatchScore(-2, { up: 0, down: 1 })).toBe(true);
+describe("readHonour edge cases", () => {
+    it("stops waiting when the signal aborts during the storage version read", async () => {
+        const fake = fakeChain({ counts: [undefined] });
+        fake.rawQuery.mockImplementation(() => new Promise(() => {}));
+        const controller = new AbortController();
+        const read = readHonour(fake.chain, [A], { signal: controller.signal });
+        await vi.waitFor(() => expect(fake.rawQuery).toHaveBeenCalled());
+        controller.abort(new Error("stop"));
+        expect(unwrapErr(await read).message).toBe("stop");
     });
 
-    // A backfill that has not reached a subject yet leaves its score alone.
-    it("fails for counts that miss votes the score holds", () => {
-        expect(honourCountsMatchScore(0, { up: 0, down: 0 })).toBe(false);
+    // As readHonourTallies([]) answers without reading storage.
+    it("answers no subjects without reading storage, also while votes are counted", async () => {
+        const fake = fakeChain({ version: COUNTING_VOTES });
+        expect(unwrapOk(await readHonour(fake.chain, []))).toEqual({
+            at: AT,
+            tallies: [],
+            counts: [],
+        });
+        expect(unwrapOk(await readHonourCounts(fake.chain, []))).toEqual({ at: AT, counts: [] });
+        const tallying = fakeChain({ entries: TALLYING });
+        expect(unwrapOk(await readHonour(tallying.chain, []))).toEqual({
+            at: AT,
+            tallies: [],
+            counts: null,
+        });
+        expect(fake.getCounts).not.toHaveBeenCalled();
+        expect(fake.rawQuery).not.toHaveBeenCalled();
+        expect(tallying.getTallies).not.toHaveBeenCalled();
+    });
+
+    // A client from another polkadot-api major may not report compatibility.
+    it("fails as an input error when the client reports no metadata compatibility", async () => {
+        const fake = fakeChain({ counts: [undefined] });
+        fake.getStaticApis.mockResolvedValue({} as Awaited<ReturnType<typeof fake.getStaticApis>>);
+        expect(unwrapErr(await readHonour(fake.chain, [A]))).toBeInstanceOf(ReputationInputError);
+        expect(unwrapErr(await readHonourCounts(fake.chain, [A]))).toBeInstanceOf(
+            ReputationInputError,
+        );
+        expect(fake.getCounts).not.toHaveBeenCalled();
     });
 });

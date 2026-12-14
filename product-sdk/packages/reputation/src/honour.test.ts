@@ -2,8 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 import { unwrapErr, unwrapOk } from "@parity/result";
 import { asProductId } from "@parity/truapi";
+import { CompatibilityLevel } from "polkadot-api";
 import { describe, expect, it, vi } from "vitest";
-import { ReputationDecodeError, ReputationError, ReputationInputError } from "./errors.js";
+import {
+    ReputationDecodeError,
+    ReputationError,
+    ReputationInputError,
+    ReputationUnavailableError,
+} from "./errors.js";
+import { HONOUR_STORAGE_VERSION_KEY } from "./honour-storage.js";
 import {
     MAX_HONOUR_TALLY_READ_IDS,
     honourSubjectId,
@@ -20,6 +27,7 @@ const SUBJECT: SubjectId = `0x${"ab".repeat(32)}`;
 const BLOCK = { hash: `0x${"12".repeat(32)}`, number: 42 };
 const SNAPSHOT: HonourSnapshot = { blockHash: `0x${"34".repeat(32)}`, blockNumber: 17 };
 
+/** A client that reads `Honour.Tally` typed only, without `getUnsafeApi`. */
 function fakeChain(score: unknown = undefined, scores: unknown[] = []) {
     const getFinalizedBlock = vi.fn(async () => BLOCK);
     const getValue = vi.fn(async () => score);
@@ -340,5 +348,251 @@ describe("readHonourTally", () => {
         unwrapOk(await readHonourTally(fakeChain(2).chain, SUBJECT, { signal }));
         expect(added).toHaveBeenCalledTimes(2);
         expect(removed).toHaveBeenCalledTimes(2);
+    });
+});
+
+/**
+ * A chain client whose raw client reads untyped, as a polkadot-api client
+ * does. Its typed api still lists `Honour.Tally`, as descriptors generated
+ * before a runtime upgrade do.
+ */
+function untypedChain({
+    entries,
+    tallies = [],
+    counts = [],
+    version = "0x0200",
+}: {
+    entries: string[];
+    tallies?: unknown[];
+    counts?: unknown[];
+    version?: string | null;
+}) {
+    const query: Record<string, Record<string, { isCompatible: () => boolean }>> = {};
+    for (const name of entries) {
+        const [pallet, entry] = name.split(".");
+        query[pallet] ??= {};
+        // Untyped, an entry the runtime has rates Partial at best.
+        query[pallet][entry] = {
+            isCompatible: (from = CompatibilityLevel.BackwardsCompatible) =>
+                CompatibilityLevel.Partial >= from,
+        };
+    }
+    const getFinalizedBlock = vi.fn(async () => BLOCK);
+    const getStaticApis = vi.fn(async () => ({ compat: { query } }));
+    const getTallies = vi.fn(async () => tallies);
+    const getCounts = vi.fn(async () => counts);
+    const rawQuery = vi.fn(async () => version);
+    const typedGetValue = vi.fn(async () => 7);
+    const typedGetValues = vi.fn(async () => [7]);
+    const chain: HonourChain & HonourTalliesChain = {
+        individuality: {
+            query: { Honour: { Tally: { getValue: typedGetValue, getValues: typedGetValues } } },
+        },
+        raw: {
+            individuality: {
+                getFinalizedBlock,
+                getUnsafeApi: () => ({
+                    getStaticApis,
+                    query: {
+                        Honour: {
+                            Tally: { getValues: getTallies },
+                            Counts: { getValues: getCounts },
+                        },
+                    },
+                }),
+                rawQuery,
+            },
+        },
+    };
+    return { chain, getStaticApis, getTallies, getCounts, rawQuery, typedGetValue, typedGetValues };
+}
+
+describe("score reads across runtime upgrades", () => {
+    const OTHER: SubjectId = `0x${"cd".repeat(32)}`;
+    const AT = { blockHash: BLOCK.hash, blockNumber: BLOCK.number };
+    const READ_AT = { at: BLOCK.hash, signal: undefined };
+
+    it("reads Tally untyped on a runtime that keeps it, in one request", async () => {
+        const fake = untypedChain({ entries: ["Honour.Tally"], tallies: [3, undefined] });
+        expect(unwrapOk(await readHonourTallies(fake.chain, [SUBJECT, OTHER]))).toEqual([
+            { subjectId: SUBJECT, score: 3, hasStoredTally: true, at: AT },
+            { subjectId: OTHER, score: -1, hasStoredTally: false, at: AT },
+        ]);
+        expect(fake.getTallies).toHaveBeenCalledExactlyOnceWith([[SUBJECT], [OTHER]], READ_AT);
+        expect(fake.getCounts).not.toHaveBeenCalled();
+        expect(fake.rawQuery).not.toHaveBeenCalled();
+        expect(fake.typedGetValues).not.toHaveBeenCalled();
+    });
+
+    // individuality-community#299 drops Tally and derives the score from Counts.
+    it("derives the scores from Counts on a runtime without Tally", async () => {
+        const fake = untypedChain({
+            entries: ["Honour.Counts"],
+            counts: [{ up: 3, down: 1 }, undefined],
+        });
+        expect(unwrapOk(await readHonourTallies(fake.chain, [SUBJECT, OTHER]))).toEqual([
+            { subjectId: SUBJECT, score: 1, hasStoredTally: true, at: AT },
+            { subjectId: OTHER, score: -1, hasStoredTally: false, at: AT },
+        ]);
+        expect(fake.getCounts).toHaveBeenCalledExactlyOnceWith([[SUBJECT], [OTHER]], READ_AT);
+        expect(fake.rawQuery).toHaveBeenCalledExactlyOnceWith(HONOUR_STORAGE_VERSION_KEY, READ_AT);
+        expect(fake.getTallies).not.toHaveBeenCalled();
+        expect(fake.typedGetValues).not.toHaveBeenCalled();
+    });
+
+    it("reads one subject's derived score", async () => {
+        const fake = untypedChain({ entries: ["Honour.Counts"], counts: [{ up: 0, down: 2 }] });
+        expect(unwrapOk(await readHonourTally(fake.chain, SUBJECT))).toEqual({
+            subjectId: SUBJECT,
+            score: -3,
+            hasStoredTally: true,
+            at: AT,
+        });
+        expect(fake.typedGetValue).not.toHaveBeenCalled();
+    });
+
+    it("saturates a derived score at the i32 bounds", async () => {
+        const fake = untypedChain({
+            entries: ["Honour.Counts"],
+            counts: [
+                { up: 0, down: 4_294_967_295 },
+                { up: 4_294_967_295, down: 0 },
+            ],
+        });
+        const read = unwrapOk(await readHonourTallies(fake.chain, [SUBJECT, OTHER]));
+        expect(read.map((tally) => tally.score)).toEqual([-2_147_483_648, 2_147_483_647]);
+    });
+
+    it.each([["0x0100"], [null]])(
+        "fails as unavailable while pallet-honour counts the votes (storage version %j)",
+        async (version) => {
+            const fake = untypedChain({
+                entries: ["Honour.Counts"],
+                counts: [{ up: 1, down: 0 }],
+                version,
+            });
+            const error = unwrapErr(await readHonourTallies(fake.chain, [SUBJECT]));
+            expect(error).toBeInstanceOf(ReputationUnavailableError);
+            expect(error).toBeInstanceOf(ReputationError);
+            expect(unwrapErr(await readHonourTally(fake.chain, SUBJECT))).toBeInstanceOf(
+                ReputationUnavailableError,
+            );
+        },
+    );
+
+    it("fails on a runtime without Honour scores", async () => {
+        const fake = untypedChain({ entries: [] });
+        const error = unwrapErr(await readHonourTallies(fake.chain, [SUBJECT]));
+        expect(error).toBeInstanceOf(ReputationError);
+        expect(error).not.toBeInstanceOf(ReputationUnavailableError);
+    });
+
+    it("answers no subjects without reading the chain", async () => {
+        const fake = untypedChain({ entries: ["Honour.Counts"] });
+        expect(unwrapOk(await readHonourTallies(fake.chain, []))).toEqual([]);
+        expect(fake.getStaticApis).not.toHaveBeenCalled();
+        expect(fake.getCounts).not.toHaveBeenCalled();
+    });
+
+    it("reads at a given snapshot", async () => {
+        const fake = untypedChain({ entries: ["Honour.Counts"], counts: [undefined] });
+        const signal = new AbortController().signal;
+        const read = unwrapOk(await readHonourTally(fake.chain, SUBJECT, { at: SNAPSHOT, signal }));
+        expect(read.at).toEqual(SNAPSHOT);
+        const at = { at: SNAPSHOT.blockHash, signal };
+        expect(fake.getStaticApis).toHaveBeenCalledExactlyOnceWith(at);
+        expect(fake.getCounts).toHaveBeenCalledExactlyOnceWith([[SUBJECT]], at);
+        expect(fake.rawQuery).toHaveBeenCalledExactlyOnceWith(HONOUR_STORAGE_VERSION_KEY, at);
+    });
+
+    // A client built for an earlier release may lack rawQuery: it keeps the typed path.
+    it("reads typed from a client without rawQuery", async () => {
+        const fake = untypedChain({ entries: ["Honour.Counts"] });
+        const { rawQuery: _, ...client } = fake.chain.raw.individuality as unknown as Record<
+            string,
+            unknown
+        >;
+        const chain = { ...fake.chain, raw: { individuality: client } } as unknown as HonourChain;
+        expect(unwrapOk(await readHonourTally(chain, SUBJECT)).score).toBe(7);
+        expect(fake.typedGetValue).toHaveBeenCalledOnce();
+        expect(fake.getStaticApis).not.toHaveBeenCalled();
+    });
+});
+
+describe("score reads across runtime upgrades, more states", () => {
+    const READ_AT = { at: BLOCK.hash, signal: undefined };
+
+    // Local copies ran an earlier version of #299 that kept both maps.
+    it("reads Tally, not the counts, on a runtime that keeps both maps", async () => {
+        const fake = untypedChain({
+            entries: ["Honour.Tally", "Honour.Counts"],
+            tallies: [5],
+            counts: [{ up: 1, down: 0 }],
+            version: "0x0100",
+        });
+        expect(unwrapOk(await readHonourTally(fake.chain, SUBJECT)).score).toBe(5);
+        expect(fake.getTallies).toHaveBeenCalledExactlyOnceWith([[SUBJECT]], READ_AT);
+        expect(fake.getCounts).not.toHaveBeenCalled();
+        expect(fake.rawQuery).not.toHaveBeenCalled();
+    });
+
+    it("fails as unavailable at storage version 0, while the migration from 0 runs first", async () => {
+        const fake = untypedChain({
+            entries: ["Honour.Counts"],
+            counts: [undefined],
+            version: "0x0000",
+        });
+        expect(unwrapErr(await readHonourTallies(fake.chain, [SUBJECT]))).toBeInstanceOf(
+            ReputationUnavailableError,
+        );
+    });
+
+    it("derives the scores at a later storage version", async () => {
+        const fake = untypedChain({
+            entries: ["Honour.Counts"],
+            counts: [{ up: 4, down: 0 }],
+            version: "0x0300",
+        });
+        expect(unwrapOk(await readHonourTally(fake.chain, SUBJECT)).score).toBe(3);
+    });
+
+    it("stops waiting for the storage version when the caller aborts", async () => {
+        const fake = untypedChain({ entries: ["Honour.Counts"], counts: [undefined] });
+        fake.rawQuery.mockImplementation(() => new Promise(() => {}));
+        const controller = new AbortController();
+        const pending = readHonourTallies(fake.chain, [SUBJECT], { signal: controller.signal });
+        await vi.waitFor(() => expect(fake.rawQuery).toHaveBeenCalled());
+        controller.abort(new Error("Cancelled"));
+        expect(unwrapErr(await pending).cause).toBe(controller.signal.reason);
+    });
+
+    it("stops waiting for the metadata when the caller aborts", async () => {
+        const fake = untypedChain({ entries: ["Honour.Tally"] });
+        fake.getStaticApis.mockImplementation(() => new Promise(() => {}));
+        const controller = new AbortController();
+        const pending = readHonourTallies(fake.chain, [SUBJECT], { signal: controller.signal });
+        await vi.waitFor(() => expect(fake.getStaticApis).toHaveBeenCalled());
+        controller.abort(new Error("Cancelled"));
+        expect(unwrapErr(await pending).cause).toBe(controller.signal.reason);
+        expect(fake.getTallies).not.toHaveBeenCalled();
+    });
+
+    // A client from another polkadot-api major may not report compatibility.
+    it("falls back to the typed Tally read when the client reports no compatibility", async () => {
+        const fake = untypedChain({ entries: ["Honour.Counts"] });
+        fake.getStaticApis.mockResolvedValue({} as Awaited<ReturnType<typeof fake.getStaticApis>>);
+        expect(unwrapOk(await readHonourTallies(fake.chain, [SUBJECT]))[0].score).toBe(7);
+        expect(fake.typedGetValues).toHaveBeenCalledOnce();
+        expect(fake.getCounts).not.toHaveBeenCalled();
+    });
+
+    it("fails as an input error when the client can read neither way", async () => {
+        const fake = untypedChain({ entries: ["Honour.Counts"] });
+        fake.getStaticApis.mockResolvedValue({} as Awaited<ReturnType<typeof fake.getStaticApis>>);
+        const { individuality: _, ...rest } = fake.chain as unknown as Record<string, unknown>;
+        const chain = rest as unknown as HonourTalliesChain;
+        expect(unwrapErr(await readHonourTallies(chain, [SUBJECT]))).toBeInstanceOf(
+            ReputationInputError,
+        );
     });
 });

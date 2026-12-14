@@ -17,6 +17,6 @@ For a live app, create a runtime with `createContractRuntimeFromClient` from the
 Supply your Asset Hub client, descriptor, and deployed contract addresses to `createAttestationClient`.
 Use your signing account as the origin. A prepared call requires a signer and submission through the transaction package.
 Contract transactions require a Revive account mapping. The contracts package provides `ensureContractAccountMapped`.
-For Honour reads, supply a chain client with the People chain `Honour.Tally` storage entry.
+For Honour reads, supply a People chain client: its raw client reads the scores from `Honour.Tally`, or from `Honour.Counts` on a runtime that counts votes. The example's stub supplies a typed `Honour.Tally` only.
 
 The app chooses the recipient, schema, and payload encoding. This example does not resolve dotNS names or create Honour votes.
