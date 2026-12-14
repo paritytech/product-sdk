@@ -108,15 +108,31 @@ const DEPLOYMENT = {
 /** A stand-in `DotnsNameWhitelist` address. */
 const WHITELIST = "0x3333333333333333333333333333333333333333";
 
+/** Polkadot's and Paseo's `Revive.NativeToEthRatio`: 10 native decimals against wei's 18. */
+const NATIVE_TO_ETH_RATIO = 100_000_000;
+
+/** Gives a fake runtime the pallet constant, which `ContractRuntime` does not declare. */
+function withNativeToEthRatio<T extends ContractRuntime>(
+    runtime: T,
+    read: () => Promise<number> = async () => NATIVE_TO_ETH_RATIO,
+): T {
+    (runtime.api as unknown as Record<string, unknown>).constants = {
+        Revive: { NativeToEthRatio: read },
+    };
+    return runtime;
+}
+
 /** A runtime whose view calls answer from `answers`, keyed by function name. */
 function runtimeWith(overrides: Record<string, unknown>) {
     const answers: Record<string, unknown> = { ...DEPLOYMENT, ...overrides };
-    return createFakeContractRuntime({
-        genesisHash: PASEO_ASSET_HUB_GENESIS,
-        abi: ALL_ABIS,
-        onQuery: ({ functionName }) =>
-            functionName && functionName in answers ? answers[functionName] : undefined,
-    });
+    return withNativeToEthRatio(
+        createFakeContractRuntime({
+            genesisHash: PASEO_ASSET_HUB_GENESIS,
+            abi: ALL_ABIS,
+            onQuery: ({ functionName }) =>
+                functionName && functionName in answers ? answers[functionName] : undefined,
+        }),
+    );
 }
 
 describe("dotns registry surface", () => {
@@ -789,24 +805,27 @@ describe("prepareDotNsRegistration", () => {
 
     test("the register value is re-quoted, not the stale prepare-time price", async () => {
         let current = 1000n;
-        const runtime = createFakeContractRuntime({
-            genesisHash: PASEO_ASSET_HUB_GENESIS,
-            abi: ALL_ABIS,
-            onQuery: ({ functionName }) => {
-                if (functionName === "makeCommitment") return `0x${"ab".repeat(32)}`;
-                if (functionName === "available") return true;
-                if (functionName === "priceWithoutCheckAtVersion") return quote({ price: current });
-                if (functionName === "get") return DEPLOYMENT.get;
-                if (functionName === "pricingVersion") return DEPLOYMENT.pricingVersion;
-                if (functionName === "commitments") return DEPLOYMENT.commitments;
-                if (functionName === "committedPricingVersion") {
-                    return DEPLOYMENT.committedPricingVersion;
-                }
-                if (functionName === "minCommitmentAge") return 60n;
-                if (functionName === "maxCommitmentAge") return 86400n;
-                return undefined;
-            },
-        });
+        const runtime = withNativeToEthRatio(
+            createFakeContractRuntime({
+                genesisHash: PASEO_ASSET_HUB_GENESIS,
+                abi: ALL_ABIS,
+                onQuery: ({ functionName }) => {
+                    if (functionName === "makeCommitment") return `0x${"ab".repeat(32)}`;
+                    if (functionName === "available") return true;
+                    if (functionName === "priceWithoutCheckAtVersion")
+                        return quote({ price: current });
+                    if (functionName === "get") return DEPLOYMENT.get;
+                    if (functionName === "pricingVersion") return DEPLOYMENT.pricingVersion;
+                    if (functionName === "commitments") return DEPLOYMENT.commitments;
+                    if (functionName === "committedPricingVersion") {
+                        return DEPLOYMENT.committedPricingVersion;
+                    }
+                    if (functionName === "minCommitmentAge") return 60n;
+                    if (functionName === "maxCommitmentAge") return 86400n;
+                    return undefined;
+                },
+            }),
+        );
         const r = await prepareDotNsRegistration({ ...REG, maxPrice: 8000n }, withSigner(runtime));
         expect(r.ok && r.value.price).toBe(1000n);
         if (!r.ok) return;
@@ -816,8 +835,7 @@ describe("prepareDotNsRegistration", () => {
         await r.value.prepareRegisterCall();
         const requoted = runtime.calls.find((c) => c.functionName === "priceWithoutCheckAtVersion");
         expect(requoted?.args?.[2]).toBe(r.value.pricingVersion);
-        const register = runtime.calls.find((c) => c.functionName === "register");
-        expect(register?.value).toBe(7777n);
+        expect(runtime.calls.map((c) => c.functionName)).toContain("register");
 
         current = 8001n;
         runtime.reset();
@@ -825,6 +843,62 @@ describe("prepareDotNsRegistration", () => {
         expect(tooDear.ok).toBe(false);
         if (!tooDear.ok) expect(tooDear.error.reason).toBe("PriceExceedsMax");
         expect(runtime.calls.map((c) => c.functionName)).not.toContain("register");
+    });
+
+    test.each([
+        ["a whole number of plancks", 10n ** 19n, 10n ** 11n],
+        ["a fraction of a planck, rounded up", 10n ** 19n + 1n, 10n ** 11n + 1n],
+        ["nothing", 0n, 0n],
+    ])("register attaches the plancks covering a quote of %s", async (_case, wei, plancks) => {
+        const runtime = happy({ priceWithoutCheckAtVersion: quote({ price: wei }) });
+        const r = await prepareDotNsRegistration(REG, withSigner(runtime));
+        if (!r.ok) throw r.error;
+        expect([r.value.price, r.value.maxPrice]).toEqual([wei, wei]);
+        await r.value.prepareRegisterCall();
+        const register = runtime.calls.find((c) => c.functionName === "register");
+        expect(register?.value).toBe(plancks);
+    });
+
+    test("the plancks follow the chain's NativeToEthRatio", async () => {
+        const runtime = withNativeToEthRatio(
+            happy({ priceWithoutCheckAtVersion: quote({ price: 10n ** 19n }) }),
+            async () => 1_000_000,
+        );
+        const r = await prepareDotNsRegistration(REG, withSigner(runtime));
+        if (!r.ok) throw r.error;
+        await r.value.prepareRegisterCall();
+        const register = runtime.calls.find((c) => c.functionName === "register");
+        expect(register?.value).toBe(10n ** 13n);
+    });
+
+    test.each([
+        [
+            "is missing",
+            (runtime: ContractRuntime) => {
+                (runtime.api as unknown as Record<string, unknown>).constants = undefined;
+            },
+        ],
+        [
+            "cannot be read",
+            (runtime: ContractRuntime) => {
+                withNativeToEthRatio(runtime, async () => {
+                    throw new Error("offline");
+                });
+            },
+        ],
+        [
+            "is zero",
+            (runtime: ContractRuntime) => {
+                withNativeToEthRatio(runtime, async () => 0);
+            },
+        ],
+    ])("a NativeToEthRatio that %s fails before the commit is prepared", async (_how, breakIt) => {
+        const runtime = happy();
+        breakIt(runtime);
+        const r = await prepareDotNsRegistration(REG, withSigner(runtime));
+        expect(r.ok).toBe(false);
+        if (!r.ok) expect(r.error.reason).toBe("RegistryCall");
+        expect(runtime.calls.map((c) => c.functionName)).not.toContain("commit");
     });
 
     test("a failing commitment-window read is an error, not a zero window", async () => {
@@ -1251,15 +1325,17 @@ describe("the deployment's TLD reaches every entry point", () => {
 
     /** A deployment whose protocol registry reports `.paseo`. */
     function paseoRuntime(answers: Record<string, unknown> = {}) {
-        return createFakeContractRuntime({
-            genesisHash: PASEO_ASSET_HUB_GENESIS,
-            abi: [...ALL_ABIS, ...DOTNS_PROTOCOL_REGISTRY_ABI],
-            onQuery: ({ functionName }) => {
-                if (functionName === "tld") return ".paseo";
-                if (functionName === "tldNode") return PASEO.node;
-                return { ...DEPLOYMENT, ...answers }[functionName ?? ""];
-            },
-        });
+        return withNativeToEthRatio(
+            createFakeContractRuntime({
+                genesisHash: PASEO_ASSET_HUB_GENESIS,
+                abi: [...ALL_ABIS, ...DOTNS_PROTOCOL_REGISTRY_ABI],
+                onQuery: ({ functionName }) => {
+                    if (functionName === "tld") return ".paseo";
+                    if (functionName === "tldNode") return PASEO.node;
+                    return { ...DEPLOYMENT, ...answers }[functionName ?? ""];
+                },
+            }),
+        );
     }
 
     const nodesFor = (runtime: ReturnType<typeof paseoRuntime>, fn: string) =>
@@ -1503,32 +1579,34 @@ describe("the discovered addresses reach every entry point", () => {
      * silent, so anything still calling a pinned address reads `undefined`.
      */
     function discoveringRuntime(answers: Record<string, unknown> = {}) {
-        return createFakeContractRuntime({
-            genesisHash: PASEO_ASSET_HUB_GENESIS,
-            abi: [
-                ...ALL_ABIS,
-                ...DOTNS_PROTOCOL_REGISTRY_ABI,
-                ...DOTNS_ROOT_GATEWAY_DISPATCHER_ABI,
-                ...DOTNS_POP_CONTROLLER_ABI,
-            ],
-            onQuery: ({ dest, functionName, args }) => {
-                const at = dest.toLowerCase();
-                if (functionName === "TARGET") return POP_CONTROLLER;
-                if (functionName === "protocolRegistry") {
-                    return at === DISPATCHER.toLowerCase()
-                        ? fakeDryRunResult({ revert: true })
-                        : D_PROTOCOL_REGISTRY;
-                }
-                if (functionName === "get") return DISCOVERED[String(args?.[0])] ?? ZERO;
-                if (at !== D_PROTOCOL_REGISTRY.toLowerCase() && functionName === "tld") {
-                    return undefined; // only the discovered registry knows the TLD
-                }
-                if (functionName === "tld" || functionName === "tldNode") {
-                    return functionName === "tld" ? ".paseo" : dotNsTld(".paseo").node;
-                }
-                return { ...DEPLOYMENT, ...answers }[functionName ?? ""];
-            },
-        });
+        return withNativeToEthRatio(
+            createFakeContractRuntime({
+                genesisHash: PASEO_ASSET_HUB_GENESIS,
+                abi: [
+                    ...ALL_ABIS,
+                    ...DOTNS_PROTOCOL_REGISTRY_ABI,
+                    ...DOTNS_ROOT_GATEWAY_DISPATCHER_ABI,
+                    ...DOTNS_POP_CONTROLLER_ABI,
+                ],
+                onQuery: ({ dest, functionName, args }) => {
+                    const at = dest.toLowerCase();
+                    if (functionName === "TARGET") return POP_CONTROLLER;
+                    if (functionName === "protocolRegistry") {
+                        return at === DISPATCHER.toLowerCase()
+                            ? fakeDryRunResult({ revert: true })
+                            : D_PROTOCOL_REGISTRY;
+                    }
+                    if (functionName === "get") return DISCOVERED[String(args?.[0])] ?? ZERO;
+                    if (at !== D_PROTOCOL_REGISTRY.toLowerCase() && functionName === "tld") {
+                        return undefined; // only the discovered registry knows the TLD
+                    }
+                    if (functionName === "tld" || functionName === "tldNode") {
+                        return functionName === "tld" ? ".paseo" : dotNsTld(".paseo").node;
+                    }
+                    return { ...DEPLOYMENT, ...answers }[functionName ?? ""];
+                },
+            }),
+        );
     }
 
     const destsFor = (runtime: ReturnType<typeof discoveringRuntime>, fn: string) =>

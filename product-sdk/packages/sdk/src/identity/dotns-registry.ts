@@ -217,8 +217,9 @@ export interface RegisterDotNsArgs {
     /** Reserved-name registration (default `false`). */
     reserved?: boolean;
     /**
-     * The most `register` may charge, in the chain's native units. It is bound
-     * into the commitment, so it cannot change between the two transactions.
+     * The most `register` may charge, in wei, the unit the contracts price in
+     * (18 decimals, whatever the chain's native token has). It is bound into
+     * the commitment, so it cannot change between the two transactions.
      * Defaults to the price quoted when the registration is prepared. A value
      * below that price fails with `PriceExceedsMax`.
      */
@@ -801,11 +802,13 @@ export interface DotNsRegistration {
     /** Seconds after which the commitment expires and `register` is rejected. */
     maxCommitmentAge: bigint;
     /**
-     * Quote at prepare time, at {@link DotNsRegistration.pricingVersion}. The
-     * submitted value is re-read at that same version below.
+     * Quote at prepare time, at {@link DotNsRegistration.pricingVersion}, in
+     * wei: the unit the contracts price in, 18 decimals whatever the chain's
+     * native token has. The register call re-reads it at that same version and
+     * attaches the plancks that cover it.
      */
     price: bigint;
-    /** The most `register` may charge, as bound into the commitment. */
+    /** The most `register` may charge, in wei, as bound into the commitment. */
     maxPrice: bigint;
     /**
      * The pricing version bound into the commitment. `commit` stamps the
@@ -871,6 +874,40 @@ async function quoteRegistration(
     return ok(BigInt(price));
 }
 
+/** Reads the pallet-revive constant. Structural because `ContractRuntime` does not declare it. */
+type NativeToEthRatioApi = {
+    constants: { Revive: { NativeToEthRatio: () => Promise<number | bigint> } };
+};
+
+const nativeToEthRatioCache: RuntimeCache<bigint> = new WeakMap();
+const NATIVE_TO_ETH_RATIO_KEY = "nativeToEthRatio";
+
+/**
+ * How many wei one planck of the chain's native token is worth to a contract:
+ * pallet-revive's `NativeToEthRatio`. The contracts quote in wei, and a call's
+ * attached value is in plancks, which the pallet multiplies by this ratio.
+ */
+function nativeToEthRatio(runtime: ContractRuntime): Promise<Result<bigint, DotNsError>> {
+    return cachedPerRuntime(nativeToEthRatioCache, runtime, NATIVE_TO_ETH_RATIO_KEY, async () => {
+        const unreadable = (detail: string, cause?: unknown) =>
+            err(new DotNsError("RegistryCall", `Revive.NativeToEthRatio ${detail}`, { cause }));
+        try {
+            const read = (runtime.api as unknown as Partial<NativeToEthRatioApi>).constants?.Revive
+                ?.NativeToEthRatio;
+            if (typeof read !== "function") return unreadable("is not readable on this runtime");
+            const ratio = BigInt(await read());
+            return ratio > 0n ? ok(ratio) : unreadable(`is ${ratio}`);
+        } catch (cause) {
+            return unreadable("read failed", cause);
+        }
+    });
+}
+
+/** The fewest plancks whose value to a contract covers `wei`. */
+function plancksCovering(wei: bigint, ratio: bigint): bigint {
+    return (wei + ratio - 1n) / ratio;
+}
+
 function priceExceedsMax(label: string, price: bigint, maxPrice: bigint): DotNsError {
     return new DotNsError(
         "PriceExceedsMax",
@@ -930,6 +967,9 @@ export async function prepareDotNsRegistration(
             );
         }
         const pricingVersion = BigInt(versionRes.value as string | number | bigint);
+        // Read before the commit: without it the register call cannot be built.
+        const ratio = await nativeToEthRatio(opts.runtime);
+        if (!ratio.ok) return ratio;
 
         const [availableRes, quote, grant, minRes, maxRes] = await Promise.all([
             controller.available.query(label, { origin }),
@@ -1043,8 +1083,9 @@ export async function prepareDotNsRegistration(
                 if (current.value > maxPrice) {
                     return err(priceExceedsMax(label, current.value, maxPrice));
                 }
+                // The quote is in wei and the attached value in plancks.
                 const prep = await controller.register.prepare(registration, {
-                    value: current.value,
+                    value: plancksCovering(current.value, ratio.value),
                     origin,
                 });
                 if (!prep.ok) {
