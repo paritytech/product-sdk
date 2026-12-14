@@ -593,7 +593,7 @@ describe("prepareDotNsRegistration", () => {
     const happy = (over: Record<string, unknown> = {}) =>
         runtimeWith({
             makeCommitment: `0x${"ab".repeat(32)}`,
-            priceWithoutCheck: quote(),
+            priceWithoutCheckAtVersion: quote(),
             minCommitmentAge: 60n,
             maxCommitmentAge: 86400n,
             available: true,
@@ -628,17 +628,18 @@ describe("prepareDotNsRegistration", () => {
         expect(runtime.calls.map((c) => c.functionName)).toContain("register");
     });
 
-    test("prices from priceWithoutCheck, not from price", async () => {
+    test("prices at the pricing version the commitment binds", async () => {
         const runtime = happy();
         await prepareDotNsRegistration(REG, withSigner(runtime));
         const names = runtime.calls.map((c) => c.functionName);
-        expect(names).toContain("priceWithoutCheck");
+        expect(names).toContain("priceWithoutCheckAtVersion");
         expect(names).not.toContain("price");
+        expect(names).not.toContain("priceWithoutCheck");
     });
 
     test("a governance-reserved label fails before the commit is prepared", async () => {
         const runtime = happy({
-            priceWithoutCheck: quote({
+            priceWithoutCheckAtVersion: quote({
                 status: POP_STATUS.Reserved,
                 message: "Reserved for Governance",
             }),
@@ -651,7 +652,7 @@ describe("prepareDotNsRegistration", () => {
 
     test("an owner below the required tier fails before the commit is prepared", async () => {
         const runtime = happy({
-            priceWithoutCheck: quote({
+            priceWithoutCheckAtVersion: quote({
                 status: POP_STATUS.PopFull,
                 userStatus: POP_STATUS.NoStatus,
                 message: "Requires Full personhood verification",
@@ -665,7 +666,7 @@ describe("prepareDotNsRegistration", () => {
 
     test("a verified owner meeting the tier is accepted", async () => {
         const runtime = happy({
-            priceWithoutCheck: quote({
+            priceWithoutCheckAtVersion: quote({
                 status: POP_STATUS.PopFull,
                 userStatus: POP_STATUS.PopFull,
                 price: 0n,
@@ -678,15 +679,18 @@ describe("prepareDotNsRegistration", () => {
 
     test("a payer registering for another owner is quoted the owner's price", async () => {
         expect(ss58ToH160(SIGNER)).not.toBe(OWNER);
-        const runtime = happy({ priceWithoutCheck: quote({ price: 10n }) });
+        const runtime = happy({ priceWithoutCheckAtVersion: quote({ price: 10n }) });
         const r = await prepareDotNsRegistration(REG, withSigner(runtime));
         expect(r.ok && r.value.price).toBe(10n);
-        const quoted = runtime.calls.find((c) => c.functionName === "priceWithoutCheck");
-        expect(quoted?.args).toEqual(["alice", OWNER]);
+        const quoted = runtime.calls.find((c) => c.functionName === "priceWithoutCheckAtVersion");
+        expect(quoted?.args).toEqual(["alice", OWNER, DEPLOYMENT.pricingVersion]);
     });
 
     test("the commitment binds the quoted price and the current pricing version", async () => {
-        const runtime = happy({ priceWithoutCheck: quote({ price: 10n }), pricingVersion: 7n });
+        const runtime = happy({
+            priceWithoutCheckAtVersion: quote({ price: 10n }),
+            pricingVersion: 7n,
+        });
         const r = await prepareDotNsRegistration(REG, withSigner(runtime));
         expect(r.ok && [r.value.maxPrice, r.value.pricingVersion]).toEqual([10n, 7n]);
         const committed = runtime.calls.find((c) => c.functionName === "makeCommitment");
@@ -700,9 +704,17 @@ describe("prepareDotNsRegistration", () => {
     });
 
     test("a caller's maxPrice replaces the quoted one in the commitment", async () => {
-        const runtime = happy({ priceWithoutCheck: quote({ price: 10n }) });
+        const runtime = happy({ priceWithoutCheckAtVersion: quote({ price: 10n }) });
         const r = await prepareDotNsRegistration({ ...REG, maxPrice: 25n }, withSigner(runtime));
         expect(r.ok && [r.value.price, r.value.maxPrice]).toEqual([10n, 25n]);
+    });
+
+    test("a maxPrice below the price fails before the commit is prepared", async () => {
+        const runtime = happy({ priceWithoutCheckAtVersion: quote({ price: 10n }) });
+        const r = await prepareDotNsRegistration({ ...REG, maxPrice: 9n }, withSigner(runtime));
+        expect(r.ok).toBe(false);
+        if (!r.ok) expect(r.error.reason).toBe("PriceExceedsMax");
+        expect(runtime.calls.map((c) => c.functionName)).not.toContain("commit");
     });
 
     test("register carries the registration the commitment was made from", async () => {
@@ -745,7 +757,7 @@ describe("prepareDotNsRegistration", () => {
             onQuery: ({ functionName }) => {
                 if (functionName === "makeCommitment") return `0x${"ab".repeat(32)}`;
                 if (functionName === "available") return true;
-                if (functionName === "priceWithoutCheck") return quote({ price: current });
+                if (functionName === "priceWithoutCheckAtVersion") return quote({ price: current });
                 if (functionName === "protocolVersion") return DEPLOYMENT.protocolVersion;
                 if (functionName === "pricingVersion") return DEPLOYMENT.pricingVersion;
                 if (functionName === "minCommitmentAge") return 60n;
@@ -753,15 +765,24 @@ describe("prepareDotNsRegistration", () => {
                 return undefined;
             },
         });
-        const r = await prepareDotNsRegistration(REG, withSigner(runtime));
+        const r = await prepareDotNsRegistration({ ...REG, maxPrice: 8000n }, withSigner(runtime));
         expect(r.ok && r.value.price).toBe(1000n);
         if (!r.ok) return;
 
-        current = 7777n; // price moves during the mandatory wait
+        current = 7777n;
         runtime.reset();
         await r.value.prepareRegisterCall();
+        const requoted = runtime.calls.find((c) => c.functionName === "priceWithoutCheckAtVersion");
+        expect(requoted?.args?.[2]).toBe(r.value.pricingVersion);
         const register = runtime.calls.find((c) => c.functionName === "register");
         expect(register?.value).toBe(7777n);
+
+        current = 8001n;
+        runtime.reset();
+        const tooDear = await r.value.prepareRegisterCall();
+        expect(tooDear.ok).toBe(false);
+        if (!tooDear.ok) expect(tooDear.error.reason).toBe("PriceExceedsMax");
+        expect(runtime.calls.map((c) => c.functionName)).not.toContain("register");
     });
 
     test("a failing commitment-window read is an error, not a zero window", async () => {
@@ -817,7 +838,7 @@ describe("error causes", () => {
     test("a failed pricing read carries its payload", async () => {
         const runtime = runtimeWith({
             makeCommitment: `0x${"ab".repeat(32)}`,
-            priceWithoutCheck: fakeDryRunResult({ failure: FAILURE }),
+            priceWithoutCheckAtVersion: fakeDryRunResult({ failure: FAILURE }),
             minCommitmentAge: 60n,
             maxCommitmentAge: 86400n,
             available: true,
@@ -921,7 +942,7 @@ describe("availability and registration agree", () => {
                 runtime: runtimeWith({
                     available: true,
                     makeCommitment: `0x${"ab".repeat(32)}`,
-                    priceWithoutCheck: {
+                    priceWithoutCheckAtVersion: {
                         price: 0n,
                         status: POP_STATUS.Reserved,
                         userStatus: POP_STATUS.NoStatus,
@@ -965,7 +986,7 @@ describe("availability and registration agree", () => {
 describe("registration refuses a taken name before the commit", () => {
     const base = {
         makeCommitment: `0x${"ab".repeat(32)}`,
-        priceWithoutCheck: {
+        priceWithoutCheckAtVersion: {
             price: 1000n,
             status: POP_STATUS.NoStatus,
             userStatus: POP_STATUS.NoStatus,
@@ -1262,7 +1283,7 @@ describe("the deployment's TLD reaches every entry point", () => {
         const runtime = paseoRuntime({
             available: true,
             makeCommitment: `0x${"ab".repeat(32)}`,
-            priceWithoutCheck: [1n, POP_STATUS.NoStatus, POP_STATUS.PopFull, ""],
+            priceWithoutCheckAtVersion: [1n, POP_STATUS.NoStatus, POP_STATUS.PopFull, ""],
             minCommitmentAge: 60n,
             maxCommitmentAge: 86400n,
         });
@@ -1548,7 +1569,7 @@ describe("the discovered addresses reach every entry point", () => {
         const runtime = discoveringRuntime({
             available: true,
             makeCommitment: `0x${"ab".repeat(32)}`,
-            priceWithoutCheck: [1n, POP_STATUS.NoStatus, POP_STATUS.PopFull, ""],
+            priceWithoutCheckAtVersion: [1n, POP_STATUS.NoStatus, POP_STATUS.PopFull, ""],
             minCommitmentAge: 60n,
             maxCommitmentAge: 86400n,
         });
@@ -1558,7 +1579,9 @@ describe("the discovered addresses reach every entry point", () => {
         );
         expect(r.ok).toBe(true);
         expect(destsFor(runtime, "available")).toEqual([D_CONTROLLER.toLowerCase()]);
-        expect(destsFor(runtime, "priceWithoutCheck")).toEqual([D_POP_RULES.toLowerCase()]);
+        expect(destsFor(runtime, "priceWithoutCheckAtVersion")).toEqual([
+            D_POP_RULES.toLowerCase(),
+        ]);
     });
 
     test("the walk runs once, no matter how many entry points are called", async () => {

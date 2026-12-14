@@ -218,7 +218,8 @@ export interface RegisterDotNsArgs {
     /**
      * The most `register` may charge, in the chain's native units. It is bound
      * into the commitment, so it cannot change between the two transactions.
-     * Defaults to the price quoted when the registration is prepared.
+     * Defaults to the price quoted when the registration is prepared. A value
+     * below that price fails with `PriceExceedsMax`.
      */
     maxPrice?: bigint;
 }
@@ -837,7 +838,10 @@ export interface DotNsRegistration {
     minCommitmentAge: bigint;
     /** Seconds after which the commitment expires and `register` is rejected. */
     maxCommitmentAge: bigint;
-    /** Quote at prepare time, for display. The submitted value is re-read below. */
+    /**
+     * Quote at prepare time, at {@link DotNsRegistration.pricingVersion}. The
+     * submitted value is re-read at that same version below.
+     */
     price: bigint;
     /** The most `register` may charge, as bound into the commitment. */
     maxPrice: bigint;
@@ -858,21 +862,28 @@ export interface DotNsRegistration {
     prepareRegisterCall: () => Promise<Result<BatchableCall, DotNsError>>;
 }
 
-/** What `register` will charge, and whether it will accept the owner at all. */
+/**
+ * What `register` will charge for a commitment stamped with `pricingVersion`,
+ * and whether it will accept the owner at all.
+ */
 async function quoteRegistration(
     popRules: ReturnType<typeof contractOf>,
     label: string,
     owner: string,
+    pricingVersion: bigint,
     origin: SS58String,
 ): Promise<Result<bigint, DotNsError>> {
     // `price(label)` is not what register charges: it skips every eligibility
     // rule and ignores the owner. The owner-aware variant reports the same
     // classification register applies, without reverting on it. Register
-    // charges this price whether the owner or another account pays.
-    const quote = await popRules.priceWithoutCheck.query(label, owner, { origin });
+    // charges this price, at the commitment's pricing version, whether the
+    // owner or another account pays.
+    const quote = await popRules.priceWithoutCheckAtVersion.query(label, owner, pricingVersion, {
+        origin,
+    });
     if (!quote.success) {
         return err(
-            new DotNsError("RegistryCall", "PopRules.priceWithoutCheck failed", {
+            new DotNsError("RegistryCall", "PopRules.priceWithoutCheckAtVersion failed", {
                 cause: quote.value,
             }),
         );
@@ -897,6 +908,13 @@ async function quoteRegistration(
     return ok(BigInt(price));
 }
 
+function priceExceedsMax(label: string, price: bigint, maxPrice: bigint): DotNsError {
+    return new DotNsError(
+        "PriceExceedsMax",
+        `"${label}" costs ${price}, above the registration's maxPrice of ${maxPrice}`,
+    );
+}
+
 /**
  * Prepare a dotNS registration: the commit call, the shared secret, the timing
  * window, and a thunk that builds the register call afterwards.
@@ -906,9 +924,9 @@ async function quoteRegistration(
  *   3. `await prepareRegisterCall()`, then submit what it returns
  *
  * Eligibility is checked here, before the caller pays for the commit: a
- * governance-reserved label, a name under a live governance grant, or an owner
- * below the tier the label requires, fails now rather than on the second
- * transaction.
+ * governance-reserved label, a name under a live governance grant, an owner
+ * below the tier the label requires, or a `maxPrice` below the price, fails
+ * now rather than on the second transaction.
  */
 export async function prepareDotNsRegistration(
     args: RegisterDotNsArgs,
@@ -939,10 +957,20 @@ export async function prepareDotNsRegistration(
         );
         const popRules = contractOf(opts.runtime, popRulesAddr as HexString, DOTNS_POP_RULES_ABI);
 
-        const [availableRes, quote, versionRes, grant, minRes, maxRes] = await Promise.all([
+        // Read first: the quote must be for the version the commitment binds.
+        const versionRes = await popRules.pricingVersion.query({ origin });
+        if (!versionRes.success) {
+            return err(
+                new DotNsError("RegistryCall", "PopRules.pricingVersion call failed", {
+                    cause: versionRes.value,
+                }),
+            );
+        }
+        const pricingVersion = BigInt(versionRes.value as string | number | bigint);
+
+        const [availableRes, quote, grant, minRes, maxRes] = await Promise.all([
             controller.available.query(label, { origin }),
-            quoteRegistration(popRules, label, args.owner, origin),
-            popRules.pricingVersion.query({ origin }),
+            quoteRegistration(popRules, label, args.owner, pricingVersion, origin),
             grantLeavesNameOpen(opts, addrs.value, namehash(normalized, tld)),
             controller.minCommitmentAge.query({ origin }),
             controller.maxCommitmentAge.query({ origin }),
@@ -966,13 +994,8 @@ export async function prepareDotNsRegistration(
             );
         }
         if (!quote.ok) return quote;
-        if (!versionRes.success) {
-            return err(
-                new DotNsError("RegistryCall", "PopRules.pricingVersion call failed", {
-                    cause: versionRes.value,
-                }),
-            );
-        }
+        const maxPrice = args.maxPrice ?? quote.value;
+        if (quote.value > maxPrice) return err(priceExceedsMax(label, quote.value, maxPrice));
         if (!minRes.success || !maxRes.success) {
             return err(
                 new DotNsError("RegistryCall", "commitment window read failed", {
@@ -980,8 +1003,6 @@ export async function prepareDotNsRegistration(
                 }),
             );
         }
-        const maxPrice = args.maxPrice ?? quote.value;
-        const pricingVersion = BigInt(versionRes.value as string | number | bigint);
         const registration = {
             label,
             owner: args.owner,
@@ -1019,10 +1040,20 @@ export async function prepareDotNsRegistration(
             maxPrice,
             pricingVersion,
             prepareRegisterCall: async () => {
-                // Re-quoted, not reused: the price and the owner's tier can both
+                // Re-quoted at the commitment's pricing version, which is what
+                // register charges: the owner's tier, and with it the price, can
                 // move during the mandatory wait.
-                const current = await quoteRegistration(popRules, label, args.owner, origin);
+                const current = await quoteRegistration(
+                    popRules,
+                    label,
+                    args.owner,
+                    pricingVersion,
+                    origin,
+                );
                 if (!current.ok) return current;
+                if (current.value > maxPrice) {
+                    return err(priceExceedsMax(label, current.value, maxPrice));
+                }
                 const prep = await controller.register.prepare(registration, {
                     value: current.value,
                     origin,

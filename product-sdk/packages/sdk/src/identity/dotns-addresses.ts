@@ -368,7 +368,7 @@ function gatewayOf(opts: DotNsClientOptions): DotNsGatewayQueryApi | null {
  *
  * Pallet -> `popController.protocolRegistry()` -> `get(key)` per role. The
  * pallet stores the PoP controller itself, or a `RootGatewayDispatcher` whose
- * `TARGET()` is that controller, and {@link popControllerOf} tells them apart.
+ * `TARGET()` is that controller, and {@link protocolRegistryBehind} tells them apart.
  * These steps are sequential because each answer is the next call's address;
  * the role reads are not, so they go together.
  *

@@ -209,9 +209,10 @@ export const DOTNS_REGISTRAR_CONTROLLER_ABI: AbiEntry[] = [
  *
  * `price` is the label-only cost and runs no eligibility rules, so it is not
  * what `register` charges. `register` charges the owner-aware price, whoever
- * pays: `priceWithoutCheck(label, owner).price` at the pricing version the
- * commitment was stamped with. `pricingVersion` is the version a commitment
- * made now is stamped with.
+ * pays, at the pricing version the commitment was stamped with:
+ * `priceWithoutCheckAtVersion(label, owner, version).price`. `pricingVersion`
+ * is the version a commitment made now is stamped with, and
+ * `priceWithoutCheck` prices at that current version.
  *
  * `PopStatus` encodes as `uint8`: 0 NoStatus, 1 PopLite, 2 PopFull, 3 Reserved.
  */
@@ -229,6 +230,28 @@ export const DOTNS_POP_RULES_ABI: AbiEntry[] = [
         inputs: [
             { name: "name", type: "string" },
             { name: "userAddress", type: "address" },
+        ],
+        outputs: [
+            {
+                name: "metadata",
+                type: "tuple",
+                components: [
+                    { name: "price", type: "uint256" },
+                    { name: "status", type: "uint8" },
+                    { name: "userStatus", type: "uint8" },
+                    { name: "message", type: "string" },
+                ],
+            },
+        ],
+        stateMutability: "view",
+    },
+    {
+        type: "function",
+        name: "priceWithoutCheckAtVersion",
+        inputs: [
+            { name: "name", type: "string" },
+            { name: "userAddress", type: "address" },
+            { name: "pricingVersionValue", type: "uint256" },
         ],
         outputs: [
             {
