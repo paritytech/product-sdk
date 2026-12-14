@@ -15,6 +15,7 @@ import { ss58ToH160 } from "@parity/product-sdk-address";
 import type { SS58String } from "polkadot-api";
 import { describe, expect, test } from "vitest";
 import {
+    DOTNS_NAME_WHITELIST_ABI,
     DOTNS_POP_CONTROLLER_ABI,
     DOTNS_POP_RULES_ABI,
     DOTNS_PROTOCOL_REGISTRY_ABI,
@@ -67,6 +68,8 @@ const ALL_ABIS: AbiEntry[] = [
     ...DOTNS_RESOLVER_WRITE_ABI,
     ...DOTNS_REGISTRAR_CONTROLLER_ABI,
     ...DOTNS_POP_RULES_ABI,
+    ...DOTNS_PROTOCOL_REGISTRY_ABI,
+    ...DOTNS_NAME_WHITELIST_ABI,
 ];
 
 /** Unset pointer / unregistered owner. */
@@ -95,8 +98,14 @@ const holderQuote = (status: number) => ({
     message: "",
 });
 
+/** What every fake deployment declares unless a test overrides it. */
+const DEPLOYMENT = { protocolVersion: "1.1.0", pricingVersion: 1n };
+/** A stand-in `DotnsNameWhitelist` address. */
+const WHITELIST = "0x3333333333333333333333333333333333333333";
+
 /** A runtime whose view calls answer from `answers`, keyed by function name. */
-function runtimeWith(answers: Record<string, unknown>) {
+function runtimeWith(overrides: Record<string, unknown>) {
+    const answers: Record<string, unknown> = { ...DEPLOYMENT, ...overrides };
     return createFakeContractRuntime({
         genesisHash: PASEO_ASSET_HUB_GENESIS,
         abi: ALL_ABIS,
@@ -246,6 +255,7 @@ describe("isDotNsAvailable", () => {
             "available",
             "classifyName",
             "isBaseNameReserved",
+            "protocolVersion",
         ]);
     });
 
@@ -271,9 +281,9 @@ describe("isDotNsAvailable", () => {
         expect(r).toEqual({ ok: true, value: false });
     });
 
-    // DotNS up to 1.0.0: PopRules' quote lets the reservation's holder register
+    // dotNS up to 1.0.0: PopRules' quote lets the reservation's holder register
     // the name, so someone can still claim it.
-    test("a reserved name its holder may still register is available (DotNS 1.0.0)", async () => {
+    test("a reserved name its holder may still register is available (dotNS 1.0.0)", async () => {
         const runtime = runtimeWith({
             available: true,
             classifyName: OPEN,
@@ -286,9 +296,9 @@ describe("isDotNsAvailable", () => {
         expect(priced?.args?.slice(0, 2)).toEqual(["alicebob", OWNER]);
     });
 
-    // DotNS 1.1.0: a live reservation keeps the name off public registration for
+    // dotNS 1.1.0: a live reservation keeps the name off public registration for
     // every account, its holder included, so nobody can claim it publicly.
-    test("a reserved name PopRules refuses even to its holder is not available (DotNS 1.1.0)", async () => {
+    test("a reserved name PopRules refuses even to its holder is not available (dotNS 1.1.0)", async () => {
         const runtime = runtimeWith({
             available: true,
             classifyName: OPEN,
@@ -330,6 +340,88 @@ describe("isDotNsAvailable", () => {
             available: true,
             classifyName: OPEN,
             isBaseNameReserved: fakeDryRunResult({ failure: { type: "ContractTrapped" } }),
+        });
+        const r = await isDotNsAvailable("alicebob.dot", { runtime, tld: DOT_TLD });
+        expect(r.ok).toBe(false);
+        if (!r.ok) expect(r.error.reason).toBe("RegistryCall");
+    });
+
+    const UNMINTED = { available: true, classifyName: OPEN, isBaseNameReserved: NOT_RESERVED };
+
+    test("a name under a live grant is not available (dotNS 2.0.1)", async () => {
+        const runtime = runtimeWith({
+            ...UNMINTED,
+            protocolVersion: "2.0.1",
+            get: WHITELIST,
+            granteeOfNode: OWNER,
+        });
+        const r = await isDotNsAvailable("alicebob.dot", { runtime, tld: DOT_TLD });
+        expect(r).toEqual({ ok: true, value: false });
+        const asked = runtime.calls.find((c) => c.functionName === "granteeOfNode");
+        expect([asked?.dest.toLowerCase(), asked?.args]).toEqual([
+            WHITELIST,
+            [namehash("alicebob.dot", DOT_TLD)],
+        ]);
+    });
+
+    test("a name nobody was granted is available (dotNS 2.0.1)", async () => {
+        const runtime = runtimeWith({
+            ...UNMINTED,
+            protocolVersion: "2.0.1",
+            get: WHITELIST,
+            granteeOfNode: ZERO,
+        });
+        const r = await isDotNsAvailable("alicebob.dot", { runtime, tld: DOT_TLD });
+        expect(r).toEqual({ ok: true, value: true });
+    });
+
+    test("a deployment without a whitelist has no grants (dotNS 2.0.1)", async () => {
+        const runtime = runtimeWith({ ...UNMINTED, protocolVersion: "2.0.1", get: ZERO });
+        const r = await isDotNsAvailable("alicebob.dot", { runtime, tld: DOT_TLD });
+        expect(r).toEqual({ ok: true, value: true });
+        expect(runtime.calls.map((c) => c.functionName)).not.toContain("granteeOfNode");
+    });
+
+    test.each(["1.1.0", "2.0.0", "2.0", "next"])(
+        "release %s does not read grants",
+        async (protocolVersion) => {
+            const runtime = runtimeWith({ ...UNMINTED, protocolVersion });
+            const r = await isDotNsAvailable("alicebob.dot", { runtime, tld: DOT_TLD });
+            expect(r).toEqual({ ok: true, value: true });
+            expect(runtime.calls.map((c) => c.functionName)).not.toContain("get");
+        },
+    );
+
+    test.each(["2.0.1", "2.0.2-rc.1", "2.1.0", "3.0.0"])(
+        "release %s reads grants",
+        async (protocolVersion) => {
+            const runtime = runtimeWith({
+                ...UNMINTED,
+                protocolVersion,
+                get: WHITELIST,
+                granteeOfNode: OWNER,
+            });
+            const r = await isDotNsAvailable("alicebob.dot", { runtime, tld: DOT_TLD });
+            expect(r).toEqual({ ok: true, value: false });
+        },
+    );
+
+    test("a failing release read is an error", async () => {
+        const runtime = runtimeWith({
+            ...UNMINTED,
+            protocolVersion: fakeDryRunResult({ failure: { type: "ContractTrapped" } }),
+        });
+        const r = await isDotNsAvailable("alicebob.dot", { runtime, tld: DOT_TLD });
+        expect(r.ok).toBe(false);
+        if (!r.ok) expect(r.error.reason).toBe("RegistryCall");
+    });
+
+    test("a failing grant read is an error", async () => {
+        const runtime = runtimeWith({
+            ...UNMINTED,
+            protocolVersion: "2.0.1",
+            get: WHITELIST,
+            granteeOfNode: fakeDryRunResult({ failure: { type: "ContractTrapped" } }),
         });
         const r = await isDotNsAvailable("alicebob.dot", { runtime, tld: DOT_TLD });
         expect(r.ok).toBe(false);
@@ -502,7 +594,6 @@ describe("prepareDotNsRegistration", () => {
         runtimeWith({
             makeCommitment: `0x${"ab".repeat(32)}`,
             priceWithoutCheck: quote(),
-            transferFloor: 0n,
             minCommitmentAge: 60n,
             maxCommitmentAge: 86400n,
             available: true,
@@ -585,20 +676,65 @@ describe("prepareDotNsRegistration", () => {
         if (r.ok) expect(r.value.price).toBe(0n);
     });
 
-    test("the direct path skips the friction read", async () => {
-        // SIGNER derives to a different H160 than OWNER, so force the direct
-        // case by registering to the payer's own address.
-        const payer = ss58ToH160(SIGNER);
-        const runtime = happy();
-        await prepareDotNsRegistration({ name: "alice.dot", owner: payer }, withSigner(runtime));
-        expect(runtime.calls.map((c) => c.functionName)).not.toContain("transferFloor");
+    test("a payer registering for another owner is quoted the owner's price", async () => {
+        expect(ss58ToH160(SIGNER)).not.toBe(OWNER);
+        const runtime = happy({ priceWithoutCheck: quote({ price: 10n }) });
+        const r = await prepareDotNsRegistration(REG, withSigner(runtime));
+        expect(r.ok && r.value.price).toBe(10n);
+        const quoted = runtime.calls.find((c) => c.functionName === "priceWithoutCheck");
+        expect(quoted?.args).toEqual(["alice", OWNER]);
     });
 
-    test("a cross-payer registration charges the friction floor when it is higher", async () => {
-        const runtime = happy({ priceWithoutCheck: quote({ price: 10n }), transferFloor: 5000n });
+    test("the commitment binds the quoted price and the current pricing version", async () => {
+        const runtime = happy({ priceWithoutCheck: quote({ price: 10n }), pricingVersion: 7n });
         const r = await prepareDotNsRegistration(REG, withSigner(runtime));
-        expect(r.ok).toBe(true);
-        if (r.ok) expect(r.value.price).toBe(5000n);
+        expect(r.ok && [r.value.maxPrice, r.value.pricingVersion]).toEqual([10n, 7n]);
+        const committed = runtime.calls.find((c) => c.functionName === "makeCommitment");
+        expect(committed?.args?.[0]).toMatchObject({
+            label: "alice",
+            owner: OWNER,
+            reserved: false,
+            maxPrice: 10n,
+            pricingVersion: 7n,
+        });
+    });
+
+    test("a caller's maxPrice replaces the quoted one in the commitment", async () => {
+        const runtime = happy({ priceWithoutCheck: quote({ price: 10n }) });
+        const r = await prepareDotNsRegistration({ ...REG, maxPrice: 25n }, withSigner(runtime));
+        expect(r.ok && [r.value.price, r.value.maxPrice]).toEqual([10n, 25n]);
+    });
+
+    test("register carries the registration the commitment was made from", async () => {
+        const runtime = happy({ pricingVersion: 7n });
+        const r = await prepareDotNsRegistration(REG, withSigner(runtime));
+        if (!r.ok) throw r.error;
+        const committed = runtime.calls.find((c) => c.functionName === "makeCommitment");
+        await r.value.prepareRegisterCall();
+        const register = runtime.calls.find((c) => c.functionName === "register");
+        expect(register?.args).toEqual(committed?.args);
+    });
+
+    test("a failing pricing-version read is an error", async () => {
+        const runtime = happy({
+            pricingVersion: fakeDryRunResult({ failure: { type: "ContractTrapped" } }),
+        });
+        const r = await prepareDotNsRegistration(REG, withSigner(runtime));
+        expect(r.ok).toBe(false);
+        if (!r.ok) expect(r.error.reason).toBe("RegistryCall");
+        expect(runtime.calls.map((c) => c.functionName)).not.toContain("commit");
+    });
+
+    test("a name under a live grant fails before the commit is prepared (dotNS 2.0.1)", async () => {
+        const runtime = happy({
+            protocolVersion: "2.0.1",
+            get: WHITELIST,
+            granteeOfNode: OWNER,
+        });
+        const r = await prepareDotNsRegistration(REG, withSigner(runtime));
+        expect(r.ok).toBe(false);
+        if (!r.ok) expect(r.error.reason).toBe("NameReserved");
+        expect(runtime.calls.map((c) => c.functionName)).not.toContain("commit");
     });
 
     test("the register value is re-quoted, not the stale prepare-time price", async () => {
@@ -610,7 +746,8 @@ describe("prepareDotNsRegistration", () => {
                 if (functionName === "makeCommitment") return `0x${"ab".repeat(32)}`;
                 if (functionName === "available") return true;
                 if (functionName === "priceWithoutCheck") return quote({ price: current });
-                if (functionName === "transferFloor") return 0n;
+                if (functionName === "protocolVersion") return DEPLOYMENT.protocolVersion;
+                if (functionName === "pricingVersion") return DEPLOYMENT.pricingVersion;
                 if (functionName === "minCommitmentAge") return 60n;
                 if (functionName === "maxCommitmentAge") return 86400n;
                 return undefined;
@@ -1057,7 +1194,7 @@ describe("the deployment's TLD reaches every entry point", () => {
             onQuery: ({ functionName }) => {
                 if (functionName === "tld") return ".paseo";
                 if (functionName === "tldNode") return PASEO.node;
-                return answers[functionName ?? ""];
+                return { ...DEPLOYMENT, ...answers }[functionName ?? ""];
             },
         });
     }
@@ -1126,7 +1263,6 @@ describe("the deployment's TLD reaches every entry point", () => {
             available: true,
             makeCommitment: `0x${"ab".repeat(32)}`,
             priceWithoutCheck: [1n, POP_STATUS.NoStatus, POP_STATUS.PopFull, ""],
-            transferFloor: 0n,
             minCommitmentAge: 60n,
             maxCommitmentAge: 86400n,
         });
@@ -1315,7 +1451,11 @@ describe("the discovered addresses reach every entry point", () => {
             onQuery: ({ dest, functionName, args }) => {
                 const at = dest.toLowerCase();
                 if (functionName === "TARGET") return POP_CONTROLLER;
-                if (functionName === "protocolRegistry") return D_PROTOCOL_REGISTRY;
+                if (functionName === "protocolRegistry") {
+                    return at === DISPATCHER.toLowerCase()
+                        ? fakeDryRunResult({ revert: true })
+                        : D_PROTOCOL_REGISTRY;
+                }
                 if (functionName === "get") return DISCOVERED[String(args?.[0])] ?? ZERO;
                 if (at !== D_PROTOCOL_REGISTRY.toLowerCase() && functionName === "tld") {
                     return undefined; // only the discovered registry knows the TLD
@@ -1323,8 +1463,7 @@ describe("the discovered addresses reach every entry point", () => {
                 if (functionName === "tld" || functionName === "tldNode") {
                     return functionName === "tld" ? ".paseo" : dotNsTld(".paseo").node;
                 }
-                if (functionName && functionName in answers) return answers[functionName];
-                return undefined;
+                return { ...DEPLOYMENT, ...answers }[functionName ?? ""];
             },
         });
     }
@@ -1410,7 +1549,6 @@ describe("the discovered addresses reach every entry point", () => {
             available: true,
             makeCommitment: `0x${"ab".repeat(32)}`,
             priceWithoutCheck: [1n, POP_STATUS.NoStatus, POP_STATUS.PopFull, ""],
-            transferFloor: 0n,
             minCommitmentAge: 60n,
             maxCommitmentAge: 86400n,
         });

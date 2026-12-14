@@ -337,7 +337,7 @@ function createWalletApi(signerManager: SignerManager): WalletApi {
             ) as unknown as PeopleUsernameQueryApi;
             const owner = await resolvePeopleUsernameOwner(username, peopleApi);
             if (!owner) {
-                throw new Error(`No account owns DotNS username "${username}"`);
+                throw new Error(`No account owns dotNS username "${username}"`);
             }
 
             const publicKey = accountIdBytes(owner);
@@ -355,7 +355,7 @@ function createWalletApi(signerManager: SignerManager): WalletApi {
                 };
             } catch (cause) {
                 throw new Error(
-                    `Failed to sign with DotNS username "${username}": ${
+                    `Failed to sign with dotNS username "${username}": ${
                         cause instanceof Error ? cause.message : String(cause)
                     }`,
                     { cause },
@@ -415,7 +415,7 @@ async function getPrimaryUsername(accountsProvider: HostAccountsProvider): Promi
     );
     const username = result.primaryUsername.trim();
     if (!username) {
-        throw new Error("Host identity did not provide a primary DotNS username");
+        throw new Error("Host identity did not provide a primary dotNS username");
     }
     return username;
 }

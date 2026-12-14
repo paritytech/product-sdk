@@ -1,7 +1,7 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Minimal ABIs for the DotNS contracts: the read and write methods this module
+ * Minimal ABIs for the dotNS contracts: the read and write methods this module
  * calls, and nothing else. Sourced from `paritytech/dotns` (`contracts/registry`,
  * `contracts/resolvers`, `contracts/registrars`, `contracts/pop`).
  */
@@ -129,10 +129,23 @@ export const DOTNS_RESOLVER_WRITE_ABI: AbiEntry[] = [
     },
 ];
 
+/** The fields of `IDotnsRegistrarController.Registration`, in order. */
+const REGISTRATION_COMPONENTS = [
+    { name: "label", type: "string" },
+    { name: "owner", type: "address" },
+    { name: "secret", type: "bytes32" },
+    { name: "reserved", type: "bool" },
+    { name: "maxPrice", type: "uint256" },
+    { name: "pricingVersion", type: "uint256" },
+];
+
 /**
  * `DotnsRegistrarController` — the commit-reveal registration flow. `register`
  * is payable; the value is the price from {@link DOTNS_POP_RULES_ABI}.
- * `Registration` = (label, owner, secret, reserved).
+ * `Registration` = (label, owner, secret, reserved, maxPrice, pricingVersion).
+ * `commit` stamps the commitment with the current pricing version, and
+ * `register` requires the registration to carry that same version and a
+ * `maxPrice` at or above what it charges.
  */
 export const DOTNS_REGISTRAR_CONTROLLER_ABI: AbiEntry[] = [
     {
@@ -163,12 +176,7 @@ export const DOTNS_REGISTRAR_CONTROLLER_ABI: AbiEntry[] = [
             {
                 name: "registration",
                 type: "tuple",
-                components: [
-                    { name: "label", type: "string" },
-                    { name: "owner", type: "address" },
-                    { name: "secret", type: "bytes32" },
-                    { name: "reserved", type: "bool" },
-                ],
+                components: REGISTRATION_COMPONENTS,
             },
         ],
         outputs: [{ name: "commitment", type: "bytes32" }],
@@ -188,12 +196,7 @@ export const DOTNS_REGISTRAR_CONTROLLER_ABI: AbiEntry[] = [
             {
                 name: "registration",
                 type: "tuple",
-                components: [
-                    { name: "label", type: "string" },
-                    { name: "owner", type: "address" },
-                    { name: "secret", type: "bytes32" },
-                    { name: "reserved", type: "bool" },
-                ],
+                components: REGISTRATION_COMPONENTS,
             },
         ],
         outputs: [],
@@ -205,9 +208,10 @@ export const DOTNS_REGISTRAR_CONTROLLER_ABI: AbiEntry[] = [
  * `PopRules` — registration pricing.
  *
  * `price` is the label-only cost and runs no eligibility rules, so it is not
- * what `register` charges. `register` uses the owner-aware variants and adds
- * `transferFloor` when the payer is not the owner:
- * `max(priceWithoutCheck(label, owner).price, transferFloor(label, payer, owner))`.
+ * what `register` charges. `register` charges the owner-aware price, whoever
+ * pays: `priceWithoutCheck(label, owner).price` at the pricing version the
+ * commitment was stamped with. `pricingVersion` is the version a commitment
+ * made now is stamped with.
  *
  * `PopStatus` encodes as `uint8`: 0 NoStatus, 1 PopLite, 2 PopFull, 3 Reserved.
  */
@@ -263,19 +267,16 @@ export const DOTNS_POP_RULES_ABI: AbiEntry[] = [
     },
     {
         type: "function",
-        name: "transferFloor",
-        inputs: [
-            { name: "name", type: "string" },
-            { name: "from", type: "address" },
-            { name: "to", type: "address" },
-        ],
-        outputs: [{ name: "floor", type: "uint256" }],
+        name: "pricingVersion",
+        inputs: [],
+        outputs: [{ name: "modelVersion", type: "uint256" }],
         stateMutability: "view",
     },
 ];
 
 /**
- * `IDotnsProtocolRegistry`, the two TLD getters.
+ * `IDotnsProtocolRegistry`: the two TLD getters, the role lookup and the
+ * release the deployment declares.
  *
  * The TLD is per network: `initialize(tldLabel)` fixes it once at deployment
  * and there is no setter, so these are immutable for the life of a deployment.
@@ -285,6 +286,8 @@ export const DOTNS_POP_RULES_ABI: AbiEntry[] = [
  *
  * Deployments predating `dotns` `b4096968` have neither getter — the TLD was a
  * compile-time constant there — and revert with an empty payload.
+ *
+ * `protocolVersion()` returns the dotNS release as a semver string (`"2.0.1"`).
  */
 export const DOTNS_PROTOCOL_REGISTRY_ABI: AbiEntry[] = [
     {
@@ -308,12 +311,35 @@ export const DOTNS_PROTOCOL_REGISTRY_ABI: AbiEntry[] = [
         outputs: [{ name: "addr", type: "address" }],
         stateMutability: "view",
     },
+    {
+        type: "function",
+        name: "protocolVersion",
+        inputs: [],
+        outputs: [{ name: "semver", type: "string" }],
+        stateMutability: "view",
+    },
+];
+
+/**
+ * `DotnsNameWhitelist.granteeOfNode`: the account holding a live governance
+ * grant of a node, or the zero address when none does. Present from dotNS
+ * 2.0.1, where `register` refuses a name under a live grant.
+ */
+export const DOTNS_NAME_WHITELIST_ABI: AbiEntry[] = [
+    {
+        type: "function",
+        name: "granteeOfNode",
+        inputs: [{ name: "node", type: "bytes32" }],
+        outputs: [{ name: "winner", type: "address" }],
+        stateMutability: "view",
+    },
 ];
 
 /**
  * `RootGatewayDispatcher.TARGET`, the PoP controller it forwards to. `immutable`,
  * so a rotation means a new dispatcher and a new pallet value, which is why
- * discovery starts at the pallet rather than here.
+ * discovery starts at the pallet rather than here. Only a network whose pallet
+ * still stores a dispatcher takes this hop; the others store the controller.
  */
 export const DOTNS_ROOT_GATEWAY_DISPATCHER_ABI: AbiEntry[] = [
     {
@@ -352,7 +378,7 @@ function addressesOf(dotns: (typeof STACK_DOTNS)[Environment]): DotNsAddresses {
 }
 
 /**
- * The deployed DotNS addresses of each network, as its signed Trinity stack
+ * The deployed dotNS addresses of each network, as its signed Trinity stack
  * lists them. Polkadot and devnet each have their own deployment; Paseo Next v2
  * and previewnet share the same addresses. The TLD differs per network (`dot` on
  * Polkadot and devnet, `paseo` on Paseo Next v2, `testnet` on previewnet). The pinned address source uses the set of the network whose

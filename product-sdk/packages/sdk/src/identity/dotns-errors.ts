@@ -3,7 +3,7 @@
 import type { SdkError } from "@parity/product-sdk-errors";
 
 /**
- * Error on the `Err` channel of a DotNS registry read/write. Implements the
+ * Error on the `Err` channel of a dotNS registry read/write. Implements the
  * cross-package {@link SdkError} marker so `isSdkError(e)` recognizes it.
  *
  * `reason` distinguishes the failure kind so callers can branch without string
@@ -17,7 +17,7 @@ export type DotNsErrorReason =
     | "InvalidOrigin" // the submitting account was supplied, but is not a decodable SS58 address
     | "Unauthorised" // the submitting account is not authorized for the node a write targets, by the registry's `isAuthorised`: not its owner, nor approved by the owner
     | "NameUnavailable" // already registered
-    | "NameReserved" // governance-held, or under a live reservation that PopRules applies to this owner
+    | "NameReserved" // governance-held, under a live governance grant, or under a live reservation that PopRules applies to this owner
     | "OwnerStatusInsufficient" // the owner lacks the personhood tier the label requires
     | "UnknownNetwork" // the pinned addresses were requested on a chain that is not a known network's Asset Hub
     | "AddressDiscovery" // the gateway walk could not locate the deployment

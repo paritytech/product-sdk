@@ -87,6 +87,9 @@ function walkChain(options: WalkOptions = {}) {
         onQuery: ({ dest, functionName, args }) => {
             const at = dest.toLowerCase();
             if (functionName === "TARGET" && at === DISPATCHER.toLowerCase()) return target;
+            if (functionName === "protocolRegistry" && at === DISPATCHER.toLowerCase()) {
+                return fakeDryRunResult({ revert: true });
+            }
             if (functionName === "protocolRegistry" && at === POP_CONTROLLER.toLowerCase()) {
                 return registry;
             }
@@ -200,9 +203,9 @@ describe("discoverDotNsAddresses", () => {
         const { runtime, gatewayApi } = walkChain();
         await discoverDotNsAddresses({ runtime, gatewayApi });
         expect(runtime.calls.filter((c) => c.functionName === "get")).toHaveLength(5);
-        // Two contract hops plus one batch of five. The pallet read is not here:
+        // Three contract hops plus one batch of five. The pallet read is not here:
         // it goes through gatewayApi, so it never reaches runtime.calls.
-        expect(runtime.calls).toHaveLength(7);
+        expect(runtime.calls).toHaveLength(8);
     });
 
     test("an unset dispatcher address fails, naming the pallet", async () => {
@@ -219,6 +222,26 @@ describe("discoverDotNsAddresses", () => {
         const r = await discoverDotNsAddresses({ runtime, gatewayApi });
         expect(r.ok).toBe(false);
         if (!r.ok) expect(r.error.reason).toBe("AddressDiscovery");
+    });
+
+    test("a pallet storing the controller is walked without TARGET()", async () => {
+        const { runtime, gatewayApi } = walkChain({ dispatcher: POP_CONTROLLER });
+        expectAddresses(await discoverDotNsAddresses({ runtime, gatewayApi }), DISCOVERED);
+        expect(runtime.calls.map((c) => c.functionName)).not.toContain("TARGET");
+    });
+
+    test("a protocolRegistry() that fails without reverting does not fall through to TARGET()", async () => {
+        const { gatewayApi } = walkChain();
+        const runtime = createFakeContractRuntime({
+            genesisHash: STACK_GENESIS.paseo.AssetHub,
+            abi: WALK_ABIS,
+            onQuery: () => fakeDryRunResult({ failure: { type: "ContractTrapped" } }),
+        });
+        const r = await discoverDotNsAddresses({ runtime, gatewayApi });
+        expect(r.ok).toBe(false);
+        if (r.ok) return;
+        expect(r.error.message).toContain("protocolRegistry");
+        expect(runtime.calls.map((c) => c.functionName)).not.toContain("TARGET");
     });
 
     test("a reverting TARGET() fails", async () => {
@@ -333,7 +356,7 @@ describe("resolveDotNsAddresses", () => {
         if (r.ok) return;
         expect([r.error.reason, r.error.message]).toEqual([
             "UnknownNetwork",
-            'DotNS has no pinned addresses for this chain: System.BlockHash(0) returned no hash. Pass the addresses, or addressSource: "discovered"',
+            'dotNS has no pinned addresses for this chain: System.BlockHash(0) returned no hash. Pass the addresses, or addressSource: "discovered"',
         ]);
     });
 
@@ -441,7 +464,11 @@ describe("verifyDotNsAddresses", () => {
             onQuery: ({ dest, functionName, args }) => {
                 const at = dest.toLowerCase();
                 if (functionName === "TARGET") return POP_CONTROLLER;
-                if (functionName === "protocolRegistry") return answers.protocolRegistry;
+                if (functionName === "protocolRegistry") {
+                    return at === DISPATCHER.toLowerCase()
+                        ? fakeDryRunResult({ revert: true })
+                        : answers.protocolRegistry;
+                }
                 if (functionName === "get" && at === answers.protocolRegistry.toLowerCase()) {
                     const role = ROLE_BY_KEY.get(String(args?.[0]));
                     return role ? answers[role as keyof DotNsAddresses] : ZERO;

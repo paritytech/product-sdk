@@ -4,7 +4,7 @@ import type { SdkError } from "@parity/product-sdk-errors";
 
 /**
  * Why a profile read or write failed. The first three are the reasons a
- * record is refused as not a profile. The DotNS walk in `getProfile` and
+ * record is refused as not a profile. The dotNS walk in `getProfile` and
  * `prepareSetProfile` reports through `DotNsError` instead.
  */
 export type ProfileErrorReason =

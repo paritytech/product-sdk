@@ -15,7 +15,7 @@
  * Flow inside the host-api-test-sdk test host:
  *   1. SignerManager.connect() establishes the HostProvider session.
  *   2. manager.getProductAccount("contracts-demo.dot", 0) asks the host for
- *      a DotNS-derived product account. The fixture maps
+ *      a dotNS-derived product account. The fixture maps
  *      "contracts-demo.dot" to Bob's funded keypair via `productAccounts`.
  *   3. getChainAPI("paseo") routes RPC through the host's chainConnection
  *      handler.

@@ -1,7 +1,7 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Where the DotNS contract addresses come from.
+ * Where the dotNS contract addresses come from.
  *
  * Every entry point in `./dotns-registry.js` asks {@link resolveDotNsAddresses}
  * rather than reaching for a constant, so "which address do I call?" has one
@@ -69,6 +69,15 @@ export const DOTNS_REGISTRY_KEYS = {
  */
 export const DOTNS_CONTENT_RESOLVER_KEY: HexString =
     "0x636f6e74656e745265736f6c7665720000000000000000000000000000000000";
+
+/**
+ * `bytes32("nameWhitelist")`: the protocol registry key of `DotnsNameWhitelist`,
+ * which holds governance grants. Read from the chain when a grant is checked,
+ * as the content resolver is; the registry answers the zero address on a
+ * deployment without a whitelist.
+ */
+export const DOTNS_NAME_WHITELIST_KEY: HexString =
+    "0x6e616d6557686974656c69737400000000000000000000000000000000000000";
 
 export const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 
@@ -157,7 +166,7 @@ async function readNetwork(runtime: ContractRuntime): Promise<Result<Environment
         err(
             new DotNsError(
                 "UnknownNetwork",
-                `DotNS has no pinned addresses for this chain: ${detail}. Pass the addresses, or addressSource: "discovered"`,
+                `dotNS has no pinned addresses for this chain: ${detail}. Pass the addresses, or addressSource: "discovered"`,
             ),
         );
     try {
@@ -259,7 +268,7 @@ export type DotNsGatewayQueryApi = {
 };
 
 const discoveryFailed = (step: string, cause?: unknown) =>
-    err(new DotNsError("AddressDiscovery", `DotNS address discovery failed: ${step}`, { cause }));
+    err(new DotNsError("AddressDiscovery", `dotNS address discovery failed: ${step}`, { cause }));
 
 /**
  * `createContract` is generic over a typed ABI def; these minimal literal ABIs
@@ -286,9 +295,54 @@ async function readAddress(
 ): Promise<Result<HexString, DotNsError>> {
     const res = await contract[method].query({ origin });
     if (!res.success) return discoveryFailed(`${method}() failed`, res.value);
-    const value = res.value;
+    return addressFrom(res.value, `${method}()`);
+}
+
+/**
+ * The protocol registry of the PoP controller behind `stored`, the pallet's
+ * `DispatcherAddress`. A controller answers `protocolRegistry()` itself. A
+ * `RootGatewayDispatcher` reverts on it and names its controller through
+ * `TARGET()`, so that hop is taken only after the revert. A failure of either
+ * read that is not a revert is an error, as is an address answering neither.
+ */
+async function protocolRegistryBehind(
+    runtime: ContractRuntime,
+    stored: HexString,
+    origin: string,
+): Promise<Result<HexString, DotNsError>> {
+    const direct = await contractOf(
+        runtime,
+        stored,
+        DOTNS_POP_CONTROLLER_ABI,
+    ).protocolRegistry.query({ origin });
+    if (direct.success) return addressFrom(direct.value, "protocolRegistry()");
+    if (!isRevert(direct.value)) return discoveryFailed("protocolRegistry() failed", direct.value);
+
+    const target = await readAddress(
+        contractOf(runtime, stored, DOTNS_ROOT_GATEWAY_DISPATCHER_ABI),
+        "TARGET",
+        origin,
+    );
+    if (!target.ok) return target;
+    return readAddress(
+        contractOf(runtime, target.value, DOTNS_POP_CONTROLLER_ABI),
+        "protocolRegistry",
+        origin,
+    );
+}
+
+/** A revert: the contract ran and refused, as opposed to a dispatch failure. */
+export function isRevert(value: unknown): boolean {
+    return (
+        typeof value === "object" &&
+        value !== null &&
+        (value as { type?: unknown }).type === "ContractRevertedWithPayload"
+    );
+}
+
+function addressFrom(value: unknown, read: string): Result<HexString, DotNsError> {
     if (typeof value !== "string" || isZero(value)) {
-        return discoveryFailed(`${method}() returned no address`);
+        return discoveryFailed(`${read} returned no address`);
     }
     return ok(value as HexString);
 }
@@ -312,9 +366,11 @@ function gatewayOf(opts: DotNsClientOptions): DotNsGatewayQueryApi | null {
 /**
  * Locate the live deployment from chain state, trusting nothing pinned here.
  *
- * Pallet -> `dispatcher.TARGET()` -> `popController.protocolRegistry()` ->
- * `get(key)` per role. The first three are sequential because each answer is
- * the next call's address; the role reads are not, so they go together.
+ * Pallet -> `popController.protocolRegistry()` -> `get(key)` per role. The
+ * pallet stores the PoP controller itself, or a `RootGatewayDispatcher` whose
+ * `TARGET()` is that controller, and {@link popControllerOf} tells them apart.
+ * These steps are sequential because each answer is the next call's address;
+ * the role reads are not, so they go together.
  *
  * A failed or zero read is always an error: falling back to the pinned table
  * would recreate the situation this exists to detect, and hide it better.
@@ -335,18 +391,7 @@ export async function discoverDotNsAddresses(
         }
 
         const origin = readOrigin(opts);
-        const target = await readAddress(
-            contractOf(opts.runtime, dispatcher, DOTNS_ROOT_GATEWAY_DISPATCHER_ABI),
-            "TARGET",
-            origin,
-        );
-        if (!target.ok) return target;
-
-        const protocolRegistry = await readAddress(
-            contractOf(opts.runtime, target.value, DOTNS_POP_CONTROLLER_ABI),
-            "protocolRegistry",
-            origin,
-        );
+        const protocolRegistry = await protocolRegistryBehind(opts.runtime, dispatcher, origin);
         if (!protocolRegistry.ok) return protocolRegistry;
 
         const registry = contractOf(
@@ -417,7 +462,7 @@ export async function verifyDotNsAddresses(
         ? err(
               new DotNsError(
                   "AddressMismatch",
-                  `DotNS addresses disagree with the deployment — ${drift.join("; ")}`,
+                  `dotNS addresses disagree with the deployment — ${drift.join("; ")}`,
               ),
           )
         : ok(inUse);

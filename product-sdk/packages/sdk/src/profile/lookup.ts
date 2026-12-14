@@ -69,7 +69,7 @@ export function isAcceptableProfileLabel(label: string): boolean {
 }
 
 /**
- * `label` normalized as `normalizeDotNsName` normalizes every DotNS name,
+ * `label` normalized as `normalizeDotNsName` normalizes every dotNS name,
  * then without a trailing `.<tld>`, so a profile and `resolveDotNs` accept the
  * same spellings.
  */
@@ -84,13 +84,13 @@ export type ProfileLocation = ProfileName & {
 };
 
 /**
- * The node and the content resolver for `label`: the DotNS walk every profile
+ * The node and the content resolver for `label`: the dotNS walk every profile
  * read and write starts with.
  *
  * `label` is the name without its TLD, `alice` or `alice.01`; a trailing
  * `.<tld>` is tolerated. The TLD comes from the chain through `resolveTld`,
  * and the content resolver through `resolveDotNsContentResolver`, so `opts` is
- * what every other DotNS read takes.
+ * what every other dotNS read takes.
  *
  * The record lives on the deployment's content resolver, whatever resolver the
  * name itself points at; `prepareSetProfile` says why the pointer is left
@@ -131,7 +131,7 @@ export async function resolveProfileName(
     const tld = tldRes.value;
     const bare = normalizeProfileLabel(label, tld);
     if (!isAcceptableProfileLabel(bare)) {
-        return err(new DotNsError("InvalidName", `Invalid DotNS name: "${label}"`));
+        return err(new DotNsError("InvalidName", `Invalid dotNS name: "${label}"`));
     }
     return ok({ bare, tld, node: namehash(`${bare}${tld.suffix}`, tld) });
 }
@@ -164,7 +164,7 @@ async function readProfileText(
 }
 
 /**
- * Read the public profile under a DotNS name. See {@link locateProfile} for
+ * Read the public profile under a dotNS name. See {@link locateProfile} for
  * what `label` and `opts` are and where the record is read from.
  *
  * Three answers, the same three a host shows:
