@@ -76,12 +76,13 @@ const order = [
     ...released.filter((pkg) => pkg.name !== UMBRELLA).sort((a, b) => a.name.localeCompare(b.name)),
     umbrella,
 ];
+// Changesets added in one commit share its hash, so an entry is its hash and text.
 const seen = new Set();
 const sections = [];
 for (const { name, version } of order) {
-    const fresh = entries(name, version).filter(({ hash }) => !seen.has(hash));
+    const fresh = entries(name, version).filter(({ hash, text }) => !seen.has(`${hash}\n${text}`));
     if (fresh.length === 0) continue;
-    for (const { hash } of fresh) seen.add(hash);
+    for (const { hash, text } of fresh) seen.add(`${hash}\n${text}`);
     const body = fresh.map(({ hash, text }) => `- ${source(hash)}: ${text}`).join("\n");
     sections.push(`**\`${name}\` ${version}**\n\n${body}`);
 }
