@@ -1173,6 +1173,54 @@ describe("cancelling once money moved on the provider's rail", () => {
         expect(session.stage).toEqual({ tag: "Failed", reason: { tag: "Refunded" } });
     });
 
+    // The core sees no report for a payment only marked seen: it asks the
+    // worker, and the worker's offer is what turns the cancel into one.
+    const markedSeen = (host: FakeFundingHost) =>
+        until(() =>
+            host.log.some(
+                (entry) =>
+                    entry.call === "save" &&
+                    "payment-seen" in
+                        (
+                            decodeJson((entry.request as { value: HexString }).value) as {
+                                j: object;
+                            }
+                        ).j,
+            ),
+        );
+
+    test("markPaymentSeen alone makes a cancel go to an offer", async () => {
+        const host = createFakeFundingHost();
+        const intent = host.assign({ direction: "In", amount: 50n });
+        const worker = await serve(
+            host,
+            seenTopUp({ onCancelRequest: () => ({ offer: { fee: 1n, refund: 49n } }) }),
+            CARD_SPEC,
+        );
+        await markedSeen(host);
+        expect(host.session(intent)?.updates.map(updateName)).toEqual(["AwaitingPayment"]);
+        expect(host.cancel(intent)).toBe("Requested");
+        await until(() => host.session(intent)?.cancel?.tag === "Offered");
+        worker.abort();
+        expect(host.session(intent)?.cancel).toEqual({ tag: "Offered", fee: 1n, refund: 49n });
+        expect(host.session(intent)?.stage).toEqual({ tag: "Open" });
+    });
+
+    test("as in the core, a second cancel after a refusal ends a session only marked seen", async () => {
+        const host = createFakeFundingHost();
+        const intent = host.assign({ direction: "In", amount: 50n });
+        const worker = await serve(host, seenTopUp(), CARD_SPEC);
+        await markedSeen(host);
+        expect(host.cancel(intent)).toBe("Requested");
+        await until(() => host.session(intent)?.cancel?.tag === "Refused");
+        expect(host.cancel(intent)).toBe("Ended");
+        worker.abort();
+        expect(host.session(intent)?.stage).toEqual({
+            tag: "Failed",
+            reason: { tag: "Cancelled" },
+        });
+    });
+
     test("onCancel answers with an offer once money moved, and true still stops before", async () => {
         const host = createFakeFundingHost();
         const offerOnceSeen: FundingProviderHandlers<CardState>["onCancel"] = (session) =>

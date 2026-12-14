@@ -155,7 +155,10 @@ cancelled. Pass `session.signal` to everything that waits, so a cancel unwinds a
 Money often moves on the provider's own rail before the provider can report it received: the user
 confirmed a card or bank payment on its screen, or part of a crypto deposit landed. Call
 `await session.markPaymentSeen()` then; it is saved before it returns, and from then on a cancel no longer
-stops the session.
+stops the session. It stays in the worker: the core sees no report for it, so it still asks the worker
+and takes its offer or refusal, but a second cancel after a refusal ends the session as cancelled, as
+before money moved. Report `paymentReceived` as soon as you can, and offer rather than refuse until then.
+The fake core does the same.
 
 `onCancel` answers a cancel in any phase, in full: `{ stop: true }` (only while `session.cancellable`),
 `{ offer: { fee, refund, expiresAt? } }`, or `{ refuse: "your own words" }`. A boolean is shorthand while
