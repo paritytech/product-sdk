@@ -27,9 +27,10 @@
  * product name.
  *
  * A rule this module holds to throughout: **a failed read must never become a
- * plausible value.** The one deliberate exception is documented on
+ * plausible value.** The two deliberate exceptions are documented on
  * {@link resolveTld}, where a missing getter identifies a deployment whose TLD
- * could only have been `.dot`.
+ * could only have been `.dot`, and on `grantLeavesNameOpen`, where a missing
+ * `granteeOfNode` identifies a release without grants.
  *
  * Reads (`resolveDotNs` / `reverseDotNs` / `isDotNsAvailable`) query chain.
  * Writes return prepared calls the caller submits with their own signer:
@@ -576,65 +577,18 @@ async function reservationLeavesNameOpen(
     return ok(status !== POP_STATUS.Reserved);
 }
 
-/** The first dotNS release whose `register` refuses a name under a live governance grant. */
-const GRANTS_ENFORCED_FROM = [2, 0, 1] as const;
-
-/**
- * Whether the deployment declares a release at or above `minimum`, read from
- * `protocolRegistry.protocolVersion()`. A pre-release suffix (`2.0.1-rc.1`) is
- * ignored. A failed read is an error, and so is a version that is not three
- * numeric parts: it says nothing about which rules the deployment applies.
- */
-async function declaresReleaseAtLeast(
-    opts: DotNsClientOptions,
-    protocolRegistry: HexString,
-    minimum: readonly [number, number, number],
-): Promise<Result<boolean, DotNsError>> {
-    const registry = contractOf(opts.runtime, protocolRegistry, DOTNS_PROTOCOL_REGISTRY_ABI);
-    const declared = await registry.protocolVersion.query({ origin: readOrigin(opts) });
-    if (!declared.success) {
-        return err(
-            new DotNsError("RegistryCall", "protocolRegistry.protocolVersion call failed", {
-                cause: declared.value,
-            }),
-        );
-    }
-    const release = String(declared.value).split("-")[0];
-    const parts = release.split(".").map((part) => (/^\d+$/.test(part) ? Number(part) : null));
-    if (parts.length !== 3 || parts.some((part) => part === null)) {
-        return err(
-            new DotNsError(
-                "RegistryCall",
-                `protocolRegistry.protocolVersion returned "${declared.value}", which is not a release`,
-            ),
-        );
-    }
-    for (let i = 0; i < 3; i++) {
-        const part = parts[i] as number;
-        if (part !== minimum[i]) return ok(part > minimum[i]);
-    }
-    return ok(true);
-}
-
 /**
  * Whether governance grants leave `node` open to public registration. From
  * dotNS 2.0.1, `register` refuses a name under a live grant on the name
- * whitelist, for every account. Earlier releases have no such rule, and a
- * deployment without a whitelist has no grants.
+ * whitelist, for every account. The whitelist of an earlier release has no
+ * `granteeOfNode` and answers with an empty revert, which means no grant
+ * applies. A deployment without a whitelist has no grants.
  */
 async function grantLeavesNameOpen(
     opts: DotNsClientOptions,
     addresses: DotNsAddresses,
     node: HexString,
 ): Promise<Result<boolean, DotNsError>> {
-    const enforced = await declaresReleaseAtLeast(
-        opts,
-        addresses.protocolRegistry,
-        GRANTS_ENFORCED_FROM,
-    );
-    if (!enforced.ok) return enforced;
-    if (!enforced.value) return ok(true);
-
     const origin = readOrigin(opts);
     const registry = contractOf(
         opts.runtime,
@@ -657,6 +611,7 @@ async function grantLeavesNameOpen(
         DOTNS_NAME_WHITELIST_ABI,
     ).granteeOfNode.query(node, { origin });
     if (!grantee.success) {
+        if (isEmptyRevert(grantee.value)) return ok(true);
         return err(
             new DotNsError("RegistryCall", "nameWhitelist.granteeOfNode call failed", {
                 cause: grantee.value,
@@ -1073,8 +1028,10 @@ export async function prepareDotNsRegistration(
                     );
                 }
                 // Re-quoted at the commitment's pricing version, which is what
-                // register charges: the owner's tier, and with it the price, can
-                // move during the mandatory wait.
+                // register charges. At a fixed pricing version the price depends
+                // on the label alone, so this matches the prepare-time quote. The
+                // re-quote still refuses an owner whose tier dropped or a name
+                // reserved since.
                 const current = await quoteRegistration(
                     popRules,
                     label,

@@ -315,8 +315,7 @@ export const DOTNS_POP_RULES_ABI: AbiEntry[] = [
 ];
 
 /**
- * `IDotnsProtocolRegistry`: the two TLD getters, the role lookup and the
- * release the deployment declares.
+ * `IDotnsProtocolRegistry`: the two TLD getters and the role lookup.
  *
  * The TLD is per network: `initialize(tldLabel)` fixes it once at deployment
  * and there is no setter, so these are immutable for the life of a deployment.
@@ -326,8 +325,6 @@ export const DOTNS_POP_RULES_ABI: AbiEntry[] = [
  *
  * Deployments predating `dotns` `b4096968` have neither getter — the TLD was a
  * compile-time constant there — and revert with an empty payload.
- *
- * `protocolVersion()` returns the dotNS release as a semver string (`"2.0.1"`).
  */
 export const DOTNS_PROTOCOL_REGISTRY_ABI: AbiEntry[] = [
     {
@@ -351,19 +348,13 @@ export const DOTNS_PROTOCOL_REGISTRY_ABI: AbiEntry[] = [
         outputs: [{ name: "addr", type: "address" }],
         stateMutability: "view",
     },
-    {
-        type: "function",
-        name: "protocolVersion",
-        inputs: [],
-        outputs: [{ name: "semver", type: "string" }],
-        stateMutability: "view",
-    },
 ];
 
 /**
  * `DotnsNameWhitelist.granteeOfNode`: the account holding a live governance
  * grant of a node, or the zero address when none does. Present from dotNS
- * 2.0.1, where `register` refuses a name under a live grant.
+ * 2.0.1, where `register` refuses a name under a live grant; the whitelist of
+ * an earlier release reverts with an empty payload.
  */
 export const DOTNS_NAME_WHITELIST_ABI: AbiEntry[] = [
     {

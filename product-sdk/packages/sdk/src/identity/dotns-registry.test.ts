@@ -98,9 +98,9 @@ const holderQuote = (status: number) => ({
     message: "",
 });
 
-/** What every fake deployment declares unless a test overrides it. */
+/** What every fake deployment answers unless a test overrides it. */
 const DEPLOYMENT = {
-    protocolVersion: "1.1.0",
+    get: ZERO,
     pricingVersion: 1n,
     commitments: 1_700_000_000n,
     committedPricingVersion: 1n,
@@ -259,8 +259,8 @@ describe("isDotNsAvailable", () => {
         expect(runtime.calls.map((c) => c.functionName).sort()).toEqual([
             "available",
             "classifyName",
+            "get",
             "isBaseNameReserved",
-            "protocolVersion",
         ]);
     });
 
@@ -353,13 +353,8 @@ describe("isDotNsAvailable", () => {
 
     const UNMINTED = { available: true, classifyName: OPEN, isBaseNameReserved: NOT_RESERVED };
 
-    test("a name under a live grant is not available (dotNS 2.0.1)", async () => {
-        const runtime = runtimeWith({
-            ...UNMINTED,
-            protocolVersion: "2.0.1",
-            get: WHITELIST,
-            granteeOfNode: OWNER,
-        });
+    test("a name under a live grant is not available", async () => {
+        const runtime = runtimeWith({ ...UNMINTED, get: WHITELIST, granteeOfNode: OWNER });
         const r = await isDotNsAvailable("alicebob.dot", { runtime, tld: DOT_TLD });
         expect(r).toEqual({ ok: true, value: false });
         const asked = runtime.calls.find((c) => c.functionName === "granteeOfNode");
@@ -369,39 +364,32 @@ describe("isDotNsAvailable", () => {
         ]);
     });
 
-    test("a name nobody was granted is available (dotNS 2.0.1)", async () => {
-        const runtime = runtimeWith({
-            ...UNMINTED,
-            protocolVersion: "2.0.1",
-            get: WHITELIST,
-            granteeOfNode: ZERO,
-        });
+    test("a name nobody was granted is available", async () => {
+        const runtime = runtimeWith({ ...UNMINTED, get: WHITELIST, granteeOfNode: ZERO });
         const r = await isDotNsAvailable("alicebob.dot", { runtime, tld: DOT_TLD });
         expect(r).toEqual({ ok: true, value: true });
     });
 
-    test("a deployment without a whitelist has no grants (dotNS 2.0.1)", async () => {
-        const runtime = runtimeWith({ ...UNMINTED, protocolVersion: "2.0.1", get: ZERO });
+    test("a deployment without a whitelist has no grants", async () => {
+        const runtime = runtimeWith({ ...UNMINTED, get: ZERO });
         const r = await isDotNsAvailable("alicebob.dot", { runtime, tld: DOT_TLD });
         expect(r).toEqual({ ok: true, value: true });
         expect(runtime.calls.map((c) => c.functionName)).not.toContain("granteeOfNode");
     });
 
-    test.each(["", "2.0", "2.0.1.1", "next"])(
-        "a release declared as %j is an error",
-        async (protocolVersion) => {
-            const runtime = runtimeWith({ ...UNMINTED, protocolVersion });
-            const r = await isDotNsAvailable("alicebob.dot", { runtime, tld: DOT_TLD });
-            expect(r.ok).toBe(false);
-            if (!r.ok) expect(r.error.reason).toBe("RegistryCall");
-            expect(runtime.calls.map((c) => c.functionName)).not.toContain("get");
-        },
-    );
+    test("a whitelist without granteeOfNode has no grants", async () => {
+        const runtime = runtimeWith({
+            ...UNMINTED,
+            get: WHITELIST,
+            granteeOfNode: fakeDryRunResult({ revert: true }),
+        });
+        const r = await isDotNsAvailable("alicebob.dot", { runtime, tld: DOT_TLD });
+        expect(r).toEqual({ ok: true, value: true });
+    });
 
     test("a failing whitelist lookup is an error", async () => {
         const runtime = runtimeWith({
             ...UNMINTED,
-            protocolVersion: "2.0.1",
             get: fakeDryRunResult({ failure: { type: "ContractTrapped" } }),
         });
         const r = await isDotNsAvailable("alicebob.dot", { runtime, tld: DOT_TLD });
@@ -409,44 +397,11 @@ describe("isDotNsAvailable", () => {
         if (!r.ok) expect(r.error.reason).toBe("RegistryCall");
     });
 
-    test.each(["1.1.0", "2.0.0"])("release %s does not read grants", async (protocolVersion) => {
-        const runtime = runtimeWith({ ...UNMINTED, protocolVersion });
-        const r = await isDotNsAvailable("alicebob.dot", { runtime, tld: DOT_TLD });
-        expect(r).toEqual({ ok: true, value: true });
-        expect(runtime.calls.map((c) => c.functionName)).not.toContain("get");
-    });
-
-    test.each(["2.0.1", "2.0.2-rc.1", "2.1.0", "3.0.0"])(
-        "release %s reads grants",
-        async (protocolVersion) => {
-            const runtime = runtimeWith({
-                ...UNMINTED,
-                protocolVersion,
-                get: WHITELIST,
-                granteeOfNode: OWNER,
-            });
-            const r = await isDotNsAvailable("alicebob.dot", { runtime, tld: DOT_TLD });
-            expect(r).toEqual({ ok: true, value: false });
-        },
-    );
-
-    test("a failing release read is an error", async () => {
-        const runtime = runtimeWith({
-            ...UNMINTED,
-            protocolVersion: fakeDryRunResult({ failure: { type: "ContractTrapped" } }),
-        });
-        const r = await isDotNsAvailable("alicebob.dot", { runtime, tld: DOT_TLD });
-        expect(r.ok).toBe(false);
-        if (!r.ok) expect(r.error.reason).toBe("RegistryCall");
-    });
-
-    test("a failing grant read is an error", async () => {
-        const runtime = runtimeWith({
-            ...UNMINTED,
-            protocolVersion: "2.0.1",
-            get: WHITELIST,
-            granteeOfNode: fakeDryRunResult({ failure: { type: "ContractTrapped" } }),
-        });
+    test.each([
+        ["traps", fakeDryRunResult({ failure: { type: "ContractTrapped" } })],
+        ["reverts with a reason", fakeDryRunResult({ revert: "nope" })],
+    ])("a grant read that %s is an error", async (_how, granteeOfNode) => {
+        const runtime = runtimeWith({ ...UNMINTED, get: WHITELIST, granteeOfNode });
         const r = await isDotNsAvailable("alicebob.dot", { runtime, tld: DOT_TLD });
         expect(r.ok).toBe(false);
         if (!r.ok) expect(r.error.reason).toBe("RegistryCall");
@@ -761,11 +716,10 @@ describe("prepareDotNsRegistration", () => {
         expect(runtime.calls.map((c) => c.functionName)).not.toContain("commit");
     });
 
-    const GRANTED = { protocolVersion: "2.0.1", get: WHITELIST, granteeOfNode: OWNER };
+    const GRANTED = { get: WHITELIST, granteeOfNode: OWNER };
     const TRAPPED = fakeDryRunResult({ failure: { type: "ContractTrapped" } });
 
     test.each([
-        ["release", { protocolVersion: TRAPPED }],
         ["whitelist lookup", { ...GRANTED, get: TRAPPED }],
         ["grant", { ...GRANTED, granteeOfNode: TRAPPED }],
     ])("a failing %s read fails before the commit is prepared", async (_read, answers) => {
@@ -825,12 +779,8 @@ describe("prepareDotNsRegistration", () => {
         if (!later.ok) expect(later.error.reason).toBe("RegistryCall");
     });
 
-    test("a name under a live grant fails before the commit is prepared (dotNS 2.0.1)", async () => {
-        const runtime = happy({
-            protocolVersion: "2.0.1",
-            get: WHITELIST,
-            granteeOfNode: OWNER,
-        });
+    test("a name under a live grant fails before the commit is prepared", async () => {
+        const runtime = happy({ get: WHITELIST, granteeOfNode: OWNER });
         const r = await prepareDotNsRegistration(REG, withSigner(runtime));
         expect(r.ok).toBe(false);
         if (!r.ok) expect(r.error.reason).toBe("NameReserved");
@@ -846,7 +796,7 @@ describe("prepareDotNsRegistration", () => {
                 if (functionName === "makeCommitment") return `0x${"ab".repeat(32)}`;
                 if (functionName === "available") return true;
                 if (functionName === "priceWithoutCheckAtVersion") return quote({ price: current });
-                if (functionName === "protocolVersion") return DEPLOYMENT.protocolVersion;
+                if (functionName === "get") return DEPLOYMENT.get;
                 if (functionName === "pricingVersion") return DEPLOYMENT.pricingVersion;
                 if (functionName === "commitments") return DEPLOYMENT.commitments;
                 if (functionName === "committedPricingVersion") {
