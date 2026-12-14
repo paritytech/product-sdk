@@ -2,8 +2,8 @@
 //
 // A product account is derived from (session root, product id), so it is its own
 // account and starts empty. A drained one fails as `Invalid.Payment` before
-// inclusion, or `Statement submission rejected: {}` from the statement store,
-// which weights acceptance by balance. Both read as protocol faults, so naming
+// inclusion, or as a `StatementSubmitError` from the statement store, which
+// weights acceptance by balance. Both read as protocol faults, so naming
 // the address and its balance here is what turns one into an errand.
 //
 // Usage: node e2e-support/check-product-accounts.mjs [--rpc <url>]

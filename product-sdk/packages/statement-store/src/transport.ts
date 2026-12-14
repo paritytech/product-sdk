@@ -161,3 +161,71 @@ function sdkStatementToHost(stmt: Statement): HostStatement {
         data: stmt.data !== undefined ? (toHex(stmt.data) as `0x${string}`) : undefined,
     };
 }
+
+if (import.meta.vitest) {
+    const { describe, test, expect } = import.meta.vitest;
+    const { StatementStoreClient } = await import("./client.js");
+    const { StatementSubmitError } = await import("./errors.js");
+
+    /** A host statement store whose proof and submit calls throw as the host package does. */
+    function refusingStore(refuse: { proof?: Error; submit?: Error }): HostStatementStore {
+        return {
+            subscribe: () => ({ unsubscribe: () => {}, onInterrupt: () => () => {} }),
+            async createProofAuthorized() {
+                if (refuse.proof) throw refuse.proof;
+                return { tag: "Sr25519", value: { signature: "0x00", signer: "0x00" } };
+            },
+            async submit() {
+                if (refuse.submit) throw refuse.submit;
+            },
+        };
+    }
+
+    async function publishFails(store: HostStatementStore, mode: "host" | "local" = "host") {
+        const client = new StatementStoreClient({
+            appName: "transport-test",
+            transport: new HostTransport(store),
+        });
+        await client.connect(
+            mode === "host"
+                ? { mode: "host" }
+                : {
+                      mode: "local",
+                      signer: { publicKey: new Uint8Array(32), sign: () => new Uint8Array(64) },
+                  },
+        );
+        const result = await client.publish({ hi: 1 });
+        client.destroy();
+        if (result.ok) throw new Error("expected publish to fail");
+        return result.error;
+    }
+
+    describe("HostTransport publish failures", () => {
+        test("a refused proof reads as the host's reason", async () => {
+            const thrown = new Error("createProofAuthorized failed: UnableToSign", {
+                cause: { tag: "UnableToSign" },
+            });
+            const error = await publishFails(refusingStore({ proof: thrown }));
+            expect(error).toBeInstanceOf(StatementSubmitError);
+            expect(error.message).toBe(
+                "Statement submission rejected: createProofAuthorized failed: UnableToSign",
+            );
+            expect(error.cause).toBe(thrown);
+        });
+
+        test("a refused submit reads as the host's reason", async () => {
+            const thrown = new Error(
+                'statement submit failed: statement_submit not accepted: {"reason":"accountFull"}',
+            );
+            const error = await publishFails(refusingStore({ submit: thrown }));
+            expect(error.message).toContain('"reason":"accountFull"');
+            expect(error.cause).toBe(thrown);
+        });
+
+        test("local credentials come back as a StatementConnectionError, not a refusal", async () => {
+            const error = await publishFails(refusingStore({}), "local");
+            expect(error).toBeInstanceOf(StatementConnectionError);
+            expect(error.message).toContain("Use { mode: 'host' }");
+        });
+    });
+}
