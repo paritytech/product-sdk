@@ -190,6 +190,23 @@ export const DOTNS_REGISTRAR_CONTROLLER_ABI: AbiEntry[] = [
         stateMutability: "nonpayable",
     },
     {
+        // When the commitment landed, as a block timestamp. Zero until it lands
+        // and again once `register` consumes it.
+        type: "function",
+        name: "commitments",
+        inputs: [{ name: "hash", type: "bytes32" }],
+        outputs: [{ name: "timestamp", type: "uint256" }],
+        stateMutability: "view",
+    },
+    {
+        // The pricing version `commit` stamped the commitment with.
+        type: "function",
+        name: "committedPricingVersion",
+        inputs: [{ name: "hash", type: "bytes32" }],
+        outputs: [{ name: "version", type: "uint256" }],
+        stateMutability: "view",
+    },
+    {
         type: "function",
         name: "register",
         inputs: [

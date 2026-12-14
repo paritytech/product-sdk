@@ -582,8 +582,8 @@ const GRANTS_ENFORCED_FROM = [2, 0, 1] as const;
 /**
  * Whether the deployment declares a release at or above `minimum`, read from
  * `protocolRegistry.protocolVersion()`. A pre-release suffix (`2.0.1-rc.1`) is
- * ignored. A version that is not three numeric parts answers `false`, and a
- * failed read is an error.
+ * ignored. A failed read is an error, and so is a version that is not three
+ * numeric parts: it says nothing about which rules the deployment applies.
  */
 async function declaresReleaseAtLeast(
     opts: DotNsClientOptions,
@@ -601,7 +601,14 @@ async function declaresReleaseAtLeast(
     }
     const release = String(declared.value).split("-")[0];
     const parts = release.split(".").map((part) => (/^\d+$/.test(part) ? Number(part) : null));
-    if (parts.length !== 3 || parts.some((part) => part === null)) return ok(false);
+    if (parts.length !== 3 || parts.some((part) => part === null)) {
+        return err(
+            new DotNsError(
+                "RegistryCall",
+                `protocolRegistry.protocolVersion returned "${declared.value}", which is not a release`,
+            ),
+        );
+    }
     for (let i = 0; i < 3; i++) {
         const part = parts[i] as number;
         if (part !== minimum[i]) return ok(part > minimum[i]);
@@ -848,7 +855,8 @@ export interface DotNsRegistration {
     /**
      * The pricing version bound into the commitment. `commit` stamps the
      * version current when it lands, and `register` reverts if the two differ,
-     * so a pricing change before `commitCall` lands means preparing again.
+     * so a pricing change before `commitCall` lands means preparing again:
+     * `prepareRegisterCall` then fails with `PricingVersionChanged`.
      */
     pricingVersion: bigint;
     /**
@@ -1040,6 +1048,30 @@ export async function prepareDotNsRegistration(
             maxPrice,
             pricingVersion,
             prepareRegisterCall: async () => {
+                const [landedAt, stamped] = await Promise.all([
+                    controller.commitments.query(commitment, { origin }),
+                    controller.committedPricingVersion.query(commitment, { origin }),
+                ]);
+                if (!landedAt.success || !stamped.success) {
+                    return err(
+                        new DotNsError("RegistryCall", "commitment read failed", {
+                            cause: landedAt.success ? stamped.value : landedAt.value,
+                        }),
+                    );
+                }
+                // A commitment that has not landed is left to register's own
+                // dry-run below, which names it. One that landed under another
+                // pricing version can never be registered.
+                const stampedVersion = BigInt(stamped.value as string | number | bigint);
+                const landed = BigInt(landedAt.value as string | number | bigint) !== 0n;
+                if (landed && stampedVersion !== pricingVersion) {
+                    return err(
+                        new DotNsError(
+                            "PricingVersionChanged",
+                            `"${label}" was committed under pricing version ${stampedVersion}, and the registration carries ${pricingVersion}: prepare it again`,
+                        ),
+                    );
+                }
                 // Re-quoted at the commitment's pricing version, which is what
                 // register charges: the owner's tier, and with it the price, can
                 // move during the mandatory wait.

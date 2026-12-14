@@ -99,7 +99,12 @@ const holderQuote = (status: number) => ({
 });
 
 /** What every fake deployment declares unless a test overrides it. */
-const DEPLOYMENT = { protocolVersion: "1.1.0", pricingVersion: 1n };
+const DEPLOYMENT = {
+    protocolVersion: "1.1.0",
+    pricingVersion: 1n,
+    commitments: 1_700_000_000n,
+    committedPricingVersion: 1n,
+};
 /** A stand-in `DotnsNameWhitelist` address. */
 const WHITELIST = "0x3333333333333333333333333333333333333333";
 
@@ -382,15 +387,34 @@ describe("isDotNsAvailable", () => {
         expect(runtime.calls.map((c) => c.functionName)).not.toContain("granteeOfNode");
     });
 
-    test.each(["1.1.0", "2.0.0", "2.0", "next"])(
-        "release %s does not read grants",
+    test.each(["", "2.0", "2.0.1.1", "next"])(
+        "a release declared as %j is an error",
         async (protocolVersion) => {
             const runtime = runtimeWith({ ...UNMINTED, protocolVersion });
             const r = await isDotNsAvailable("alicebob.dot", { runtime, tld: DOT_TLD });
-            expect(r).toEqual({ ok: true, value: true });
+            expect(r.ok).toBe(false);
+            if (!r.ok) expect(r.error.reason).toBe("RegistryCall");
             expect(runtime.calls.map((c) => c.functionName)).not.toContain("get");
         },
     );
+
+    test("a failing whitelist lookup is an error", async () => {
+        const runtime = runtimeWith({
+            ...UNMINTED,
+            protocolVersion: "2.0.1",
+            get: fakeDryRunResult({ failure: { type: "ContractTrapped" } }),
+        });
+        const r = await isDotNsAvailable("alicebob.dot", { runtime, tld: DOT_TLD });
+        expect(r.ok).toBe(false);
+        if (!r.ok) expect(r.error.reason).toBe("RegistryCall");
+    });
+
+    test.each(["1.1.0", "2.0.0"])("release %s does not read grants", async (protocolVersion) => {
+        const runtime = runtimeWith({ ...UNMINTED, protocolVersion });
+        const r = await isDotNsAvailable("alicebob.dot", { runtime, tld: DOT_TLD });
+        expect(r).toEqual({ ok: true, value: true });
+        expect(runtime.calls.map((c) => c.functionName)).not.toContain("get");
+    });
 
     test.each(["2.0.1", "2.0.2-rc.1", "2.1.0", "3.0.0"])(
         "release %s reads grants",
@@ -718,7 +742,7 @@ describe("prepareDotNsRegistration", () => {
     });
 
     test("register carries the registration the commitment was made from", async () => {
-        const runtime = happy({ pricingVersion: 7n });
+        const runtime = happy({ pricingVersion: 7n, committedPricingVersion: 7n });
         const r = await prepareDotNsRegistration(REG, withSigner(runtime));
         if (!r.ok) throw r.error;
         const committed = runtime.calls.find((c) => c.functionName === "makeCommitment");
@@ -735,6 +759,70 @@ describe("prepareDotNsRegistration", () => {
         expect(r.ok).toBe(false);
         if (!r.ok) expect(r.error.reason).toBe("RegistryCall");
         expect(runtime.calls.map((c) => c.functionName)).not.toContain("commit");
+    });
+
+    const GRANTED = { protocolVersion: "2.0.1", get: WHITELIST, granteeOfNode: OWNER };
+    const TRAPPED = fakeDryRunResult({ failure: { type: "ContractTrapped" } });
+
+    test.each([
+        ["release", { protocolVersion: TRAPPED }],
+        ["whitelist lookup", { ...GRANTED, get: TRAPPED }],
+        ["grant", { ...GRANTED, granteeOfNode: TRAPPED }],
+    ])("a failing %s read fails before the commit is prepared", async (_read, answers) => {
+        const runtime = happy(answers);
+        const r = await prepareDotNsRegistration(REG, withSigner(runtime));
+        expect(r.ok).toBe(false);
+        if (!r.ok) expect(r.error.reason).toBe("RegistryCall");
+        expect(runtime.calls.map((c) => c.functionName)).not.toContain("commit");
+    });
+
+    test("a taken name is reported before a grant on it", async () => {
+        const runtime = happy({ ...GRANTED, available: false });
+        const r = await prepareDotNsRegistration(REG, withSigner(runtime));
+        expect(r.ok).toBe(false);
+        if (!r.ok) expect(r.error.reason).toBe("NameUnavailable");
+    });
+
+    test("a grant is reported before the owner's tier", async () => {
+        const runtime = happy({
+            ...GRANTED,
+            priceWithoutCheckAtVersion: quote({
+                status: POP_STATUS.PopFull,
+                userStatus: POP_STATUS.NoStatus,
+            }),
+        });
+        const r = await prepareDotNsRegistration(REG, withSigner(runtime));
+        expect(r.ok).toBe(false);
+        if (!r.ok) expect(r.error.reason).toBe("NameReserved");
+    });
+
+    test("a commitment stamped with another pricing version cannot be registered", async () => {
+        const runtime = happy({ pricingVersion: 7n, committedPricingVersion: 8n });
+        const r = await prepareDotNsRegistration(REG, withSigner(runtime));
+        if (!r.ok) throw r.error;
+        runtime.reset();
+        const later = await r.value.prepareRegisterCall();
+        expect(later.ok).toBe(false);
+        if (!later.ok) expect(later.error.reason).toBe("PricingVersionChanged");
+        expect(runtime.calls.map((c) => c.functionName)).not.toContain("register");
+    });
+
+    test("a commitment that has not landed is left to register's dry-run", async () => {
+        const runtime = happy({ pricingVersion: 7n, commitments: 0n, committedPricingVersion: 0n });
+        const r = await prepareDotNsRegistration(REG, withSigner(runtime));
+        if (!r.ok) throw r.error;
+        runtime.reset();
+        await r.value.prepareRegisterCall();
+        expect(runtime.calls.map((c) => c.functionName)).toContain("register");
+    });
+
+    test("a failing commitment read is an error", async () => {
+        const runtime = happy({ commitments: TRAPPED });
+        const r = await prepareDotNsRegistration(REG, withSigner(runtime));
+        if (!r.ok) throw r.error;
+        const later = await r.value.prepareRegisterCall();
+        expect(later.ok).toBe(false);
+        if (!later.ok) expect(later.error.reason).toBe("RegistryCall");
     });
 
     test("a name under a live grant fails before the commit is prepared (dotNS 2.0.1)", async () => {
@@ -760,6 +848,10 @@ describe("prepareDotNsRegistration", () => {
                 if (functionName === "priceWithoutCheckAtVersion") return quote({ price: current });
                 if (functionName === "protocolVersion") return DEPLOYMENT.protocolVersion;
                 if (functionName === "pricingVersion") return DEPLOYMENT.pricingVersion;
+                if (functionName === "commitments") return DEPLOYMENT.commitments;
+                if (functionName === "committedPricingVersion") {
+                    return DEPLOYMENT.committedPricingVersion;
+                }
                 if (functionName === "minCommitmentAge") return 60n;
                 if (functionName === "maxCommitmentAge") return 86400n;
                 return undefined;

@@ -20,6 +20,7 @@ export type DotNsErrorReason =
     | "NameReserved" // governance-held, under a live governance grant, or under a live reservation that PopRules applies to this owner
     | "OwnerStatusInsufficient" // the owner lacks the personhood tier the label requires
     | "PriceExceedsMax" // register would charge more than the registration's `maxPrice`
+    | "PricingVersionChanged" // the commitment landed under another pricing version than the registration carries, so it can never be registered: prepare again
     | "UnknownNetwork" // the pinned addresses were requested on a chain that is not a known network's Asset Hub
     | "AddressDiscovery" // the gateway walk could not locate the deployment
     | "AddressMismatch" // a discovered address disagrees with the one in use

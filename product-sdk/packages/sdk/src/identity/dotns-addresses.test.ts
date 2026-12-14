@@ -244,6 +244,25 @@ describe("discoverDotNsAddresses", () => {
         expect(runtime.calls.map((c) => c.functionName)).not.toContain("TARGET");
     });
 
+    test("a stored controller answering a zero protocolRegistry() fails", async () => {
+        const { runtime, gatewayApi } = walkChain({
+            dispatcher: POP_CONTROLLER,
+            protocolRegistry: ZERO,
+        });
+        const r = await discoverDotNsAddresses({ runtime, gatewayApi });
+        expect(r.ok).toBe(false);
+        if (r.ok) return;
+        expect(r.error.message).toContain("protocolRegistry");
+        expect(runtime.calls.map((c) => c.functionName)).not.toContain("TARGET");
+    });
+
+    test("a stored address reverting on protocolRegistry() and TARGET() fails", async () => {
+        const { runtime, gatewayApi } = walkChain({ target: fakeDryRunResult({ revert: true }) });
+        const r = await discoverDotNsAddresses({ runtime, gatewayApi });
+        expect(r.ok).toBe(false);
+        expect(runtime.calls.map((c) => c.functionName)).toEqual(["protocolRegistry", "TARGET"]);
+    });
+
     test("a reverting TARGET() fails", async () => {
         const { runtime, gatewayApi } = walkChain({ target: fakeDryRunResult({ revert: true }) });
         const r = await discoverDotNsAddresses({ runtime, gatewayApi });
