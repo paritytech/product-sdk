@@ -1,5 +1,13 @@
 # @parity/product-sdk-auth
 
+## 0.7.2
+
+### Patch Changes
+
+- @parity/product-sdk-terminal@0.17.2
+- @parity/product-sdk-keys@0.5.15
+- @parity/product-sdk-tx@0.5.15
+
 ## 0.7.1
 
 ### Patch Changes

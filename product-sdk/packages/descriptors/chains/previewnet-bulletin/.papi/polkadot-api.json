@@ -5,7 +5,7 @@
         "previewnet_bulletin": {
             "wsUrl": "wss://previewnet.substrate.dev/bulletin",
             "metadata": "../../.papi/metadata/previewnet_bulletin.scale",
-            "genesis": "0x1c0a1c27946ca0e7def02955315633db590bc38b0c537936e423efeb6c554876",
+            "genesis": "0xf23fbb129d0e27583110a70f2b5fd77ce7a60b4e9b7a0dfb90a06b3b5afe6bfa",
             "codeHash": "0xd49afc52f682dec91fffe75e04bf3c49d54fb2fbfe095cbc52269615e74493ba"
         }
     }

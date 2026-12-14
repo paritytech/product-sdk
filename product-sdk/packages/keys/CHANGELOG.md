@@ -1,5 +1,11 @@
 # @parity/product-sdk-keys
 
+## 0.5.15
+
+### Patch Changes
+
+- @parity/product-sdk-local-storage@0.3.31
+
 ## 0.5.14
 
 ### Patch Changes

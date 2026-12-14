@@ -4,7 +4,7 @@ import { test, expect } from "./fixtures";
 import { waitForAppReady } from "./helpers";
 
 test.describe("@parity/product-sdk-signer — testHost.switchAccount", () => {
-    test("host account switch keeps the dapp-scoped product account stable", async ({ testHost }) => {
+    test("host account switch moves the product to the new session's account", async ({ testHost }) => {
         const frame = await waitForAppReady(testHost);
 
         const beforeAddress = await frame
@@ -12,43 +12,20 @@ test.describe("@parity/product-sdk-signer — testHost.switchAccount", () => {
             .textContent();
         expect(beforeAddress).toBeTruthy();
 
-        const transitionCountBefore = Number(
-            await frame.locator('[data-testid="transition-count"]').textContent(),
-        );
-
         await testHost.switchAccount("charlie");
 
         // `waitForConnection()` would hang: it polls the host's view of the
         // product link, which only moves when a frame arrives from the product,
         // and a live switch sends none. The core instead pushes the switch down
-        // `account.connectionStatusSubscribe()`, which SignerManager reacts to
-        // by starting a reconnect — so gate on that reconnect starting. Its
-        // completion is covered by the connection-status assertion at the end.
+        // `account.connectionStatusSubscribe()` as a sign-out and a sign-in, and
+        // HostProvider fetches the new session's account on the sign-in. Nothing
+        // pins a product to a chosen account any more, so the switch reaches the
+        // product: a stable address here would mean the host never applied it.
         await expect
-            .poll(
-                async () =>
-                    Number(
-                        await frame.locator('[data-testid="transition-count"]').textContent(),
-                    ),
-                { timeout: 30_000 },
-            )
-            .toBeGreaterThanOrEqual(transitionCountBefore + 1);
-
-        // Not `.last()`: `connecting → connected` lands after the row we want
-        // once the reconnect completes.
-        const rowsAfterSwitch = (
-            await frame.locator('[data-testid="transition-row"]').allTextContents()
-        ).slice(transitionCountBefore);
-        expect(rowsAfterSwitch).toContain("connected → connecting");
-
-        // Nothing pins a product to a chosen account any more, so the switch
-        // reaches the product: a stable address here would mean the host never
-        // applied it.
-        const afterAddress = await frame
-            .locator('[data-testid="selected-address"]')
-            .textContent();
-        expect(afterAddress).toBeTruthy();
-        expect(afterAddress).not.toEqual(beforeAddress);
+            .poll(() => frame.locator('[data-testid="selected-address"]').textContent(), {
+                timeout: 30_000,
+            })
+            .not.toEqual(beforeAddress);
 
         await expect(frame.locator('[data-testid="connection-status"]')).toHaveText("connected");
     });
