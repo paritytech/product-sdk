@@ -1,5 +1,6 @@
 ---
 "@parity/product-sdk": minor
+"@parity/product-sdk-auth": minor
 "@parity/product-sdk-host": minor
 "@parity/product-sdk-react-renderer": minor
 "@parity/product-sdk-renderer": minor
@@ -15,4 +16,4 @@ Text takes four more styles, `HeadlineMedium`, `HeadlineSmall`, `TitleExtraLarge
 - `registerRoom` takes truapi 0.34's room: its `icon` is an `ImageSource` and its `config` has no `reportSeen`, since the host reports `Seen` itself when the product keeps the messages.
 - Signing requests no longer carry `contacts`.
 - The terminal adapter hands the core the stack as a build config (`*.build.json`, version 1) and its descriptor, with the reserved-values policy inside the config.
-- The terminal adapter's `appId` has to end in the stack's TLD (`.paseo` on Paseo): the 0.34 core refuses a product the stack doesn't serve.
+- On a stack whose TLD isn't `dot` (Paseo), a `.dot` product id is the stack's `<name>.<tld>` product: its product accounts are new addresses to fund, and data stored under the `.dot` id is not read. The terminal adapter and auth client resolve a `.dot` `appId` or `productId` this way.
