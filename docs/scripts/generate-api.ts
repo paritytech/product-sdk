@@ -5,7 +5,6 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { kebab, packageSlug } from "./lib/kebab.js";
-import { firstSourceFile } from "./lib/reexports.js";
 import { discoverPackages, type PackageRegistry } from "./lib/registry.js";
 import {
   getOwnExportGroups,
@@ -86,21 +85,19 @@ function buildPageSidebar(
   // Without this entry, Nextra labels the index page by its frontmatter
   // title, which duplicates the parent folder label.
   const entries: MetaEntry[] = [{ key: "index", label: "Overview" }];
-  const subpageKeys = new Set<string>();
+  const seenKeys = new Set<string>(["index"]);
   for (const subpage of subpages) {
     const key = subpage.path.slice(page.path.length + 1);
-    subpageKeys.add(key);
+    seenKeys.add(key);
     entries.push({ key, label: subpage.decl.name.slice(page.decl.name.length) });
   }
-  const seenKeys = new Set<string>(["index"]);
   for (const group of groups) {
     for (const item of group.items) {
       const key = kebab(item.name);
       if (seenKeys.has(key)) continue;
       seenKeys.add(key);
       entries.push({
-        // A sub-path page's folder owns its plain key.
-        key: subpageKeys.has(key) ? `${key}-symbol` : key,
+        key,
         value: { title: labelFor(item), href: `/api/${page.path}/#${key}` },
       });
     }
@@ -109,18 +106,14 @@ function buildPageSidebar(
 }
 
 // A package page documents all it exports. A sub-path page documents only what
-// no earlier page does, and lists the rest as re-exports; a different symbol
-// that shares a name with one documented earlier is its own.
+// no earlier page does, and lists the rest as re-exports.
 function documentedOn(
   page: ApiPage,
   symbolPages: SymbolPages,
   registry: PackageRegistry,
 ): (d: Declaration) => boolean {
   if (!page.path.includes("/")) return () => true;
-  return (d) => {
-    const home = symbolPages.get(symbolKey(d, registry));
-    return !home || home.path === page.path || home.source !== firstSourceFile(d);
-  };
+  return (d) => (symbolPages.get(symbolKey(d, registry)) ?? page.path) === page.path;
 }
 
 async function generatePage(
@@ -190,12 +183,12 @@ async function main(): Promise<void> {
   const allPages = project.children
     .map((decl) => pageFor(decl, registry))
     .sort((a, b) => Number(a.path.includes("/")) - Number(b.path.includes("/")));
-  const symbolPages = new Map<string, { path: string; source: string }>();
+  const symbolPages = new Map<string, string>();
   for (const page of allPages) {
     for (const group of getOwnExportGroups(page.decl, page.folder, registry)) {
       for (const item of group.items) {
         const key = symbolKey(item, registry);
-        if (!symbolPages.has(key)) symbolPages.set(key, { path: page.path, source: firstSourceFile(item) });
+        if (!symbolPages.has(key)) symbolPages.set(key, page.path);
       }
     }
   }

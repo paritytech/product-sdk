@@ -9,7 +9,7 @@ export interface EntryPoint {
   file: string;
 }
 
-type ExportTarget = string | null | { types?: string };
+type ExportTarget = string | { types?: string };
 
 // Reads the public entry points from the `exports` map, so a sub-path a package
 // adds is documented without touching the docs. The source is found from the
@@ -17,12 +17,11 @@ type ExportTarget = string | null | { types?: string };
 // `src/profile/index.ts`, or from `src/profile.ts` when the bundler names it so.
 // The main entry falls back to `src/index.ts`, which every documented package has.
 export function entryPointsFor(packageDir: string): EntryPoint[] {
-  const { exports } = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")) as {
-    exports?: Record<string, ExportTarget> | string;
+  const { exports = {} } = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")) as {
+    exports?: Record<string, ExportTarget>;
   };
-  const exportMap = typeof exports === "object" && exports !== null ? exports : {};
-  const entryPoints = Object.entries(exportMap).flatMap(([subpath, target]) => {
-    const types = typeof target === "string" ? target : target?.types;
+  const entryPoints = Object.entries(exports).flatMap(([subpath, target]) => {
+    const types = typeof target === "string" ? target : target.types;
     const built = types?.match(/^\.\/dist\/(.+)\.d\.ts$/)?.[1];
     if (!built) return [];
     const file = [built, built.replace(/\/index$/, "")]

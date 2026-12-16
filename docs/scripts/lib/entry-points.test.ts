@@ -8,7 +8,7 @@ import { test } from "node:test";
 
 import { entryPointsFor } from "./entry-points.js";
 
-function fixturePackage(exports: Record<string, unknown> | string, sourceFiles: string[]): string {
+function fixturePackage(exports: Record<string, unknown>, sourceFiles: string[]): string {
   const dir = mkdtempSync(join(tmpdir(), "entry-points-"));
   writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "@parity/fixture", exports }));
   for (const file of sourceFiles) {
@@ -50,30 +50,16 @@ test("a sub-path bundled into a folder index is found from its single source fil
   ]);
 });
 
-test("a package whose exports name no usable main entry is still documented from src/index.ts", () => {
-  const withoutExports = fixturePackage({}, ["src/index.ts"]);
-  const withStringExports = fixturePackage("./dist/index.js", ["src/index.ts"]);
-  const withOnlySubpath = fixturePackage({ "./ui": built("./dist/ui/index.d.ts") }, [
+test("a package whose exports name no main entry is still documented from src/index.ts", () => {
+  const dir = fixturePackage({ "./ui": built("./dist/ui/index.d.ts") }, [
     "src/index.ts",
     "src/ui/index.ts",
   ]);
 
-  assert.deepEqual(entryPointsFor(withoutExports), [
-    { subpath: ".", file: join(withoutExports, "src/index.ts") },
+  assert.deepEqual(entryPointsFor(dir), [
+    { subpath: ".", file: join(dir, "src/index.ts") },
+    { subpath: "./ui", file: join(dir, "src/ui/index.ts") },
   ]);
-  assert.deepEqual(entryPointsFor(withStringExports), [
-    { subpath: ".", file: join(withStringExports, "src/index.ts") },
-  ]);
-  assert.deepEqual(entryPointsFor(withOnlySubpath), [
-    { subpath: ".", file: join(withOnlySubpath, "src/index.ts") },
-    { subpath: "./ui", file: join(withOnlySubpath, "src/ui/index.ts") },
-  ]);
-});
-
-test("a sub-path the package blocks with null is left out", () => {
-  const dir = fixturePackage({ ".": built("./dist/index.d.ts"), "./internal": null }, ["src/index.ts"]);
-
-  assert.deepEqual(entryPointsFor(dir), [{ subpath: ".", file: join(dir, "src/index.ts") }]);
 });
 
 test("a sub-path with no source under src, such as generated chain descriptors, is left out", () => {

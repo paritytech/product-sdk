@@ -22,8 +22,8 @@ const SECTION_ORDER: { title: string; groupTitle: string; kind: number }[] = [
   { title: "Variables", groupTitle: "Variables", kind: Kind.Variable },
 ];
 
-/** Where each symbol is documented, by {@link symbolKey}: its page under /api and declaring file. */
-export type SymbolPages = ReadonlyMap<string, { path: string; source: string }>;
+/** Where each symbol is documented: {@link symbolKey} → page path under /api. */
+export type SymbolPages = ReadonlyMap<string, string>;
 
 // A symbol from outside the SDK is keyed by the file declaring it, since
 // several packages re-export the same one.
@@ -185,7 +185,7 @@ export function renderPackageOverview(
         const folder = originPackageFolder(item, registry);
         const leafSlug = folder ? packageFolderToSlug(folder, registry) : null;
         const leafPkgName = folder ? registry.folderToName.get(folder) ?? null : null;
-        const page = symbolPages.get(symbolKey(item, registry))?.path ?? leafSlug;
+        const page = symbolPages.get(symbolKey(item, registry)) ?? leafSlug;
         const href = page ? `/api/${page}/#${kebab(item.name)}` : null;
         const nameCell = href ? `[\`${labelFor(item)}\`](${href})` : `\`${labelFor(item)}\``;
         const kindCell = kindLabel(item.kind);
