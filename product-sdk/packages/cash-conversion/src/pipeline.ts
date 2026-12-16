@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * The funding pipeline: converts the deposit delivered to the account on Asset Hub into CASH on
- * People with one transaction signed by the account, through the tier the top-up was quoted
+ * People with one transaction signed by the account, through the tier chosen at quote time
  * (route.ts) and never another. On the pool tier fed with the native, one program pays its own
  * fees in the native, exchanges the rest through the pool inside the XCM holding and sends the
  * result to the account's People address. On the PSM tier one batch mints CASH and sends it, its
@@ -10,7 +10,7 @@
  * native for CASH, its fees paid in the asset. On the dotUSD tier the deposit is the CASH asset
  * itself, sent with nothing to exchange.
  *
- * EVERYTHING THE ACCOUNT HOLDS IS CONVERTED AND MOVED. The account serves one top-up, so anything
+ * EVERYTHING THE ACCOUNT HOLDS IS CONVERTED AND MOVED. The account serves one run, so anything
  * left behind is stranded. The program withdraws the whole deposit less its dispatch fee and
  * converts everything the fees leave. The target decides when to convert, never how much. What a
  * tier paid in an asset keeps back is that asset's min_balance, which the account must hold to
@@ -49,7 +49,7 @@
  * its ceiling, is tried again on the next tick, and the refusal numbered `maxPsmRefusals` over
  * the run stops it with FundingHeldError and the deposit still on the account. A refusal no wait
  * can clear, the swap refused as it was quoted, holds the run at once. Never the pool instead:
- * the tier was quoted, and converting at a rate the buyer did not agree to is worse than waiting.
+ * the tier was quoted, and converting at a rate that was not quoted is worse than waiting.
  *
  * THE SAME PAID REJECTION SEVERAL TIMES IN A ROW HOLDS THE RUN. After `maxProgramRejections`
  * rejections with the same answer the run is held with the deposit on the account. A different
@@ -67,8 +67,9 @@
  * holding of another asset for one, cannot be emptied, so the program withdraws what the chain
  * lets go and the existential deposit stays behind. Such a reference can land after a tick's read
  * and be gone by the next, so once the chain refused a withdrawal the deposit is read with the
- * existential deposit held back, whatever the account shows. The top-up is asked with that
- * deposit and one more dispatch fee on top (sizing.ts), so it still clears the gate then.
+ * existential deposit held back, whatever the account shows. The deposit asked for carries the
+ * existential deposit and one more dispatch fee on top (sizing.ts), so it still clears the gate
+ * then.
  *
  * THE DISPATCH FEE IS PRICED ON THE PROGRAM THAT GOES OUT. The fee grows with the transaction's
  * length, so a probe can price it short. The submit prices the program it sends and
@@ -460,7 +461,7 @@ export interface TickInput {
     /** People's codecs, which a trap's key is computed with. */
     codecs: PeopleCodecs;
     network: ConversionNetwork;
-    /** The tier the top-up was quoted, as recorded with it (`recordedRoute`). Never decided here. */
+    /** The tier chosen at quote time and saved (`recordedRoute`). Never decided here. */
     route: ConversionRoute;
     /** How the CASH moves to People, as `chooseCashTransfer` answered. */
     transfer: CashTransfer;
@@ -652,7 +653,7 @@ function rejected(
 }
 
 /**
- * The last submit's answer was lost, to a worker killed mid-send or to the inclusion bound. The
+ * The last submit's answer was lost, to a process killed mid-send or to the inclusion bound. The
  * chain says whether it landed: People up, or the account emptied, or the nonce moved with the
  * deposit short of what the program needs, and it did. The nonce alone cannot tell, since a
  * program that reaped the account starts its nonce over; the deposit alone cannot either, since a
@@ -740,7 +741,7 @@ type Gate = { depositNeeded: bigint; forTarget: bigint; fees: AssetLegFees | nul
 /**
  * The conversion gate: the deposit the conversion needs right now to land `buyNow`. A deposit
  * short of even the bare conversion waits without the fee reads. On the tiers paid in the deposit
- * asset the gate is the figure the top-up was sized at, frozen then: the fees in it are priced
+ * asset the gate is the figure the deposit was sized at, frozen then: the fees in it are priced
  * through a pool, and re-pricing would raise the bar whenever the native has risen since. The
  * live figure stands in once part of the target has arrived, where the frozen one covers more
  * than is still owed.
