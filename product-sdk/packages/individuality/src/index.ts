@@ -4,7 +4,7 @@
  * @parity/product-sdk-individuality — read a person's standing on the
  * individuality chain, and act as that person on it.
  *
- * Two halves. The **read** half goes in both directions: for a DotNS username or
+ * Two halves. The **read** half goes in both directions: for a dotNS username or
  * an account, what is that person's personhood state, as of one pinned finalized
  * block? And for an account, what usernames does it hold? The **write** half is
  * the transaction builders and three signers — `withAsPerson`, `withLiteAlias`
@@ -393,7 +393,7 @@ export { creditHash } from "./credits.js";
 // `blake2b-256("product/" ++ productId ++ "/" ++ suffix)`, so a product can
 // predict the context a host will use and compare it against what the chain
 // wants. The personhood product's own contexts are enumerated because two of
-// the five never reach metadata. Product ids are always full DotNS ids — the
+// the five never reach metadata. Product ids are always full dotNS ids — the
 // TLD belongs to the network, and no default is offered on purpose.
 export {
     PERSONHOOD_CONTEXT_INDEX,

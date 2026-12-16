@@ -5,7 +5,7 @@
  * names are the RFC's, so a later truapi-generated binding reads the same.
  */
 
-/** The DotNS text-record key a public profile lives under. */
+/** The dotNS text-record key a public profile lives under. */
 export const PROFILE_TEXT_RECORD_KEY = "profile";
 
 /** Reader-side bound: a decoded record larger than this is not a profile. */

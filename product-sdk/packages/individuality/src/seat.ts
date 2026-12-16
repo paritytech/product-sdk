@@ -198,7 +198,7 @@ export interface ReadGameSeatOptions {
     litePerson: boolean;
     /** See {@link SeatFacts.bound}. */
     bound?: boolean;
-    /** The network's DotNS TLD, such as `"paseo"`. */
+    /** The network's dotNS TLD, such as `"paseo"`. */
     tld: string;
     /** Defaults to `"best"`, the block a sign-up is validated against. */
     at?: BlockAt;

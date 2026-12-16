@@ -1,6 +1,6 @@
 # Profile example
 
-An offline walk through `@parity/product-sdk/profile`: read a person's avatar, load its bytes, publish a new one in the core's order, and clear it. DotNS is `createFakeContractRuntime` from `@parity/product-sdk/testing`; Bulletin is a small double. No wallet, no chain, no transaction.
+An offline walk through `@parity/product-sdk/profile`: read a person's avatar, load its bytes, publish a new one in the core's order, and clear it. dotNS is `createFakeContractRuntime` from `@parity/product-sdk/testing`; Bulletin is a small double. No wallet, no chain, no transaction.
 
 Run from `product-sdk/`:
 

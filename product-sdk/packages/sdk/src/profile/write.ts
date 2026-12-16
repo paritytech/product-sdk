@@ -3,7 +3,7 @@
 /**
  * Prepare the one call that publishes a `profile` record: the owner's
  * `setText` on the deployment's content resolver. Signer-free, like every
- * DotNS write in the identity module: the product submits the prepared call
+ * dotNS write in the identity module: the product submits the prepared call
  * with its own signer, after mapping and funding the account.
  */
 import type { BatchableCall } from "@parity/product-sdk-contracts";

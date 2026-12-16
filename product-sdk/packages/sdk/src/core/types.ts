@@ -58,11 +58,11 @@ export interface WalletApi {
     /** Sign an arbitrary message */
     signMessage(message: string | Uint8Array): Promise<Uint8Array>;
     /**
-     * Sign a message with the account that owns a People / People Lite DotNS identity.
+     * Sign a message with the account that owns a People / People Lite dotNS identity.
      *
      * Pass the People / Individuality chain descriptor used for username lookup.
      * Pass `username` to choose a specific identity. When omitted, the SDK first
-     * asks the host for the user's primary DotNS name and signs with the account
+     * asks the host for the user's primary dotNS name and signs with the account
      * that owns that username.
      */
     signMessageWithDotNsIdentity(
@@ -208,7 +208,7 @@ export interface Account {
     source: string;
 }
 
-/** Arguments for signing with a DotNS / People username identity. */
+/** Arguments for signing with a dotNS / People username identity. */
 export interface SignMessageWithDotNsIdentityArgs {
     /**
      * PAPI descriptor for the People / Individuality chain that exposes
@@ -226,7 +226,7 @@ export interface SignMessageWithDotNsIdentityArgs {
     /**
      * People / People Lite username to resolve before signing.
      *
-     * If omitted, the SDK fetches the primary DotNS name associated with the
+     * If omitted, the SDK fetches the primary dotNS name associated with the
      * connected user from the host identity API. Note: that fetch triggers a
      * host identity-permission prompt, so callers who want to avoid the
      * dialog on a likely-miss should resolve the username themselves first.
@@ -242,7 +242,7 @@ export interface SignMessageWithDotNsIdentityArgs {
     message: string | Uint8Array;
 }
 
-/** Signature produced for a DotNS / People username identity. */
+/** Signature produced for a dotNS / People username identity. */
 export interface DotNsIdentitySignature {
     /** Username used for the lookup. */
     username: string;

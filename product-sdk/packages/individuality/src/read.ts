@@ -161,7 +161,7 @@ export type ReadPersonhoodStateOptions = {
 } & (
     | {
           /**
-           * The DotNS username, UTF-8 encoded as-is with no normalization. Pass
+           * The dotNS username, UTF-8 encoded as-is with no normalization. Pass
            * the exact byte string the chain stores, TLD suffix included — which
            * is `.dot` on mainnet, but not on every network.
            */
@@ -182,7 +182,7 @@ export type ReadPersonhoodStateOptions = {
 /**
  * Read a person's personhood state from one pinned finalized block.
  *
- * Takes a DotNS username or an account address. Every resolved answer carries
+ * Takes a dotNS username or an account address. Every resolved answer carries
  * both the derived state and the {@link PersonhoodMetrics} it came from, so a
  * caller rendering progress does not have to switch on the state to find a
  * score.
@@ -354,7 +354,7 @@ async function readPersonhoodAt(
         tag: "Resolved",
         at: snapshot,
         accountAddress: owner,
-        // The Person key is the contextual alias, never the DotNS text.
+        // The Person key is the contextual alias, never the dotNS text.
         alias: alias?.ca.alias ?? null,
         state: derivePersonhoodState({
             // Presence is the Lite signal, not `Resources.Consumers().credibility`.
@@ -870,7 +870,7 @@ if (import.meta.vitest) {
             expect(unwrapOk(result)).toMatchObject({ accountAddress: ALICE, alias: ALIAS });
         });
 
-        test("keeps a missing contextual alias null, never the DotNS text", async () => {
+        test("keeps a missing contextual alias null, never the dotNS text", async () => {
             const { chain } = fakeChain({ owner: ALICE, accountParticipant: raw() });
             const result = await readPersonhoodState(chain, { username: "alice.dot" });
             expect(unwrapOk(result)).toMatchObject({ alias: null });
