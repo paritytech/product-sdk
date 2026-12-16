@@ -1,5 +1,12 @@
 # @parity/product-sdk-statement-store
 
+## 0.7.16
+
+### Patch Changes
+
+- Updated dependencies [d696841]
+  - @parity/product-sdk-host@0.38.0
+
 ## 0.7.15
 
 ### Patch Changes

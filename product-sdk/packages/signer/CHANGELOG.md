@@ -1,5 +1,13 @@
 # @parity/product-sdk-signer
 
+## 0.18.1
+
+### Patch Changes
+
+- Updated dependencies [d696841]
+  - @parity/product-sdk-host@0.38.0
+  - @parity/product-sdk-keys@0.5.16
+
 ## 0.18.0
 
 ### Minor Changes
