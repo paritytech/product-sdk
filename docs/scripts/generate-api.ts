@@ -10,6 +10,8 @@ import {
   getOwnExportGroups,
   renderPackageOverview,
   sanitizePackageSummary,
+  symbolKey,
+  type SymbolPages,
 } from "./lib/render-package.js";
 import { renderMeta, type MetaEntry } from "./lib/write-meta.js";
 import { Kind, type Declaration, type Project } from "./lib/types.js";
@@ -24,11 +26,11 @@ const API_CONTENT = join(DOCS_ROOT, "content/api");
 // Falls back to deriving the folder from the package name if a TypeDoc-emitted
 // package isn't in the registry (shouldn't happen — guards a future scenario
 // where TypeDoc surfaces a package that lacks a discoverable package.json).
-function ownFolderFor(pkg: Declaration, registry: PackageRegistry): string {
-  const folder = registry.nameToFolder.get(pkg.name);
+function ownFolderFor(packageName: string, registry: PackageRegistry): string {
+  const folder = registry.nameToFolder.get(packageName);
   if (folder) return folder;
-  if (pkg.name === "@parity/product-sdk") return "sdk";
-  return pkg.name.replace(/^@parity\/(product-sdk-)?/, "");
+  if (packageName === "@parity/product-sdk") return "sdk";
+  return packageName.replace(/^@parity\/(product-sdk-)?/, "");
 }
 
 async function writeFileAtomic(path: string, contents: string): Promise<void> {
@@ -49,22 +51,46 @@ function labelFor(item: Declaration): string {
   return item.kind === Kind.Function ? `${item.name}()` : item.name;
 }
 
-// Build the per-package sidebar: symbols grouped by kind with separator
-// headers, each symbol linking to an anchor on the package's own page so
-// navigation stays within the single consolidated document.
-function buildPackageSidebar(
-  pkg: Declaration,
-  ownFolder: string,
-  slug: string,
+// One page per import path. `path` is the page's URL under /api: `sdk` for
+// `@parity/product-sdk`, `sdk/profile` for `@parity/product-sdk/profile`.
+interface ApiPage {
+  decl: Declaration;
+  folder: string;
+  path: string;
+}
+
+function pageFor(decl: Declaration, registry: PackageRegistry): ApiPage {
+  const [scope, base, ...subpath] = decl.name.split("/");
+  const packageName = `${scope}/${base}`;
+  const slug = packageSlug(packageName);
+  return {
+    decl,
+    folder: ownFolderFor(packageName, registry),
+    path: subpath.length > 0 ? `${slug}/${kebab(subpath.join("/"))}` : slug,
+  };
+}
+
+// Build a page's sidebar: its sub-path pages, then symbols grouped by kind,
+// each symbol linking to an anchor on the page so navigation stays within the
+// single consolidated document.
+function buildPageSidebar(
+  page: ApiPage,
+  subpages: ApiPage[],
   registry: PackageRegistry,
+  documentedHere: (d: Declaration) => boolean,
 ): MetaEntry[] {
-  const groups = getOwnExportGroups(pkg, ownFolder, registry);
+  const groups = getOwnExportGroups(page.decl, page.folder, registry, documentedHere);
   // "Overview" points back to the package page itself (without a fragment),
   // so clicking it takes the reader to the top of the consolidated page.
   // Without this entry, Nextra labels the index page by its frontmatter
   // title, which duplicates the parent folder label.
   const entries: MetaEntry[] = [{ key: "index", label: "Overview" }];
   const seenKeys = new Set<string>(["index"]);
+  for (const subpage of subpages) {
+    const key = subpage.path.slice(page.path.length + 1);
+    seenKeys.add(key);
+    entries.push({ key, label: subpage.decl.name.slice(page.decl.name.length) });
+  }
   for (const group of groups) {
     for (const item of group.items) {
       const key = kebab(item.name);
@@ -72,28 +98,36 @@ function buildPackageSidebar(
       seenKeys.add(key);
       entries.push({
         key,
-        value: { title: labelFor(item), href: `/api/${slug}/#${key}` },
+        value: { title: labelFor(item), href: `/api/${page.path}/#${key}` },
       });
     }
   }
   return entries;
 }
 
-async function generateForPackage(
-  pkg: Declaration,
+// A package page documents all it exports. A sub-path page documents only what
+// no earlier page does, and lists the rest as re-exports.
+function documentedOn(
+  page: ApiPage,
+  symbolPages: SymbolPages,
   registry: PackageRegistry,
-): Promise<string> {
-  const slug = packageSlug(pkg.name);
-  const ownFolder = ownFolderFor(pkg, registry);
-  const pkgDir = join(API_CONTENT, slug);
+): (d: Declaration) => boolean {
+  if (!page.path.includes("/")) return () => true;
+  return (d) => (symbolPages.get(symbolKey(d, registry)) ?? page.path) === page.path;
+}
 
-  const overview = renderPackageOverview(pkg, ownFolder, registry);
-  await writeFileAtomic(join(pkgDir, "index.mdx"), overview);
-
-  const sidebar = buildPackageSidebar(pkg, ownFolder, slug, registry);
-  await writeFileAtomic(join(pkgDir, "_meta.ts"), renderMeta(sidebar));
-
-  return slug;
+async function generatePage(
+  page: ApiPage,
+  subpages: ApiPage[],
+  registry: PackageRegistry,
+  symbolPages: SymbolPages,
+): Promise<void> {
+  const pageDir = join(API_CONTENT, page.path);
+  const documentedHere = documentedOn(page, symbolPages, registry);
+  const overview = renderPackageOverview(page.decl, page.folder, registry, symbolPages, documentedHere);
+  await writeFileAtomic(join(pageDir, "index.mdx"), overview);
+  const sidebar = buildPageSidebar(page, subpages, registry, documentedHere);
+  await writeFileAtomic(join(pageDir, "_meta.ts"), renderMeta(sidebar));
 }
 
 function renderApiLandingPage(
@@ -144,15 +178,40 @@ async function main(): Promise<void> {
   // generator-owned so stale artifacts never drift across runs.
   if (existsSync(API_CONTENT)) rmSync(API_CONTENT, { recursive: true, force: true });
 
+  // Package pages come first, so a symbol a sub-path shares with its package's
+  // main entry stays documented on the package page.
+  const allPages = project.children
+    .map((decl) => pageFor(decl, registry))
+    .sort((a, b) => Number(a.path.includes("/")) - Number(b.path.includes("/")));
+  const symbolPages = new Map<string, string>();
+  for (const page of allPages) {
+    for (const group of getOwnExportGroups(page.decl, page.folder, registry)) {
+      for (const item of group.items) {
+        const key = symbolKey(item, registry);
+        if (!symbolPages.has(key)) symbolPages.set(key, page.path);
+      }
+    }
+  }
+  // A sub-path with nothing of its own, such as one that only re-exports
+  // another package, gets no page.
+  const pages = allPages.filter(
+    (page) =>
+      !page.path.includes("/") ||
+      getOwnExportGroups(page.decl, page.folder, registry, documentedOn(page, symbolPages, registry))
+        .length > 0,
+  );
+
   const packageInfos: { slug: string; name: string; summary: string }[] = [];
-  for (const pkg of project.children) {
-    const slug = await generateForPackage(pkg, registry);
-    const rawSummary = (pkg.comment?.summary ?? [])
+  for (const page of pages) {
+    const subpages = pages.filter((p) => p.path.startsWith(`${page.path}/`));
+    await generatePage(page, subpages, registry, symbolPages);
+    if (page.path.includes("/")) continue;
+    const rawSummary = (page.decl.comment?.summary ?? [])
       .map((p) => ("text" in p ? (p as { text: string }).text : ""))
       .join("");
-    const cleaned = sanitizePackageSummary(rawSummary, pkg.name);
+    const cleaned = sanitizePackageSummary(rawSummary, page.decl.name);
     const firstLine = cleaned.split(/\r?\n/)[0]?.trim() ?? "";
-    packageInfos.push({ slug, name: pkg.name, summary: firstLine });
+    packageInfos.push({ slug: page.path, name: page.decl.name, summary: firstLine });
   }
   // Root api _meta.ts: landing page, umbrella pinned first, then leaves
   // alphabetically. Each package slug maps to its folder; Nextra expands the
@@ -177,7 +236,9 @@ async function main(): Promise<void> {
     renderApiLandingPage(packageInfos),
   );
 
-  console.log(`Generated API reference for ${packageInfos.length} package(s).`);
+  console.log(
+    `Generated API reference for ${packageInfos.length} package(s) and ${pages.length - packageInfos.length} sub-path(s).`,
+  );
 }
 
 main().catch((err) => {
