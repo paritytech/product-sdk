@@ -1,10 +1,13 @@
-export { createMerchantPaymentsSdk } from "./sdk.js";
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
+export { createMerchantPaymentsSdk, receiptPayload } from "./sdk.js";
 export { MemoryMerchantPaymentRecordStore } from "./memory-store.js";
 export {
     MerchantPaymentException,
     type Currency,
     type FxQuote,
     type InvoiceStatus,
+    type Invoice,
     type MerchantActorSummary,
     type MerchantPaymentContext,
     type MerchantPaymentErr,

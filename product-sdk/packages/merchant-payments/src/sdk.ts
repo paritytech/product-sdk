@@ -1,472 +1,515 @@
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
 import {
-    CoinPaymentException,
-    type Balance,
     type Cheque,
+    CoinPaymentException,
     type CoinPaymentStatus,
-    type Invoice,
     type PurseId,
 } from "@parity/product-sdk-coin-payment";
-import { MemoryMerchantPaymentRecordStore } from "./memory-store.js";
+import { cents, encodeInvoice, paymentAmount } from "./invoice.js";
 import {
-    MerchantPaymentException,
+    type Invoice,
     type MerchantPaymentEvent,
+    MerchantPaymentException,
     type MerchantPaymentIntent,
     type MerchantPaymentIntentCreate,
-    type MerchantPaymentIntentCreateResponse,
     type MerchantPaymentInvoice,
     type MerchantPaymentInvoiceCreate,
-    type MerchantPaymentInvoiceCreateResponse,
     type MerchantPaymentReceipt,
-    type MerchantPaymentRecordStore,
     type MerchantPaymentRefundIntent,
     type MerchantPaymentRefundIntentCreate,
-    type MerchantPaymentRefundIntentCreateResponse,
     type MerchantPaymentRefundStatusEvent,
+    type MerchantPaymentScope,
     type MerchantPaymentStatusEvent,
     type MerchantPaymentsSdk,
     type MerchantPaymentsSdkOptions,
-    type MoneyAmount,
 } from "./types.js";
 
-interface IntentRecord {
+interface Sale {
     intent: MerchantPaymentIntent;
     purseId: PurseId;
-    invoices: Map<string, MerchantPaymentInvoice>;
-    receivableInvoiceId?: string;
+    invoice?: MerchantPaymentInvoice;
+    /** Sealed host envelope only. Replaying the identical cheque rejoins the deposit. */
+    depositing?: Cheque;
     receipt?: MerchantPaymentReceipt;
     events: MerchantPaymentStatusEvent[];
-    refundedMinor: number;
+    refundId?: string;
 }
 
-interface RefundRecord {
+interface Refund {
     refund: MerchantPaymentRefundIntent;
     events: MerchantPaymentRefundStatusEvent[];
 }
 
-interface IdempotencyRecord {
-    fingerprint: string;
-    id: string;
+interface Ledger {
+    purses: Map<string, PurseId>;
+    sales: Map<string, Sale>;
+    refunds: Map<string, Refund>;
+    requests: Map<string, { fingerprint: string; id: string }>;
 }
 
-interface PersistedState {
-    nextId: number;
-    purseByScope: Array<[string, PurseId]>;
-    intentIdempotency: Array<[string, IdempotencyRecord]>;
-    invoiceIdempotency: Array<[string, IdempotencyRecord]>;
-    refundIdempotency: Array<[string, IdempotencyRecord]>;
-    intents: Array<{
-        intent: MerchantPaymentIntent;
-        purseId: PurseId;
-        invoices: Array<[string, MerchantPaymentInvoice]>;
-        receivableInvoiceId?: string;
-        receipt?: MerchantPaymentReceipt;
-        events: MerchantPaymentStatusEvent[];
-        refundedMinor: number;
-    }>;
-    refunds: Array<RefundRecord>;
+const STORE_KEY = "merchant-payments:rfc17:v1";
+const encoder = new TextEncoder();
+
+function canonical(value: unknown): string {
+    return JSON.stringify(value, (_, item) =>
+        item && typeof item === "object" && !Array.isArray(item)
+            ? Object.fromEntries(
+                  Object.keys(item)
+                      .sort()
+                      .map((key) => [key, item[key]]),
+              )
+            : item,
+    );
 }
 
-const STORE_KEY = "merchant-payments:v1";
+async function digest(value: string): Promise<string> {
+    const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(value)));
+    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** Stable bytes for the merchant's signer and verifier. Never include the signature itself. */
+export function receiptPayload(receipt: MerchantPaymentReceipt): Uint8Array {
+    const { signature: _, ...body } = receipt;
+    return encoder.encode(canonical(body));
+}
+
+function merchantError(error: unknown): MerchantPaymentException {
+    if (error instanceof MerchantPaymentException) return error;
+    if (error instanceof CoinPaymentException) {
+        switch (error.code) {
+            case "userAgentCapabilityUnavailable":
+                return new MerchantPaymentException(error.code);
+            case "denied":
+                return new MerchantPaymentException("permissionDenied");
+            case "purseNotFound":
+                return new MerchantPaymentException("purseUnavailable");
+        }
+    }
+    return new MerchantPaymentException("internal");
+}
+
+function expiry(intent: MerchantPaymentIntent) {
+    if (intent.fxQuote && intent.fxQuote.expiresAtMs <= Date.now()) return "fxQuoteExpired";
+    if (intent.expiresAtMs !== undefined && intent.expiresAtMs <= Date.now())
+        return "invoiceExpired";
+}
+
+function event(sale: Sale, change: MerchantPaymentEvent) {
+    sale.events.push({
+        intentId: sale.intent.intentId,
+        sequence: sale.events.length + 1,
+        event: change,
+        status: { ...sale.intent.status },
+        occurredAtMs: Date.now(),
+    });
+}
+
+function refundEvent(record: Refund, status: MerchantPaymentRefundIntent["status"]) {
+    record.refund.status = status;
+    record.events.push({
+        refundId: record.refund.refundId,
+        sequence: record.events.length + 1,
+        status,
+        occurredAtMs: Date.now(),
+    });
+}
+
+function matches(cheque: Cheque, invoice: MerchantPaymentInvoice) {
+    return (
+        cheque.amount === invoice.invoice.amount &&
+        cheque.id.length === invoice.receivable.length &&
+        cheque.id.every((byte, index) => byte === invoice.receivable[index])
+    );
+}
+
+function settled(status: Exclude<CoinPaymentStatus, { kind: "clearing" }>, expected: number) {
+    return (
+        status.kind === "done" &&
+        status.cleared === expected &&
+        status.reference.root.length === 32 &&
+        status.reference.root.some((byte) => byte !== 0)
+    );
+}
 
 export function createMerchantPaymentsSdk(
     options: MerchantPaymentsSdkOptions,
 ): MerchantPaymentsSdk {
-    return new DefaultMerchantPaymentsSdk(options);
+    return new Checkout(options);
 }
 
-class DefaultMerchantPaymentsSdk implements MerchantPaymentsSdk {
-    private readonly store: MerchantPaymentRecordStore;
-    private readonly purseByScope = new Map<string, PurseId>();
-    private readonly intents = new Map<string, IntentRecord>();
-    private readonly refunds = new Map<string, RefundRecord>();
-    private readonly intentIdempotency = new Map<string, IdempotencyRecord>();
-    private readonly invoiceIdempotency = new Map<string, IdempotencyRecord>();
-    private readonly refundIdempotency = new Map<string, IdempotencyRecord>();
-    private readonly intentSubscribers = new Map<
-        string,
-        Set<(item: MerchantPaymentStatusEvent) => void>
-    >();
-    private readonly refundSubscribers = new Map<
-        string,
-        Set<(item: MerchantPaymentRefundStatusEvent) => void>
-    >();
-    private loaded?: Promise<void>;
-    private nextId = 1;
+class Checkout implements MerchantPaymentsSdk {
+    private ledger?: Ledger;
+    private tail = Promise.resolve();
+    private readonly lifetime = new AbortController();
+    private readonly streams = new Map<string, { unsubscribe(): void }>();
+    private readonly observers = new Set<() => void>();
+    private readonly queued = new Map<string, Cheque[]>();
+    private readonly expiryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-    constructor(private readonly options: MerchantPaymentsSdkOptions) {
-        this.store = options.recordStore ?? new MemoryMerchantPaymentRecordStore();
+    constructor(private readonly options: MerchantPaymentsSdkOptions) {}
+
+    close() {
+        this.lifetime.abort();
+        this.observers.clear();
+        for (const sub of this.streams.values()) sub.unsubscribe();
+        this.streams.clear();
+        for (const timer of this.expiryTimers.values()) clearTimeout(timer);
+        this.expiryTimers.clear();
+        this.queued.clear();
     }
 
-    async createIntent(
-        request: MerchantPaymentIntentCreate,
-    ): Promise<MerchantPaymentIntentCreateResponse> {
-        await this.load();
-        validateIntent(request);
-        const fingerprint = stableFingerprint(request);
-        const existing = this.intentIdempotency.get(request.idempotencyKey);
-        if (existing) {
-            if (existing.fingerprint !== fingerprint)
-                throw new MerchantPaymentException("idempotencyConflict");
-            return { intent: structuredClone(this.requireIntent(existing.id).intent) };
-        }
-
-        const purseId = await this.getOrCreatePurse(request.scope);
-        const now = Date.now();
-        const fxQuote = createFxQuote(request, now);
-        const paymentAmount = paymentAmountFor(request, fxQuote);
-        const intent: MerchantPaymentIntent = {
-            intentId: this.id("intent"),
-            scope: request.scope,
-            context: request.context,
-            saleAmount: request.saleAmount,
-            paymentAmount,
-            paymentAsset: request.paymentAsset,
-            fxQuote,
-            status: { invoice: "none", payment: "quoted", receipt: "none", refund: "none" },
-            createdBy: this.options.actor ?? {
-                principalId: "merchant-operator",
-                deviceId: request.scope.productInstanceId,
-            },
-            createdAtMs: now,
-            expiresAtMs: request.expiresAtMs,
-        };
-        const record: IntentRecord = {
-            intent,
-            purseId,
-            invoices: new Map(),
-            events: [],
-            refundedMinor: 0,
-        };
-        this.intents.set(intent.intentId, record);
-        this.intentIdempotency.set(request.idempotencyKey, { fingerprint, id: intent.intentId });
-        this.pushIntentEvent(record, { kind: "payment", status: "created" }, now);
-        this.pushIntentEvent(record, { kind: "payment", status: "quoted" }, now);
-        await this.persist();
-        return { intent: structuredClone(intent) };
+    private checkOpen() {
+        if (this.lifetime.signal.aborted) throw new MerchantPaymentException("closed");
     }
 
-    async getIntent(request: { intentId: string }): Promise<MerchantPaymentIntent> {
-        await this.load();
-        return structuredClone(this.requireIntent(request.intentId).intent);
-    }
-
-    async createInvoice(
-        request: MerchantPaymentInvoiceCreate,
-    ): Promise<MerchantPaymentInvoiceCreateResponse> {
-        await this.load();
-        const record = this.requireIntent(request.intentId);
-        if (record.intent.status.payment === "paid" || record.intent.status.payment === "failed") {
-            throw new MerchantPaymentException("intentAlreadyTerminal");
-        }
-        if (isExpired(record.intent.expiresAtMs)) {
-            this.expireIntent(record);
-            await this.persist();
-            throw new MerchantPaymentException("invoiceExpired");
-        }
-        if (record.intent.fxQuote && isExpired(record.intent.fxQuote.expiresAtMs)) {
-            this.expireIntent(record);
-            await this.persist();
-            throw new MerchantPaymentException("fxQuoteExpired");
-        }
-        const fingerprint = stableFingerprint(request);
-        const existingId = this.invoiceIdempotency.get(request.idempotencyKey);
-        if (existingId) {
-            if (existingId.fingerprint !== fingerprint)
-                throw new MerchantPaymentException("idempotencyConflict");
-            return { invoice: structuredClone(this.requireInvoice(record, existingId.id)) };
-        }
-
-        const amount = parseMinorUnits(record.intent.paymentAmount);
-        const preparedInvoice = await this.createCoinPaymentInvoice(record.purseId, amount);
-        const { invoice, cheque } = preparedInvoice;
-        const receivable = invoice.receiver;
-        const invoiceSession: MerchantPaymentInvoice = {
-            invoiceId: this.id("invoice"),
-            intentId: record.intent.intentId,
-            receivable,
-            channel: request.channel,
-            invoice,
-            qrPayload: encodeInvoice(invoice),
-            deepLink: encodeInvoice(invoice),
-            expiresAtMs: record.intent.expiresAtMs,
-            invoiceHash: stableHash(JSON.stringify(serializeInvoice(invoice))),
-        };
-        record.invoices.set(invoiceSession.invoiceId, invoiceSession);
-        record.receivableInvoiceId = invoiceSession.invoiceId;
-        this.invoiceIdempotency.set(request.idempotencyKey, {
-            fingerprint,
-            id: invoiceSession.invoiceId,
+    // Serialize idempotency checks, host callbacks and durable writes. No observer sees a
+    // transition until its write succeeds. A failed write requires reopening the store.
+    private run<T>(work: (ledger: Ledger) => T | Promise<T>): Promise<T> {
+        const result = this.tail.then(async (): Promise<T> => {
+            this.checkOpen();
+            this.ledger ??= (await this.options.recordStore.get<Ledger>(STORE_KEY)) ?? {
+                sales: new Map(),
+                refunds: new Map(),
+                requests: new Map(),
+                purses: new Map(),
+            };
+            this.checkOpen();
+            return work(this.ledger);
         });
-        record.intent.status.invoice = "ready";
-        record.intent.status.payment = "pending";
-        this.pushIntentEvent(record, { kind: "invoice", status: "ready" }, Date.now());
-        this.pushIntentEvent(record, { kind: "payment", status: "pending" }, Date.now());
-        void this.awaitCheque(record.intent.intentId, invoiceSession.invoiceId, cheque);
-        await this.persist();
-        return { invoice: structuredClone(invoiceSession) };
-    }
-
-    private async createCoinPaymentInvoice(
-        purseId: PurseId,
-        amount: Balance,
-    ): Promise<{ invoice: Invoice; cheque: Promise<Cheque> }> {
-        const receivable = await this.options.coinpayment.createReceivable(purseId);
-        const { channel, cheque } = await this.options.coinpayment.listenFor(receivable);
-        const invoice: Invoice = {
-            version: 0,
-            handoff: channel,
-            receiver: receivable,
-            amount,
-        };
-        return { invoice, cheque };
-    }
-
-    subscribeIntentStatus(
-        request: { intentId: string; fromSequence?: number },
-        callback: (item: MerchantPaymentStatusEvent) => void,
-        onError?: (error: MerchantPaymentException) => void,
-    ): () => void {
-        void this.load().then(
-            () => {
-                try {
-                    const record = this.requireIntent(request.intentId);
-                    for (const item of record.events) {
-                        if (item.sequence >= (request.fromSequence ?? 0))
-                            queueMicrotask(() => callback(structuredClone(item)));
-                    }
-                    const subscribers = this.intentSubscribers.get(request.intentId) ?? new Set();
-                    subscribers.add(callback);
-                    this.intentSubscribers.set(request.intentId, subscribers);
-                } catch (error) {
-                    onError?.(toMerchantError(error));
-                }
-            },
-            (error) => onError?.(toMerchantError(error)),
+        this.tail = result.then(
+            () => undefined,
+            () => undefined,
         );
-        return () => this.intentSubscribers.get(request.intentId)?.delete(callback);
+        return result.catch((error) => {
+            throw merchantError(error);
+        });
     }
 
-    async getReceipt(request: { intentId: string }): Promise<{ receipt?: MerchantPaymentReceipt }> {
-        await this.load();
-        return { receipt: structuredClone(this.requireIntent(request.intentId).receipt) };
-    }
-
-    async createRefundIntent(
-        request: MerchantPaymentRefundIntentCreate,
-    ): Promise<MerchantPaymentRefundIntentCreateResponse> {
-        await this.load();
-        const record = this.requireIntent(request.originalIntentId);
-        if (record.intent.status.payment !== "paid" || !record.receivableInvoiceId) {
-            throw new MerchantPaymentException("refundNotAllowed");
-        }
-        if (request.refundAmount.currency !== record.intent.saleAmount.currency) {
-            throw new MerchantPaymentException("unsupportedSaleCurrency");
-        }
-        const refundMinor = parseMinorUnits(request.refundAmount);
-        const originalMinor = parseMinorUnits(record.intent.saleAmount);
-        if (refundMinor <= 0 || refundMinor + record.refundedMinor > originalMinor) {
-            throw new MerchantPaymentException("refundAmountExceedsOriginal");
-        }
-        const fingerprint = stableFingerprint(request);
-        const existing = this.refundIdempotency.get(request.idempotencyKey);
-        if (existing) {
-            if (existing.fingerprint !== fingerprint)
-                throw new MerchantPaymentException("idempotencyConflict");
-            return { refund: structuredClone(this.requireRefund(existing.id).refund) };
-        }
-
-        const refund: MerchantPaymentRefundIntent = {
-            refundId: this.id("refund"),
-            originalIntentId: record.intent.intentId,
-            refundAmount: request.refundAmount,
-            executionBasis: request.executionBasis,
-            executionAsset: record.intent.paymentAsset,
-            status: "pending",
-            createdBy: this.options.actor ?? record.intent.createdBy,
-            approvedBy: this.options.actor ?? record.intent.createdBy,
-            createdAtMs: Date.now(),
-        };
-        const refundRecord: RefundRecord = { refund, events: [] };
-        this.refunds.set(refund.refundId, refundRecord);
-        this.refundIdempotency.set(request.idempotencyKey, { fingerprint, id: refund.refundId });
-        this.pushRefundStatus(refundRecord, "created", refund.createdAtMs);
-        this.pushRefundStatus(refundRecord, "pending", refund.createdAtMs);
-
-        if (refundMinor === originalMinor && record.refundedMinor === 0) {
-            const invoice = this.requireInvoice(record, record.receivableInvoiceId);
-            const operation = await this.options.coinpayment.refund(invoice.receivable);
-            operation.subscribe((status) => {
-                if (status.kind === "done") {
-                    this.markRefundPaid(record, refundRecord, originalMinor, status.reference);
-                } else if (status.kind === "failed") {
-                    refundRecord.refund.status = "failed";
-                    refundRecord.refund.clearingReference = status.reference;
-                    record.intent.status.refund = "failed";
-                    this.pushRefundStatus(refundRecord, "failed", Date.now());
-                    this.pushIntentEvent(record, { kind: "refund", status: "failed" }, Date.now());
-                    void this.persist();
-                }
-            });
-        } else {
-            this.markRefundPaid(record, refundRecord, record.refundedMinor + refundMinor);
-        }
-        await this.persist();
-        return { refund: structuredClone(refund) };
-    }
-
-    subscribeRefundStatus(
-        request: { refundId: string; fromSequence?: number },
-        callback: (item: MerchantPaymentRefundStatusEvent) => void,
-        onError?: (error: MerchantPaymentException) => void,
-    ): () => void {
-        void this.load().then(
-            () => {
-                try {
-                    const record = this.requireRefund(request.refundId);
-                    for (const item of record.events) {
-                        if (item.sequence >= (request.fromSequence ?? 0))
-                            queueMicrotask(() => callback(structuredClone(item)));
-                    }
-                    const subscribers = this.refundSubscribers.get(request.refundId) ?? new Set();
-                    subscribers.add(callback);
-                    this.refundSubscribers.set(request.refundId, subscribers);
-                } catch (error) {
-                    onError?.(toMerchantError(error));
-                }
-            },
-            (error) => onError?.(toMerchantError(error)),
-        );
-        return () => this.refundSubscribers.get(request.refundId)?.delete(callback);
-    }
-
-    async getPurseStatus(request: { scope: MerchantPaymentIntent["scope"] }) {
-        await this.load();
-        const purseId = await this.getOrCreatePurse(request.scope);
-        const purse = await this.options.coinpayment.queryPurse(purseId);
-        return {
-            scope: request.scope,
-            purseId,
-            available: purse.balance,
-            clearing: 0,
-            cleared: purse.balance,
-            retainedForRefunds: 0,
-            pendingSettlement: 0,
-            readiness: { canReceive: true, canTransfer: true },
-        };
-    }
-
-    private async awaitCheque(
-        intentId: string,
-        invoiceId: string,
-        chequePromise: Promise<Cheque>,
-    ): Promise<void> {
+    private async save() {
+        this.checkOpen();
         try {
-            const cheque = await chequePromise;
-            const record = this.requireIntent(intentId);
-            const invoice = this.requireInvoice(record, invoiceId);
-            if (isExpired(record.intent.expiresAtMs)) {
-                this.expireIntent(record);
-                await this.persist();
-                return;
-            }
-            if (cheque.amount !== invoice.invoice.amount) {
-                record.intent.status.payment = "failed";
-                record.intent.status.error = "amountMismatch";
-                this.pushIntentEvent(record, { kind: "payment", status: "failed" }, Date.now());
-                await this.persist();
-                return;
-            }
-            const operation = await this.options.coinpayment.deposit(cheque);
-            operation.subscribe((status) => {
-                this.applyDepositStatus(record, invoice, status);
-                void this.persist();
-            });
+            await this.options.recordStore.set(STORE_KEY, this.ledger);
         } catch (error) {
-            const record = this.intents.get(intentId);
-            if (record) {
-                record.intent.status.payment = "failed";
-                record.intent.status.error = toMerchantError(error).code;
-                this.pushIntentEvent(record, { kind: "payment", status: "failed" }, Date.now());
-                await this.persist();
-            }
+            this.close();
+            throw error;
         }
+        this.checkOpen();
+        for (const notify of this.observers) notify();
     }
 
-    private applyDepositStatus(
-        record: IntentRecord,
-        invoice: MerchantPaymentInvoice,
-        status: CoinPaymentStatus,
-    ): void {
-        if (record.intent.status.payment === "paid" || record.intent.status.payment === "failed")
-            return;
-        if (status.kind === "clearing") {
-            this.pushIntentEvent(record, { kind: "payment", status: "pending" }, Date.now());
-            if (!this.options.acceptUnfinalizedRisk) return;
-        }
-        if (status.kind === "failed") {
-            record.intent.status.payment = "failed";
-            record.intent.status.error = status.error;
-            record.intent.clearingReference = status.reference;
-            this.pushIntentEvent(record, { kind: "payment", status: "failed" }, Date.now());
-            return;
-        }
-        if (
-            status.kind === "done" ||
-            (status.kind === "clearing" && this.options.acceptUnfinalizedRisk)
-        ) {
-            const now = Date.now();
-            record.intent.status.payment = "paid";
-            record.intent.status.receipt = "signed";
-            record.intent.receiptId = this.id("receipt");
-            if (status.kind === "done") record.intent.clearingReference = status.reference;
-            record.receipt = this.buildReceipt(record.intent, invoice, now);
-            this.pushIntentEvent(record, { kind: "payment", status: "paid" }, now);
-            this.pushIntentEvent(record, { kind: "receipt", status: "signed" }, now);
-        }
-    }
-
-    private markRefundPaid(
-        record: IntentRecord,
-        refundRecord: RefundRecord,
-        refundedMinor: number,
-        clearingReference?: MerchantPaymentRefundIntent["clearingReference"],
-    ): void {
-        refundRecord.refund.status = "paid";
-        refundRecord.refund.paidAtMs = Date.now();
-        refundRecord.refund.clearingReference = clearingReference;
-        record.refundedMinor = refundedMinor;
-        const originalMinor = parseMinorUnits(record.intent.saleAmount);
-        record.intent.status.refund =
-            refundedMinor >= originalMinor ? "refunded" : "partiallyRefunded";
-        this.pushRefundStatus(refundRecord, "paid", refundRecord.refund.paidAtMs);
-        this.pushIntentEvent(
-            record,
-            { kind: "refund", status: record.intent.status.refund },
-            refundRecord.refund.paidAtMs,
-        );
-        void this.persist();
-    }
-
-    private buildReceipt(
-        intent: MerchantPaymentIntent,
-        invoice: MerchantPaymentInvoice,
-        acceptedAtMs: number,
-    ): MerchantPaymentReceipt {
-        const id = intent.receiptId ?? this.id("receipt");
-        const payload = JSON.stringify({
-            id,
-            intentId: intent.intentId,
-            saleAmount: intent.saleAmount,
-            paymentAmount: intent.paymentAmount,
-            paymentAsset: intent.paymentAsset,
-            invoiceHash: invoice.invoiceHash,
-            clearingReference: intent.clearingReference
-                ? serializeClearingReference(intent.clearingReference)
-                : undefined,
-            acceptedAtMs,
-        });
+    private request(ledger: Ledger, kind: string, input: { idempotencyKey: string }) {
+        if (!input.idempotencyKey.trim())
+            throw new MerchantPaymentException("invalidIdempotencyKey");
+        const key = `${kind}:${input.idempotencyKey}`;
+        const fingerprint = canonical(input);
+        const prior = ledger.requests.get(key);
+        if (prior && prior.fingerprint !== fingerprint)
+            throw new MerchantPaymentException("idempotencyConflict");
         return {
+            prior: prior?.id,
+            remember: (id: string) => ledger.requests.set(key, { fingerprint, id }),
+        };
+    }
+
+    createIntent(input: MerchantPaymentIntentCreate) {
+        const request = structuredClone(input);
+        return this.run(async (ledger) => {
+            const { prior, remember } = this.request(ledger, "sale", request);
+            if (prior) return { intent: structuredClone(this.sale(ledger, prior).intent) };
+            const now = Date.now();
+            const amount = paymentAmount(request, now);
+            const scope = canonical(request.scope);
+            let purseId = ledger.purses.get(scope);
+            if (purseId === undefined) {
+                purseId = await this.options.coinpayment.createPurse(
+                    `${request.scope.merchantId}/${request.scope.scopeId}`,
+                );
+                ledger.purses.set(scope, purseId);
+            }
+            const intent: MerchantPaymentIntent = {
+                intentId: crypto.randomUUID(),
+                scope: request.scope,
+                context: request.context,
+                saleAmount: request.saleAmount,
+                paymentAmount: amount,
+                paymentAsset: request.paymentAsset,
+                fxQuote: request.fxQuote,
+                createdAtMs: now,
+                createdBy: structuredClone(this.options.actor),
+                expiresAtMs: request.expiresAtMs,
+                status: { invoice: "none", payment: "created", receipt: "none", refund: "none" },
+            };
+            const sale: Sale = { intent, purseId, events: [] };
+            ledger.sales.set(intent.intentId, sale);
+            remember(intent.intentId);
+            event(sale, { kind: "payment", status: "created" });
+            intent.status.payment = "quoted";
+            event(sale, { kind: "payment", status: "quoted" });
+            await this.save();
+            return { intent: structuredClone(intent) };
+        });
+    }
+
+    getIntent({ intentId }: { intentId: string }) {
+        return this.run((ledger) => structuredClone(this.sale(ledger, intentId).intent));
+    }
+
+    getReceipt({ intentId }: { intentId: string }) {
+        return this.run((ledger) => ({
+            receipt: structuredClone(this.sale(ledger, intentId).receipt),
+        }));
+    }
+
+    getPurseStatus({ scope }: { scope: MerchantPaymentScope }) {
+        return this.run(async (ledger) => {
+            const purseId = ledger.purses.get(canonical(scope));
+            if (purseId === undefined) throw new MerchantPaymentException("purseUnavailable");
+            const { balance } = await this.options.coinpayment.queryPurse(purseId);
+            this.checkOpen();
+            return { scope, purseId, balance };
+        });
+    }
+
+    private sale(ledger: Ledger, id: string): Sale {
+        const sale = ledger.sales.get(id);
+        if (!sale) throw new MerchantPaymentException("intentNotFound");
+        return sale;
+    }
+
+    createInvoice(input: MerchantPaymentInvoiceCreate) {
+        const request = { ...input };
+        return this.run(async (ledger) => {
+            const { prior, remember } = this.request(ledger, "invoice", request);
+            const sale = this.sale(ledger, request.intentId);
+            const { intent } = sale;
+            if (prior && sale.invoice) {
+                await this.receive(sale);
+                if (sale.intent.status.invoice === "expired")
+                    throw new MerchantPaymentException("invoiceExpired");
+                return { invoice: structuredClone(sale.invoice) };
+            }
+            if (sale.invoice) throw new MerchantPaymentException("invoiceAlreadyExists");
+            if (intent.status.payment !== "quoted")
+                throw new MerchantPaymentException("intentAlreadyTerminal");
+            const expired = expiry(intent);
+            if (expired) {
+                await this.expire(sale);
+                throw new MerchantPaymentException(expired);
+            }
+            const link = this.options.payerUrl ? new URL(this.options.payerUrl) : undefined;
+            if (request.channel === "deepLink" && !link)
+                throw new MerchantPaymentException("unsupportedChannel");
+            const receivable = await this.options.coinpayment.createReceivable(sale.purseId);
+            const invoice: Invoice = {
+                version: 1,
+                to: receivable,
+                amount: cents(intent.paymentAmount),
+            };
+            const qrPayload = encodeInvoice(invoice);
+            link?.searchParams.set("invoice", qrPayload);
+            const expiresAtMs = Math.min(
+                intent.expiresAtMs ?? Number.POSITIVE_INFINITY,
+                intent.fxQuote?.expiresAtMs ?? Number.POSITIVE_INFINITY,
+            );
+            sale.invoice = {
+                invoiceId: crypto.randomUUID(),
+                intentId: request.intentId,
+                receivable,
+                channel: request.channel,
+                invoice,
+                qrPayload,
+                deepLink: link?.href,
+                invoiceHash: await digest(qrPayload),
+                expiresAtMs: Number.isFinite(expiresAtMs) ? expiresAtMs : undefined,
+            };
+            remember(sale.invoice.invoiceId);
+            intent.status.payment = "pending";
+            event(sale, { kind: "payment", status: "pending" });
+            await this.save();
+            await this.receive(sale);
+            if (intent.status.invoice === "expired")
+                throw new MerchantPaymentException("invoiceExpired");
+            return { invoice: structuredClone(sale.invoice) };
+        });
+    }
+
+    resume() {
+        return this.run(async (ledger) => {
+            for (const sale of ledger.sales.values()) {
+                if (sale.intent.status.payment !== "pending") continue;
+                try {
+                    await this.receive(sale);
+                } catch (error) {
+                    this.checkOpen();
+                    this.options.onError(merchantError(error), sale.intent.intentId);
+                }
+            }
+        });
+    }
+
+    private async receive(sale: Sale) {
+        const id = sale.intent.intentId;
+        if (sale.intent.status.payment !== "pending" || !sale.invoice) return;
+        if (sale.depositing) {
+            if (!this.streams.has(id)) this.follow(sale);
+            return;
+        }
+        if (expiry(sale.intent)) return this.expire(sale);
+        const key = `listen:${id}`;
+        if (this.streams.has(key)) return;
+        const sub = await this.options.coinpayment.listenForPayment(
+            sale.invoice.receivable,
+            (cheque) =>
+                this.background(id, async () => {
+                    if (
+                        this.streams.get(key) !== sub ||
+                        !sale.invoice ||
+                        !matches(cheque, sale.invoice)
+                    )
+                        return;
+                    if (sale.depositing) {
+                        const pending = this.queued.get(id) ?? [];
+                        if (
+                            !sameEnvelope(sale.depositing, cheque) &&
+                            !pending.some((other) => sameEnvelope(other, cheque))
+                        ) {
+                            pending.push(cheque);
+                            this.queued.set(id, pending);
+                        }
+                        return;
+                    }
+                    await this.deposit(sale, cheque);
+                }),
+            (error) =>
+                this.background(id, () => {
+                    if (this.streams.get(key) !== sub) return;
+                    this.stop(key);
+                    throw error;
+                }),
+            this.lifetime.signal,
+        );
+        if (this.lifetime.signal.aborted) {
+            sub.unsubscribe();
+            this.checkOpen();
+        }
+        this.streams.set(key, sub);
+        if (expiry(sale.intent)) return this.expire(sale);
+        this.scheduleExpiry(sale);
+        if (sale.intent.status.invoice !== "ready") {
+            sale.intent.status.invoice = "ready";
+            event(sale, { kind: "invoice", status: "ready" });
+            await this.save();
+        }
+    }
+
+    private scheduleExpiry(sale: Sale) {
+        const until = sale.invoice?.expiresAtMs;
+        if (until === undefined) return;
+        const id = sale.intent.intentId;
+        clearTimeout(this.expiryTimers.get(id));
+        this.expiryTimers.set(
             id,
+            setTimeout(
+                () =>
+                    this.background(id, async () => {
+                        if (sale.depositing || sale.intent.status.payment !== "pending") return;
+                        if (expiry(sale.intent)) await this.expire(sale);
+                        else this.scheduleExpiry(sale);
+                    }),
+                Math.min(until - Date.now(), 0x7fffffff),
+            ),
+        );
+    }
+
+    private async expire(sale: Sale) {
+        this.stopReceiving(sale.intent.intentId);
+        sale.intent.status.payment = "expired";
+        sale.intent.status.invoice = "expired";
+        event(sale, { kind: "invoice", status: "expired" });
+        event(sale, { kind: "payment", status: "expired" });
+        await this.save();
+    }
+
+    private async deposit(sale: Sale, cheque: Cheque) {
+        if (expiry(sale.intent)) return this.expire(sale);
+        sale.depositing = cheque;
+        await this.save();
+        this.follow(sale);
+    }
+
+    private stop(key: string) {
+        const sub = this.streams.get(key);
+        this.streams.delete(key);
+        sub?.unsubscribe();
+    }
+
+    private stopReceiving(id: string) {
+        this.stop(`listen:${id}`);
+        this.queued.delete(id);
+        clearTimeout(this.expiryTimers.get(id));
+        this.expiryTimers.delete(id);
+    }
+
+    private background(id: string, work: () => void | Promise<void>) {
+        void this.run(work).catch((error: MerchantPaymentException) => {
+            if (error.code !== "closed") this.options.onError(error, id);
+        });
+    }
+
+    private follow(sale: Sale, refund?: Refund) {
+        const id = sale.intent.intentId;
+        const key = refund?.refund.refundId ?? id;
+        const onStatus = (status: CoinPaymentStatus) =>
+            this.background(id, async () => {
+                if (this.streams.get(key) !== sub) return;
+                if (status.kind === "clearing") {
+                    if (!refund) this.stopReceiving(id);
+                    return;
+                }
+                this.stop(key);
+                if (refund) this.finishRefund(sale, refund, status);
+                else await this.finishDeposit(sale, status);
+                await this.save();
+            });
+        const onError = (error: CoinPaymentException) =>
+            this.background(id, async () => {
+                if (this.streams.get(key) !== sub) return;
+                this.stop(key);
+                if (!refund && error.code === "badCoins") {
+                    // A refused envelope has no deposit. Do not let it displace the next payer.
+                    sale.depositing = undefined;
+                    const next = this.queued.get(id)?.shift();
+                    if (next) return this.deposit(sale, next);
+                    await this.save();
+                    return this.receive(sale);
+                }
+                throw error;
+            });
+        const sub = refund
+            ? this.options.coinpayment.refund(sale.invoice!.receivable, onStatus, onError)
+            : this.options.coinpayment.deposit(sale.depositing!, onStatus, onError);
+        this.streams.set(key, sub);
+    }
+
+    private async finishDeposit(
+        sale: Sale,
+        status: Exclude<CoinPaymentStatus, { kind: "clearing" }>,
+    ) {
+        const { intent } = sale;
+        const invoice = sale.invoice!;
+        this.stopReceiving(intent.intentId);
+        intent.cleared = status.cleared;
+        intent.clearingRoot = status.reference.root;
+        if (!settled(status, invoice.invoice.amount)) {
+            sale.depositing = undefined;
+            intent.status.payment = "failed";
+            intent.status.error = status.kind === "failed" ? status.error : "clearingMismatch";
+            event(sale, { kind: "payment", status: "failed" });
+            return;
+        }
+        const receipt: MerchantPaymentReceipt = {
+            id: crypto.randomUUID(),
             merchantDisplayName: this.options.merchantDisplayName ?? intent.scope.merchantId,
             scope: intent.scope,
             saleAmount: intent.saleAmount,
@@ -474,276 +517,172 @@ class DefaultMerchantPaymentsSdk implements MerchantPaymentsSdk {
             paymentAsset: intent.paymentAsset,
             fxQuote: intent.fxQuote,
             displayReference: intent.context.displayReference,
-            acceptedAtMs,
-            refundReference: `refund:${intent.intentId}`,
+            acceptedAtMs: Date.now(),
+            refundReference: intent.intentId,
             invoiceHash: invoice.invoiceHash,
-            clearingReference: intent.clearingReference,
-            paymentEvidenceHash: stableHash(payload),
-            signature: new TextEncoder().encode(`development-signature:${stableHash(payload)}`),
+            paymentEvidenceHash: await digest(
+                canonical([invoice.invoiceHash, status.cleared, Array.from(status.reference.root)]),
+            ),
         };
-    }
-
-    private expireIntent(record: IntentRecord): void {
-        record.intent.status.invoice = "expired";
-        record.intent.status.payment = "expired";
-        this.pushIntentEvent(record, { kind: "invoice", status: "expired" }, Date.now());
-        this.pushIntentEvent(record, { kind: "payment", status: "expired" }, Date.now());
-    }
-
-    private pushIntentEvent(
-        record: IntentRecord,
-        event: MerchantPaymentEvent,
-        occurredAtMs: number,
-    ): void {
-        const item = {
-            intentId: record.intent.intentId,
-            sequence: record.events.length + 1,
-            event,
-            status: structuredClone(record.intent.status),
-            occurredAtMs,
-        };
-        record.events.push(item);
-        for (const subscriber of this.intentSubscribers.get(record.intent.intentId) ?? []) {
-            queueMicrotask(() => subscriber(structuredClone(item)));
+        sale.depositing = undefined;
+        sale.receipt = receipt;
+        intent.status.payment = "paid";
+        intent.receiptId = receipt.id;
+        event(sale, { kind: "payment", status: "paid" });
+        intent.status.receipt = "issued";
+        event(sale, { kind: "receipt", status: "issued" });
+        if (this.options.signReceipt) {
+            await this.save();
+            const signature = await this.options.signReceipt(receiptPayload(receipt));
+            if (!signature.length) throw new MerchantPaymentException("receiptUnavailable");
+            receipt.signature = signature;
+            intent.status.receipt = "signed";
+            event(sale, { kind: "receipt", status: "signed" });
         }
     }
 
-    private pushRefundStatus(
-        record: RefundRecord,
-        status: MerchantPaymentRefundIntent["status"],
-        occurredAtMs: number,
-    ): void {
-        const item = {
-            refundId: record.refund.refundId,
-            sequence: record.events.length + 1,
-            status,
-            occurredAtMs,
-        };
-        record.events.push(item);
-        for (const subscriber of this.refundSubscribers.get(record.refund.refundId) ?? []) {
-            queueMicrotask(() => subscriber(structuredClone(item)));
-        }
+    createRefundIntent(input: MerchantPaymentRefundIntentCreate) {
+        const request = structuredClone(input);
+        return this.run(async (ledger) => {
+            const { prior, remember } = this.request(ledger, "refund", request);
+            const sale = this.sale(ledger, request.originalIntentId);
+            if (prior) {
+                const record = ledger.refunds.get(prior)!;
+                if (record.refund.status === "pending" && !this.streams.has(prior))
+                    this.follow(sale, record);
+                return { refund: structuredClone(record.refund) };
+            }
+            if (
+                sale.intent.status.payment !== "paid" ||
+                !sale.invoice ||
+                request.executionBasis !== "originalPaymentReversal" ||
+                sale.refundId
+            ) {
+                throw new MerchantPaymentException("refundNotAllowed");
+            }
+            const original = sale.intent.saleAmount;
+            if (request.refundAmount.currency !== original.currency)
+                throw new MerchantPaymentException("unsupportedSaleCurrency");
+            const amount = cents(request.refundAmount);
+            const sold = cents(original);
+            if (amount > sold) throw new MerchantPaymentException("refundAmountExceedsOriginal");
+            if (amount !== sold) throw new MerchantPaymentException("partialRefundUnsupported");
+            const refund: MerchantPaymentRefundIntent = {
+                refundId: crypto.randomUUID(),
+                originalIntentId: request.originalIntentId,
+                refundAmount: request.refundAmount,
+                executionBasis: request.executionBasis,
+                executionAsset: sale.intent.paymentAsset,
+                status: "created",
+                createdBy: structuredClone(this.options.actor),
+                createdAtMs: Date.now(),
+            };
+            const record: Refund = { refund, events: [] };
+            ledger.refunds.set(refund.refundId, record);
+            sale.refundId = refund.refundId;
+            remember(refund.refundId);
+            refundEvent(record, "created");
+            refundEvent(record, "pending");
+            sale.intent.status.refund = "pending";
+            event(sale, { kind: "refund", status: "pending" });
+            await this.save();
+            this.follow(sale, record);
+            return { refund: structuredClone(refund) };
+        });
     }
 
-    private async getOrCreatePurse(scope: MerchantPaymentIntent["scope"]): Promise<PurseId> {
-        const key = scopeKey(scope);
-        const existing = this.purseByScope.get(key);
-        if (existing !== undefined) return existing;
-        const purseId = await this.options.coinpayment.createPurse(
-            `${scope.merchantId}/${scope.scopeId}`,
+    private finishRefund(
+        sale: Sale,
+        record: Refund,
+        status: Exclude<CoinPaymentStatus, { kind: "clearing" }>,
+    ) {
+        const { refund } = record;
+        refund.cleared = status.cleared;
+        refund.clearingRoot = status.reference.root;
+        if (settled(status, sale.invoice!.invoice.amount)) {
+            refund.paidAtMs = Date.now();
+            refundEvent(record, "paid");
+            sale.intent.status.refund = "refunded";
+        } else {
+            refund.error = status.kind === "failed" ? status.error : "clearingMismatch";
+            refundEvent(record, "failed");
+            sale.intent.status.refund = "failed";
+            // Only an explicit failure with no value returned permits a new attempt.
+            if (status.kind === "failed" && status.cleared === 0) sale.refundId = undefined;
+        }
+        event(sale, { kind: "refund", status: sale.intent.status.refund });
+    }
+
+    subscribeIntentStatus(
+        { intentId, fromSequence }: { intentId: string; fromSequence?: number },
+        callback: (item: MerchantPaymentStatusEvent) => void,
+        onError?: (error: MerchantPaymentException) => void,
+    ) {
+        return this.observe(
+            (ledger) => ledger.sales.get(intentId)?.events,
+            fromSequence,
+            callback,
+            onError,
         );
-        this.purseByScope.set(key, purseId);
-        await this.persist();
-        return purseId;
     }
 
-    private requireIntent(intentId: string): IntentRecord {
-        const record = this.intents.get(intentId);
-        if (!record) throw new MerchantPaymentException("intentNotFound");
-        return record;
+    getRefund({ refundId }: { refundId: string }) {
+        return this.run((ledger) => {
+            const record = ledger.refunds.get(refundId);
+            if (!record) throw new MerchantPaymentException("intentNotFound");
+            return structuredClone(record.refund);
+        });
     }
 
-    private requireInvoice(record: IntentRecord, invoiceId: string): MerchantPaymentInvoice {
-        const invoice = record.invoices.get(invoiceId);
-        if (!invoice) throw new MerchantPaymentException("invoiceExpired");
-        return invoice;
+    subscribeRefundStatus(
+        { refundId, fromSequence }: { refundId: string; fromSequence?: number },
+        callback: (item: MerchantPaymentRefundStatusEvent) => void,
+        onError?: (error: MerchantPaymentException) => void,
+    ) {
+        return this.observe(
+            (ledger) => ledger.refunds.get(refundId)?.events,
+            fromSequence,
+            callback,
+            onError,
+        );
     }
 
-    private requireRefund(refundId: string): RefundRecord {
-        const record = this.refunds.get(refundId);
-        if (!record) throw new MerchantPaymentException("intentNotFound");
-        return record;
-    }
-
-    private id(prefix: string): string {
-        return `${prefix}-${this.nextId++}`;
-    }
-
-    private async load(): Promise<void> {
-        this.loaded ??= this.loadState();
-        await this.loaded;
-    }
-
-    private async loadState(): Promise<void> {
-        const state = await this.store.get<PersistedState>(STORE_KEY);
-        if (!state) return;
-        this.nextId = state.nextId;
-        restoreMap(this.purseByScope, state.purseByScope);
-        restoreMap(this.intentIdempotency, state.intentIdempotency);
-        restoreMap(this.invoiceIdempotency, state.invoiceIdempotency);
-        restoreMap(this.refundIdempotency, state.refundIdempotency);
-        for (const item of state.intents) {
-            this.intents.set(item.intent.intentId, {
-                intent: item.intent,
-                purseId: item.purseId,
-                invoices: new Map(item.invoices),
-                receivableInvoiceId: item.receivableInvoiceId,
-                receipt: item.receipt,
-                events: item.events,
-                refundedMinor: item.refundedMinor,
-            });
-        }
-        for (const refund of state.refunds) this.refunds.set(refund.refund.refundId, refund);
-    }
-
-    private async persist(): Promise<void> {
-        const state: PersistedState = {
-            nextId: this.nextId,
-            purseByScope: [...this.purseByScope],
-            intentIdempotency: [...this.intentIdempotency],
-            invoiceIdempotency: [...this.invoiceIdempotency],
-            refundIdempotency: [...this.refundIdempotency],
-            intents: [...this.intents.values()].map((record) => ({
-                intent: record.intent,
-                purseId: record.purseId,
-                invoices: [...record.invoices],
-                receivableInvoiceId: record.receivableInvoiceId,
-                receipt: record.receipt,
-                events: record.events,
-                refundedMinor: record.refundedMinor,
-            })),
-            refunds: [...this.refunds.values()],
+    private observe<T>(
+        events: (ledger: Ledger) => T[] | undefined,
+        from: number | undefined,
+        callback: (item: T) => void,
+        onError?: (error: MerchantPaymentException) => void,
+    ) {
+        let active = true;
+        let index = Math.max(0, (from ?? 1) - 1);
+        const notify = () => {
+            const items = events(this.ledger!);
+            if (!items) throw new MerchantPaymentException("intentNotFound");
+            while (index < items.length) {
+                const item = items[index++];
+                queueMicrotask(() => {
+                    if (active && !this.lifetime.signal.aborted) callback(structuredClone(item));
+                });
+            }
         };
-        await this.store.set(STORE_KEY, state);
+        void this.run(() => {
+            if (!active) return;
+            if (!Number.isSafeInteger(index)) throw new MerchantPaymentException("invalidRequest");
+            notify();
+            this.observers.add(notify);
+        }).catch((error) => {
+            if (active) onError?.(error);
+        });
+        return () => {
+            active = false;
+            this.observers.delete(notify);
+        };
     }
 }
 
-function restoreMap<K, V>(map: Map<K, V>, entries: Array<[K, V]>): void {
-    map.clear();
-    for (const [key, value] of entries) map.set(key, value);
-}
-
-function validateIntent(request: MerchantPaymentIntentCreate): void {
-    if (parseMinorUnits(request.saleAmount) <= 0)
-        throw new MerchantPaymentException("invalidAmount");
-    if (request.paymentAsset !== "dotUSD")
-        throw new MerchantPaymentException("unsupportedPaymentAsset");
-    if (request.saleAmount.currency !== "USD" && request.saleAmount.currency !== "EUR") {
-        throw new MerchantPaymentException("unsupportedSaleCurrency");
-    }
-    if ((request.pricingMode ?? "dotUSD") === "dotUSD" && request.saleAmount.currency !== "USD") {
-        throw new MerchantPaymentException("unsupportedSaleCurrency");
-    }
-    if (request.pricingMode === "eurQuote" && request.saleAmount.currency !== "EUR") {
-        throw new MerchantPaymentException("unsupportedSaleCurrency");
-    }
-}
-
-function createFxQuote(
-    request: MerchantPaymentIntentCreate,
-    now: number,
-): MerchantPaymentIntent["fxQuote"] {
-    if (request.pricingMode !== "eurQuote") return undefined;
-    return {
-        source: "eurobot",
-        rateNumerator: "110",
-        rateDenominator: "100",
-        quotedAtMs: now,
-        expiresAtMs: Math.min(request.expiresAtMs ?? now + 10 * 60_000, now + 5 * 60_000),
-        roundingMode: "halfUp",
-    };
-}
-
-function paymentAmountFor(
-    request: MerchantPaymentIntentCreate,
-    quote: MerchantPaymentIntent["fxQuote"],
-): MoneyAmount {
-    if (!quote) return request.saleAmount;
-    const saleMinor = parseMinorUnits(request.saleAmount);
-    const numerator = Number(quote.rateNumerator);
-    const denominator = Number(quote.rateDenominator);
-    const paymentMinor = Math.round((saleMinor * numerator) / denominator);
-    return minorUnitsToMoney("USD", paymentMinor);
-}
-
-function parseMinorUnits(amount: MoneyAmount): Balance {
-    const value = amount.value.trim();
-    if (!/^\d+(\.\d{0,2})?$/.test(value)) throw new MerchantPaymentException("invalidAmount");
-    const [units = "0", decimals = ""] = value.split(".");
-    return Number(units) * 100 + Number(decimals.padEnd(2, "0"));
-}
-
-function minorUnitsToMoney(currency: MoneyAmount["currency"], minorUnits: number): MoneyAmount {
-    const units = Math.floor(minorUnits / 100);
-    const cents = String(minorUnits % 100).padStart(2, "0");
-    return { currency, value: `${units}.${cents}` };
-}
-
-function stableFingerprint(value: unknown): string {
-    return stableHash(JSON.stringify(sortValue(value)));
-}
-
-function sortValue(value: unknown): unknown {
-    if (!value || typeof value !== "object") return value;
-    if (Array.isArray(value)) return value.map(sortValue);
-    return Object.fromEntries(
-        Object.entries(value)
-            .sort(([left], [right]) => left.localeCompare(right))
-            .map(([key, entry]) => [key, sortValue(entry)]),
-    );
-}
-
-function isExpired(expiresAtMs: number | undefined): boolean {
-    return expiresAtMs !== undefined && Date.now() > expiresAtMs;
-}
-
-function scopeKey(scope: MerchantPaymentIntent["scope"]): string {
-    return [
-        scope.productId,
-        scope.merchantId,
-        scope.scopeId,
-        scope.locationId ?? "",
-        scope.productInstanceId ?? "",
-    ].join(":");
-}
-
-function encodeInvoice(invoice: Invoice): string {
-    return `polkadotapp://coinpayment/invoice?payload=${encodeURIComponent(btoa(JSON.stringify(serializeInvoice(invoice))))}`;
-}
-
-function serializeInvoice(invoice: Invoice) {
-    return {
-        version: invoice.version,
-        amount: invoice.amount,
-        receiver: bytesToBase64(invoice.receiver),
-        handoff: { kind: invoice.handoff.kind, sssTopic: bytesToBase64(invoice.handoff.sssTopic) },
-    };
-}
-
-function serializeClearingReference(
-    reference: NonNullable<MerchantPaymentIntent["clearingReference"]>,
-) {
-    return {
-        root: bytesToBase64(reference.root),
-        leaves: reference.leaves.map(([coin, tx]) => [bytesToBase64(coin), bytesToBase64(tx)]),
-    };
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-    let binary = "";
-    for (const byte of bytes) binary += String.fromCharCode(byte);
-    return btoa(binary);
-}
-
-function stableHash(value: string): string {
-    let hash = 0x811c9dc5;
-    for (let index = 0; index < value.length; index += 1) {
-        hash ^= value.charCodeAt(index);
-        hash = Math.imul(hash, 0x01000193);
-    }
-    return `0x${(hash >>> 0).toString(16).padStart(8, "0")}`;
-}
-
-function toMerchantError(error: unknown): MerchantPaymentException {
-    if (error instanceof MerchantPaymentException) return error;
-    if (error instanceof CoinPaymentException) {
-        if (error.code === "userAgentCapabilityUnavailable")
-            return new MerchantPaymentException("userAgentCapabilityUnavailable");
-        if (error.code === "purseNotFound") return new MerchantPaymentException("purseUnavailable");
-        return new MerchantPaymentException("internal", error.message);
-    }
-    return new MerchantPaymentException(
-        "internal",
-        error instanceof Error ? error.message : String(error),
+function sameEnvelope(left: Cheque, right: Cheque) {
+    return (
+        left.encryptedSecrets.length === right.encryptedSecrets.length &&
+        left.encryptedSecrets.every((byte, i) => byte === right.encryptedSecrets[i])
     );
 }

@@ -9,14 +9,16 @@
     "types": "./dist/index.d.ts",
     "exports": {
         ".": {
-            "import": "./dist/index.js",
-            "types": "./dist/index.d.ts"
+            "types": "./dist/index.d.ts",
+            "import": "./dist/index.js"
         }
     },
-    "files": ["dist", "src"],
+    "files": ["dist", "docs"],
+    "publishConfig": { "access": "public" },
     "scripts": {
         "build": "tsup",
-        "test": "vitest",
+        "test": "vitest run",
+        "typecheck": "tsc --noEmit",
         "clean": "rm -rf dist"
     },
     "dependencies": {

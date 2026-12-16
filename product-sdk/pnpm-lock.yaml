@@ -571,9 +571,9 @@ importers:
 
   packages/coin-payment:
     dependencies:
-      '@parity/product-sdk-host':
-        specifier: workspace:*
-        version: link:../host
+      '@parity/truapi':
+        specifier: 'catalog:'
+        version: 0.34.0
     devDependencies:
       tsup:
         specifier: 'catalog:'

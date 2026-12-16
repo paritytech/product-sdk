@@ -1,8 +1,8 @@
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
 import type {
     Balance,
-    ClearingReference,
     CoinPaymentHostApi,
-    Invoice,
     PurseId,
     Receivable,
 } from "@parity/product-sdk-coin-payment";
@@ -54,8 +54,8 @@ export type PaymentStatus =
     | "expired"
     | "failed"
     | "cancelled";
-export type ReceiptStatus = "none" | "signed" | "delivered";
-export type RefundStatus = "none" | "pending" | "partiallyRefunded" | "refunded" | "failed";
+export type ReceiptStatus = "none" | "issued" | "signed";
+export type RefundStatus = "none" | "pending" | "refunded" | "failed";
 
 export interface MerchantPaymentStatus {
     invoice: InvoiceStatus;
@@ -70,6 +70,8 @@ export interface MerchantPaymentIntentCreate {
     saleAmount: MoneyAmount;
     paymentAsset: PaymentAsset;
     pricingMode?: PricingMode;
+    /** Required for EUR. The product supplies a trusted, time-limited USD/EUR quote. */
+    fxQuote?: FxQuote;
     context: MerchantPaymentContext;
     expiresAtMs?: number;
     idempotencyKey: string;
@@ -88,7 +90,10 @@ export interface MerchantPaymentIntent {
     createdAtMs: number;
     expiresAtMs?: number;
     receiptId?: string;
-    clearingReference?: ClearingReference;
+    /** Final amount reported by the host, in cents, including on failure. */
+    cleared?: Balance;
+    /** Private reconciliation data. Never expose the reference's coin leaves. */
+    clearingRoot?: Uint8Array;
 }
 
 export interface MerchantPaymentIntentCreateResponse {
@@ -105,6 +110,12 @@ export interface MerchantPaymentInvoiceCreate {
     idempotencyKey: string;
 }
 
+export interface Invoice {
+    version: 1;
+    to: Receivable;
+    amount: Balance;
+}
+
 export interface MerchantPaymentInvoice {
     invoiceId: string;
     intentId: string;
@@ -112,7 +123,7 @@ export interface MerchantPaymentInvoice {
     channel: MerchantPaymentInvoiceChannel;
     invoice: Invoice;
     qrPayload: string;
-    deepLink: string;
+    deepLink?: string;
     expiresAtMs?: number;
     invoiceHash: string;
 }
@@ -152,9 +163,8 @@ export interface MerchantPaymentReceipt {
     acceptedAtMs: number;
     refundReference?: string;
     invoiceHash: string;
-    clearingReference?: ClearingReference;
     paymentEvidenceHash: string;
-    signature: Uint8Array;
+    signature?: Uint8Array;
 }
 
 export interface MerchantPaymentReceiptResponse {
@@ -164,12 +174,7 @@ export interface MerchantPaymentReceiptResponse {
 export interface MerchantPaymentRefundIntentCreate {
     originalIntentId: string;
     refundAmount: MoneyAmount;
-    executionBasis:
-        | "originalPaymentReversal"
-        | "originalSaleQuote"
-        | "refundTimeQuote"
-        | "sameAsset"
-        | "merchantLedgerCredit";
+    executionBasis: "originalPaymentReversal";
     idempotencyKey: string;
 }
 
@@ -184,7 +189,9 @@ export interface MerchantPaymentRefundIntent {
     approvedBy?: MerchantActorSummary;
     createdAtMs: number;
     paidAtMs?: number;
-    clearingReference?: ClearingReference;
+    cleared?: Balance;
+    clearingRoot?: Uint8Array;
+    error?: string;
 }
 
 export interface MerchantPaymentRefundIntentCreateResponse {
@@ -206,15 +213,7 @@ export interface MerchantPaymentRefundStatusSubscribe {
 export interface MerchantPurseStatus {
     scope: MerchantPaymentScope;
     purseId: PurseId;
-    available: Balance;
-    clearing: Balance;
-    cleared: Balance;
-    retainedForRefunds: Balance;
-    pendingSettlement: Balance;
-    readiness: {
-        canReceive: boolean;
-        canTransfer: boolean;
-    };
+    balance: Balance;
 }
 
 export interface MerchantPaymentPurseStatusGet {
@@ -228,7 +227,9 @@ export type MerchantPaymentErr =
     | "unsupportedChannel"
     | "fxQuoteUnavailable"
     | "fxQuoteExpired"
-    | "invalidTicketReference"
+    | "invalidIdempotencyKey"
+    | "invalidRequest"
+    | "closed"
     | "intentNotFound"
     | "intentAlreadyTerminal"
     | "invoiceExpired"
@@ -237,6 +238,7 @@ export type MerchantPaymentErr =
     | "receiptUnavailable"
     | "refundNotAllowed"
     | "refundAmountExceedsOriginal"
+    | "partialRefundUnsupported"
     | "idempotencyConflict"
     | "invalidPublicContext"
     | "purseUnavailable"
@@ -263,14 +265,30 @@ export interface MerchantPaymentRecordStore {
 }
 
 export interface MerchantPaymentsSdkOptions {
-    coinpayment: CoinPaymentHostApi;
+    coinpayment: Pick<
+        CoinPaymentHostApi,
+        | "createPurse"
+        | "queryPurse"
+        | "createReceivable"
+        | "listenForPayment"
+        | "deposit"
+        | "refund"
+    >;
     merchantDisplayName?: string;
-    actor?: MerchantActorSummary;
-    recordStore?: MerchantPaymentRecordStore;
-    acceptUnfinalizedRisk?: boolean;
+    actor: MerchantActorSummary;
+    /** Private, account-scoped storage with structured-clone semantics. One writer per store. */
+    recordStore: MerchantPaymentRecordStore;
+    /** URL of a compatible payer product, not a built-in mobile payment handler. */
+    payerUrl?: string;
+    signReceipt?: (payload: Uint8Array) => Promise<Uint8Array>;
+    onError: (error: MerchantPaymentException, intentId: string) => void;
 }
 
 export interface MerchantPaymentsSdk {
+    /** Reattach incoming payment listeners and unfinished deposits after a restart. */
+    resume(): Promise<void>;
+    /** Stop watching this account before handing control to another instance. */
+    close(): void;
     createIntent(
         request: MerchantPaymentIntentCreate,
     ): Promise<MerchantPaymentIntentCreateResponse>;
@@ -287,6 +305,7 @@ export interface MerchantPaymentsSdk {
     createRefundIntent(
         request: MerchantPaymentRefundIntentCreate,
     ): Promise<MerchantPaymentRefundIntentCreateResponse>;
+    getRefund(request: { refundId: string }): Promise<MerchantPaymentRefundIntent>;
     subscribeRefundStatus(
         request: MerchantPaymentRefundStatusSubscribe,
         callback: (item: MerchantPaymentRefundStatusEvent) => void,
