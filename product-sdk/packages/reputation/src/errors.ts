@@ -29,6 +29,18 @@ export class ReputationDecodeError extends ReputationError {
     }
 }
 
+/**
+ * The chain cannot answer at the requested block yet, for example while a
+ * runtime migration rebuilds the storage the read needs. A read at a later
+ * block can succeed.
+ */
+export class ReputationUnavailableError extends ReputationError {
+    constructor(message: string, options?: ErrorOptions) {
+        super(message, options);
+        this.name = "ReputationUnavailableError";
+    }
+}
+
 /** A contract query failed. Retains the operation and raw failure in `detail`. */
 export class ReputationQueryError extends ReputationError {
     readonly operation: string;

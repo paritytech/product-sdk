@@ -3,32 +3,32 @@
 import { unwrapErr, unwrapOk } from "@parity/result";
 import { asProductId } from "@parity/truapi";
 import { describe, expect, it, vi } from "vitest";
-import { ReputationDecodeError, ReputationError, ReputationInputError } from "./errors.js";
+import {
+    ReputationDecodeError,
+    ReputationError,
+    ReputationInputError,
+    ReputationUnavailableError,
+} from "./errors.js";
+import { AT, BLOCK, COUNTING_VOTES, TALLYING, fakeChain, typedOnlyChain } from "./honour-fake.js";
+import { HONOUR_STORAGE_VERSION_KEY } from "./honour-storage.js";
 import {
     MAX_HONOUR_TALLY_READ_IDS,
     honourSubjectId,
     readHonourTallies,
     readHonourTally,
-    type HonourChain,
-    type HonourSubject,
-    type HonourTalliesChain,
     type HonourSnapshot,
+    type HonourSubject,
     type SubjectId,
 } from "./honour.js";
 
 const SUBJECT: SubjectId = `0x${"ab".repeat(32)}`;
-const BLOCK = { hash: `0x${"12".repeat(32)}`, number: 42 };
+const OTHER: SubjectId = `0x${"cd".repeat(32)}`;
 const SNAPSHOT: HonourSnapshot = { blockHash: `0x${"34".repeat(32)}`, blockNumber: 17 };
+const READ_AT = { at: BLOCK.hash, signal: undefined };
 
-function fakeChain(score: unknown = undefined, scores: unknown[] = []) {
-    const getFinalizedBlock = vi.fn(async () => BLOCK);
-    const getValue = vi.fn(async () => score);
-    const getValues = vi.fn(async () => scores);
-    const chain: HonourChain & HonourTalliesChain = {
-        individuality: { query: { Honour: { Tally: { getValue, getValues } } } },
-        raw: { individuality: { getFinalizedBlock } },
-    };
-    return { chain, getFinalizedBlock, getValue, getValues };
+/** A runtime that keeps `Honour.Tally`, as every network does before individuality-community#299. */
+function tallying(tallies: unknown[] = [undefined]) {
+    return fakeChain({ tallies, entries: TALLYING });
 }
 
 describe("honourSubjectId", () => {
@@ -118,38 +118,85 @@ describe("honourSubjectId", () => {
     });
 });
 
+// The 0.3.0 reads, deprecated for readHonour. They read both runtimes.
 describe("readHonourTallies", () => {
-    const OTHER: SubjectId = `0x${"cd".repeat(32)}`;
-
     // A page of subjects costs one storage request, not one per subject.
     it("reads every subject at one block in one request, in order", async () => {
-        const { chain, getFinalizedBlock, getValue, getValues } = fakeChain(undefined, [
-            3,
-            undefined,
+        const fake = tallying([3, undefined]);
+        expect(unwrapOk(await readHonourTallies(fake.chain, [SUBJECT, OTHER]))).toEqual([
+            { subjectId: SUBJECT, score: 3, hasStoredTally: true, at: AT },
+            { subjectId: OTHER, score: -1, hasStoredTally: false, at: AT },
         ]);
-        const at = { blockHash: BLOCK.hash, blockNumber: BLOCK.number };
-        expect(unwrapOk(await readHonourTallies(chain, [SUBJECT, OTHER]))).toEqual([
-            { subjectId: SUBJECT, score: 3, hasStoredTally: true, at },
-            { subjectId: OTHER, score: -1, hasStoredTally: false, at },
-        ]);
-        expect(getFinalizedBlock).toHaveBeenCalledOnce();
-        expect(getValues).toHaveBeenCalledExactlyOnceWith([[SUBJECT], [OTHER]], {
-            at: BLOCK.hash,
-            signal: undefined,
-        });
-        expect(getValue).not.toHaveBeenCalled();
+        expect(fake.getFinalizedBlock).toHaveBeenCalledOnce();
+        expect(fake.getTallies).toHaveBeenCalledExactlyOnceWith([[SUBJECT], [OTHER]], READ_AT);
+        expect(fake.getCounts).not.toHaveBeenCalled();
+        expect(fake.rawQuery).not.toHaveBeenCalled();
     });
 
+    // individuality-community#299 drops Tally and derives the score from Counts.
+    it("derives the scores from Counts on a runtime without Tally", async () => {
+        const fake = fakeChain({ counts: [{ up: 3, down: 1 }, undefined] });
+        expect(unwrapOk(await readHonourTallies(fake.chain, [SUBJECT, OTHER]))).toEqual([
+            { subjectId: SUBJECT, score: 1, hasStoredTally: true, at: AT },
+            { subjectId: OTHER, score: -1, hasStoredTally: false, at: AT },
+        ]);
+        expect(fake.getCounts).toHaveBeenCalledExactlyOnceWith([[SUBJECT], [OTHER]], READ_AT);
+        expect(fake.rawQuery).toHaveBeenCalledExactlyOnceWith(HONOUR_STORAGE_VERSION_KEY, READ_AT);
+        expect(fake.getTallies).not.toHaveBeenCalled();
+    });
+
+    // The new pallet keeps counts at -1 when up equals down; the old one never stored -1.
+    it("reports a counted subject whose votes cancel out as stored", async () => {
+        const fake = fakeChain({ counts: [{ up: 2, down: 2 }] });
+        expect(unwrapOk(await readHonourTallies(fake.chain, [SUBJECT]))).toEqual([
+            { subjectId: SUBJECT, score: -1, hasStoredTally: true, at: AT },
+        ]);
+    });
+
+    // Local copies ran an earlier version of #299 that kept both maps.
+    it("reads Tally, not the counts, on a runtime that keeps both maps", async () => {
+        const fake = fakeChain({
+            tallies: [5],
+            counts: [{ up: 1, down: 0 }],
+            entries: ["Honour.Tally", "Honour.Counts"],
+        });
+        expect(unwrapOk(await readHonourTallies(fake.chain, [SUBJECT]))[0].score).toBe(5);
+        expect(fake.getCounts).not.toHaveBeenCalled();
+        expect(fake.rawQuery).not.toHaveBeenCalled();
+    });
+
+    it.each([[COUNTING_VOTES], [null], ["0x0000"]])(
+        "fails as unavailable while pallet-honour counts the votes (storage version %j)",
+        async (version) => {
+            const fake = fakeChain({ counts: [{ up: 1, down: 0 }], version });
+            expect(unwrapErr(await readHonourTallies(fake.chain, [SUBJECT]))).toBeInstanceOf(
+                ReputationUnavailableError,
+            );
+            expect(unwrapErr(await readHonourTally(fake.chain, SUBJECT))).toBeInstanceOf(
+                ReputationUnavailableError,
+            );
+        },
+    );
+
+    it("fails on a runtime without Honour scores", async () => {
+        const fake = fakeChain({ entries: [] });
+        const error = unwrapErr(await readHonourTallies(fake.chain, [SUBJECT]));
+        expect(error).toBeInstanceOf(ReputationError);
+        expect(error).not.toBeInstanceOf(ReputationUnavailableError);
+    });
+
+    // As in 0.3.0, also for a client this release no longer reads.
     it("answers no subjects without reading the chain", async () => {
-        const { chain, getFinalizedBlock, getValues } = fakeChain();
-        expect(unwrapOk(await readHonourTallies(chain, []))).toEqual([]);
-        expect(getFinalizedBlock).not.toHaveBeenCalled();
-        expect(getValues).not.toHaveBeenCalled();
+        const fake = tallying();
+        expect(unwrapOk(await readHonourTallies(fake.chain, []))).toEqual([]);
+        expect(unwrapOk(await readHonourTallies(typedOnlyChain().chain, []))).toEqual([]);
+        expect(fake.getFinalizedBlock).not.toHaveBeenCalled();
+        expect(fake.getStaticApis).not.toHaveBeenCalled();
     });
 
     it("rejects an answer that does not cover every subject", async () => {
-        const { chain } = fakeChain(undefined, [3]);
-        expect(unwrapErr(await readHonourTallies(chain, [SUBJECT, OTHER]))).toBeInstanceOf(
+        const fake = tallying([3]);
+        expect(unwrapErr(await readHonourTallies(fake.chain, [SUBJECT, OTHER]))).toBeInstanceOf(
             ReputationDecodeError,
         );
     });
@@ -159,85 +206,105 @@ describe("readHonourTallies", () => {
         [Array(MAX_HONOUR_TALLY_READ_IDS + 1).fill(SUBJECT)],
         [SUBJECT as unknown as SubjectId[]],
     ])("rejects invalid subject IDs before any read: %#", async (subjectIds) => {
-        const { chain, getFinalizedBlock, getValues } = fakeChain();
-        expect(unwrapErr(await readHonourTallies(chain, subjectIds))).toBeInstanceOf(
+        const fake = tallying();
+        expect(unwrapErr(await readHonourTallies(fake.chain, subjectIds))).toBeInstanceOf(
             ReputationInputError,
         );
-        expect(getFinalizedBlock).not.toHaveBeenCalled();
-        expect(getValues).not.toHaveBeenCalled();
+        expect(fake.getFinalizedBlock).not.toHaveBeenCalled();
+        expect(fake.getTallies).not.toHaveBeenCalled();
     });
 
     it("reads the most subject IDs one call takes", async () => {
         const subjectIds = Array<SubjectId>(MAX_HONOUR_TALLY_READ_IDS).fill(SUBJECT);
-        const { chain } = fakeChain(undefined, Array(MAX_HONOUR_TALLY_READ_IDS).fill(1));
-        expect(unwrapOk(await readHonourTallies(chain, subjectIds))).toHaveLength(
+        const fake = tallying(Array(MAX_HONOUR_TALLY_READ_IDS).fill(1));
+        expect(unwrapOk(await readHonourTallies(fake.chain, subjectIds))).toHaveLength(
             MAX_HONOUR_TALLY_READ_IDS,
         );
+    });
+
+    // The 0.3.0 chain shape: a typed Tally read cannot follow a runtime upgrade.
+    it("rejects a client that offers only the typed Tally, before any read", async () => {
+        const fake = typedOnlyChain();
+        expect(unwrapErr(await readHonourTallies(fake.chain, [SUBJECT]))).toBeInstanceOf(
+            ReputationInputError,
+        );
+        expect(unwrapErr(await readHonourTally(fake.chain, SUBJECT))).toBeInstanceOf(
+            ReputationInputError,
+        );
+        expect(fake.getFinalizedBlock).not.toHaveBeenCalled();
+        expect(fake.getValues).not.toHaveBeenCalled();
     });
 });
 
 describe("readHonourTally", () => {
     it("reports the pallet default without inventing a storage entry", async () => {
-        const { chain, getFinalizedBlock, getValue } = fakeChain();
-        const result = unwrapOk(await readHonourTally(chain, SUBJECT));
-        expect(result).toEqual({
+        const fake = tallying();
+        expect(unwrapOk(await readHonourTally(fake.chain, SUBJECT))).toEqual({
             subjectId: SUBJECT,
             score: -1,
             hasStoredTally: false,
-            at: { blockHash: BLOCK.hash, blockNumber: BLOCK.number },
+            at: AT,
         });
-        expect(getFinalizedBlock).toHaveBeenCalledOnce();
-        expect(getValue).toHaveBeenCalledExactlyOnceWith(SUBJECT, {
-            at: BLOCK.hash,
-            signal: undefined,
-        });
+        expect(fake.getFinalizedBlock).toHaveBeenCalledOnce();
+        expect(fake.getTallies).toHaveBeenCalledExactlyOnceWith([[SUBJECT]], READ_AT);
     });
 
     it.each([0, -1, -2, 3, -2_147_483_648, 2_147_483_647])(
         "preserves a stored signed 32-bit tally: %s",
         async (score) => {
-            const result = unwrapOk(await readHonourTally(fakeChain(score).chain, SUBJECT));
+            const result = unwrapOk(await readHonourTally(tallying([score]).chain, SUBJECT));
             expect(result.score).toBe(score);
             expect(result.hasStoredTally).toBe(true);
         },
     );
 
+    it("reads one subject's derived score", async () => {
+        const fake = fakeChain({ counts: [{ up: 0, down: 2 }] });
+        expect(unwrapOk(await readHonourTally(fake.chain, SUBJECT))).toEqual({
+            subjectId: SUBJECT,
+            score: -3,
+            hasStoredTally: true,
+            at: AT,
+        });
+    });
+
     it("uses a supplied snapshot without fetching another block", async () => {
-        const { chain, getFinalizedBlock, getValue } = fakeChain(2);
+        const fake = tallying([2]);
         const signal = new AbortController().signal;
-        const result = unwrapOk(await readHonourTally(chain, SUBJECT, { at: SNAPSHOT, signal }));
+        const result = unwrapOk(
+            await readHonourTally(fake.chain, SUBJECT, { at: SNAPSHOT, signal }),
+        );
         expect(result.at).toEqual(SNAPSHOT);
         expect(result.at).not.toBe(SNAPSHOT);
-        expect(getFinalizedBlock).not.toHaveBeenCalled();
-        expect(getValue).toHaveBeenCalledExactlyOnceWith(SUBJECT, {
-            at: SNAPSHOT.blockHash,
-            signal,
-        });
+        expect(fake.getFinalizedBlock).not.toHaveBeenCalled();
+        const at = { at: SNAPSHOT.blockHash, signal };
+        expect(fake.getStaticApis).toHaveBeenCalledExactlyOnceWith(at);
+        expect(fake.getTallies).toHaveBeenCalledExactlyOnceWith([[SUBJECT]], at);
     });
 
     it.each(["0x12", `0x${"ab".repeat(33)}`, `0x${"zz".repeat(32)}`, "", null, 3])(
         "rejects an invalid Subject ID before any read: %s",
         async (subjectId) => {
-            const { chain, getFinalizedBlock, getValue } = fakeChain();
-            expect(unwrapErr(await readHonourTally(chain, subjectId as SubjectId))).toBeInstanceOf(
-                ReputationInputError,
-            );
-            expect(getFinalizedBlock).not.toHaveBeenCalled();
-            expect(getValue).not.toHaveBeenCalled();
+            const fake = tallying();
+            expect(
+                unwrapErr(await readHonourTally(fake.chain, subjectId as SubjectId)),
+            ).toBeInstanceOf(ReputationInputError);
+            expect(fake.getFinalizedBlock).not.toHaveBeenCalled();
+            expect(fake.getTallies).not.toHaveBeenCalled();
         },
     );
 
     it.each([null, "best", {}, { ...SNAPSHOT, blockNumber: -1 }, { ...SNAPSHOT, blockHash: "0x" }])(
         "rejects an invalid explicit snapshot: %s",
         async (snapshot) => {
-            const { chain, getFinalizedBlock, getValue } = fakeChain();
+            const fake = tallying();
             expect(
                 unwrapErr(
-                    await readHonourTally(chain, SUBJECT, { at: snapshot as HonourSnapshot }),
+                    await readHonourTally(fake.chain, SUBJECT, { at: snapshot as HonourSnapshot }),
                 ),
             ).toBeInstanceOf(ReputationInputError);
-            expect(getFinalizedBlock).not.toHaveBeenCalled();
-            expect(getValue).not.toHaveBeenCalled();
+            expect(fake.getFinalizedBlock).not.toHaveBeenCalled();
+            expect(fake.getTallies).not.toHaveBeenCalled();
         },
     );
 
@@ -251,84 +318,87 @@ describe("readHonourTally", () => {
         -2_147_483_649,
         2_147_483_648,
     ])("rejects an invalid chain tally: %s", async (score) => {
-        expect(unwrapErr(await readHonourTally(fakeChain(score).chain, SUBJECT))).toBeInstanceOf(
+        expect(unwrapErr(await readHonourTally(tallying([score]).chain, SUBJECT))).toBeInstanceOf(
             ReputationDecodeError,
         );
     });
 
     it("rejects invalid finalized block data before reading storage", async () => {
-        const { chain, getFinalizedBlock, getValue } = fakeChain();
-        getFinalizedBlock.mockResolvedValue({ ...BLOCK, number: Number.NaN });
-        expect(unwrapErr(await readHonourTally(chain, SUBJECT))).toBeInstanceOf(
+        const fake = tallying();
+        fake.getFinalizedBlock.mockResolvedValue({ ...BLOCK, number: Number.NaN });
+        expect(unwrapErr(await readHonourTally(fake.chain, SUBJECT))).toBeInstanceOf(
             ReputationDecodeError,
         );
-        expect(getValue).not.toHaveBeenCalled();
+        expect(fake.getTallies).not.toHaveBeenCalled();
     });
 
     it("returns a block lookup failure with its original cause", async () => {
-        const { chain, getFinalizedBlock, getValue } = fakeChain();
+        const fake = tallying();
         const cause = new Error("Node unavailable");
-        getFinalizedBlock.mockRejectedValue(cause);
-        const error = unwrapErr(await readHonourTally(chain, SUBJECT));
+        fake.getFinalizedBlock.mockRejectedValue(cause);
+        const error = unwrapErr(await readHonourTally(fake.chain, SUBJECT));
         expect(error).toBeInstanceOf(ReputationError);
         expect(error.cause).toBe(cause);
-        expect(getValue).not.toHaveBeenCalled();
+        expect(fake.getTallies).not.toHaveBeenCalled();
     });
 
     it("returns a storage failure with its original cause", async () => {
-        const { chain, getValue } = fakeChain();
+        const fake = tallying();
         const cause = new Error("Block unavailable");
-        getValue.mockRejectedValue(cause);
-        expect(unwrapErr(await readHonourTally(chain, SUBJECT)).cause).toBe(cause);
+        fake.getTallies.mockRejectedValue(cause);
+        expect(unwrapErr(await readHonourTally(fake.chain, SUBJECT)).cause).toBe(cause);
     });
 
     it("rejects an aborted call before any read", async () => {
-        const { chain, getFinalizedBlock, getValue } = fakeChain();
+        const fake = tallying();
         const controller = new AbortController();
         controller.abort(new Error("Cancelled"));
         expect(
-            unwrapErr(await readHonourTally(chain, SUBJECT, { signal: controller.signal })).cause,
+            unwrapErr(await readHonourTally(fake.chain, SUBJECT, { signal: controller.signal }))
+                .cause,
         ).toBe(controller.signal.reason);
-        expect(getFinalizedBlock).not.toHaveBeenCalled();
-        expect(getValue).not.toHaveBeenCalled();
+        expect(fake.getFinalizedBlock).not.toHaveBeenCalled();
+        expect(fake.getTallies).not.toHaveBeenCalled();
     });
 
     it("stops waiting for a block when the caller aborts", async () => {
-        const { chain, getFinalizedBlock, getValue } = fakeChain();
-        getFinalizedBlock.mockImplementation(() => new Promise(() => {}));
+        const fake = tallying();
+        fake.getFinalizedBlock.mockImplementation(() => new Promise(() => {}));
         const controller = new AbortController();
         const removed = vi.spyOn(controller.signal, "removeEventListener");
-        const pending = readHonourTally(chain, SUBJECT, { signal: controller.signal });
+        const pending = readHonourTally(fake.chain, SUBJECT, { signal: controller.signal });
+        await vi.waitFor(() => expect(fake.getFinalizedBlock).toHaveBeenCalled());
         controller.abort(new Error("Cancelled"));
         expect(unwrapErr(await pending).cause).toBe(controller.signal.reason);
-        expect(getValue).not.toHaveBeenCalled();
+        expect(fake.getTallies).not.toHaveBeenCalled();
         expect(removed).toHaveBeenCalledOnce();
     });
 
     it("removes the listener when the source aborts before the listener is added", async () => {
-        const { chain, getFinalizedBlock, getValue } = fakeChain();
+        const fake = tallying();
         const controller = new AbortController();
         const removed = vi.spyOn(controller.signal, "removeEventListener");
-        getFinalizedBlock.mockImplementation(() => {
+        fake.getFinalizedBlock.mockImplementation(() => {
             controller.abort(new Error("Cancelled"));
             return new Promise(() => {});
         });
         expect(
-            unwrapErr(await readHonourTally(chain, SUBJECT, { signal: controller.signal })).cause,
+            unwrapErr(await readHonourTally(fake.chain, SUBJECT, { signal: controller.signal }))
+                .cause,
         ).toBe(controller.signal.reason);
-        expect(getValue).not.toHaveBeenCalled();
+        expect(fake.getTallies).not.toHaveBeenCalled();
         expect(removed).toHaveBeenCalledOnce();
     });
 
     it("stops waiting for storage when the caller aborts", async () => {
-        const { chain, getValue } = fakeChain();
-        getValue.mockImplementation(() => new Promise(() => {}));
+        const fake = tallying();
+        fake.getTallies.mockImplementation(() => new Promise(() => {}));
         const controller = new AbortController();
-        const pending = readHonourTally(chain, SUBJECT, {
+        const pending = readHonourTally(fake.chain, SUBJECT, {
             at: SNAPSHOT,
             signal: controller.signal,
         });
-        expect(getValue).toHaveBeenCalledOnce();
+        await vi.waitFor(() => expect(fake.getTallies).toHaveBeenCalledOnce());
         controller.abort(new Error("Cancelled"));
         expect(unwrapErr(await pending).cause).toBe(controller.signal.reason);
     });
@@ -337,8 +407,9 @@ describe("readHonourTally", () => {
         const signal = new AbortController().signal;
         const added = vi.spyOn(signal, "addEventListener");
         const removed = vi.spyOn(signal, "removeEventListener");
-        unwrapOk(await readHonourTally(fakeChain(2).chain, SUBJECT, { signal }));
-        expect(added).toHaveBeenCalledTimes(2);
-        expect(removed).toHaveBeenCalledTimes(2);
+        unwrapOk(await readHonourTally(tallying([2]).chain, SUBJECT, { signal }));
+        // The finalized block, the metadata and the tally.
+        expect(added).toHaveBeenCalledTimes(3);
+        expect(removed).toHaveBeenCalledTimes(3);
     });
 });

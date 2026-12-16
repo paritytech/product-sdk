@@ -29,6 +29,7 @@
         "@parity/product-sdk-utils": "workspace:*",
         "@parity/result": "workspace:*",
         "@parity/truapi": "catalog:",
+        "polkadot-api": "catalog:",
         "viem": "catalog:"
     },
     "devDependencies": {
