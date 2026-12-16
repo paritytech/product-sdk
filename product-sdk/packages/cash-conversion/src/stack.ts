@@ -1,9 +1,9 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 /**
- * The network facts funding needs, read from a Trinity stack descriptor: which chains are Asset
- * Hub and People, which asset CASH is backed by, and where Coinage runs. The package hard-codes
- * no network; the caller passes the descriptor of the one it runs on.
+ * The network facts the package needs, read from a Trinity stack descriptor: which chains are
+ * Asset Hub and People, which asset CASH is backed by, and where Coinage runs. It hard-codes no
+ * network; the caller passes the descriptor of the one it runs on.
  */
 import { type Result, err, ok } from "@parity/result";
 import type { SizedHex } from "polkadot-api";
@@ -26,8 +26,8 @@ export interface StackAsset {
 }
 
 /**
- * The part of a Trinity stack descriptor funding reads. `@parity/trinity-stack`'s `Descriptor`
- * satisfies it, so a descriptor read with that package passes as it is.
+ * The part of a Trinity stack descriptor `conversionNetwork` reads. `@parity/trinity-stack`'s
+ * `Descriptor` satisfies it, so a descriptor read with that package passes as it is.
  */
 export interface StackDescriptor {
     /** The ecosystem, as hosts report it to products: `polkadot`, `kusama` or `paseo`. */
@@ -37,13 +37,13 @@ export interface StackDescriptor {
     coinage?: { chain: string; instance: number };
 }
 
-/** A chain funding talks to, by its genesis hash and parachain id. */
+/** One of the two chains a conversion runs on, by its genesis hash and parachain id. */
 export interface ConversionChain {
     genesisHash: string;
     paraId: number;
 }
 
-/** What funding knows about the network it runs on. */
+/** What a conversion needs to know about the network it runs on. */
 export interface ConversionNetwork {
     assetHub: ConversionChain;
     people: ConversionChain;
