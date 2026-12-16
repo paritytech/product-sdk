@@ -19,6 +19,7 @@ test.describe("@parity/product-sdk-tx via Host API — dispatch error", () => {
     }) => {
         const frame = await waitForAppReady(testHost);
         await testHost.clearSigningLog();
+        await testHost.clearSentRpc();
 
         const btn = frame.locator('[data-testid="btn-submit-bad-tx"]');
         await btn.click();
@@ -43,12 +44,13 @@ test.describe("@parity/product-sdk-tx via Host API — dispatch error", () => {
         // typed error surface to render.
         await expect(logLoc).toContainText(/bad-tx: error/, { timeout: 5_000 });
 
-        // Exactly one signing call was recorded. The demo signs through
-        // product-account routing (host_create_transaction), which the
-        // test SDK records as type "createTransaction".
-        const signingLog = await testHost.getSigningLog();
-        expect(signingLog).toHaveLength(1);
-        expect(signingLog[0].type).toBe("createTransaction");
+        // Exactly one extrinsic is broadcast. The demo signs with its own product
+        // account, which needs no prompt (truapi 0.34).
+        expect(await testHost.getSigningLog()).toEqual([]);
+        const broadcasts = (await testHost.getSentRpc()).filter(
+            (request) => JSON.parse(request).method === "transaction_v1_broadcast",
+        );
+        expect(broadcasts).toHaveLength(1);
 
         await expect(btn).toBeEnabled({ timeout: 10_000 });
     });
