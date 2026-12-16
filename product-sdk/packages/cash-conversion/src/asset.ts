@@ -1,9 +1,9 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Assets as Asset Hub keys them, by XCM location, and the facts funding reads about one from
- * chain. Nothing here names a network or an asset: a provider's route table does, and the
- * chain says whether a top-up can arrive in it.
+ * Assets as Asset Hub keys them, by XCM location, and the facts read about one from the chain.
+ * Nothing here names a network or an asset: the caller names the asset, and the chain says
+ * whether it can be received and converted.
  */
 import { type Result, err, normalizeError, ok } from "@parity/result";
 import type { Enum, FixedSizeArray, SizedHex } from "polkadot-api";
@@ -132,7 +132,7 @@ type AssetDetails = { min_balance: bigint; is_sufficient: boolean };
 type AssetMetadata = { symbol: Uint8Array; decimals: number };
 
 /**
- * What funding reads about an asset on Asset Hub. A typed API generated from an Asset Hub's
+ * What the package reads about an asset on Asset Hub. A typed API generated from an Asset Hub's
  * metadata satisfies it; `chains.typecheck.ts` checks the descriptors in this repository do.
  */
 export interface AssetHubAssetReads {
@@ -161,7 +161,7 @@ export interface AssetHubAssetReads {
     };
 }
 
-/** What the chain says about an asset a top-up might arrive in. */
+/** What the chain says about an asset that might be deposited. */
 export interface AssetFacts {
     symbol: string;
     decimals: number;
@@ -173,7 +173,7 @@ export interface AssetFacts {
     hasNativePool: boolean;
 }
 
-/** Whether a top-up can arrive in the asset: an empty account can receive it, and a pool prices it. */
+/** Whether the asset can be converted: an empty account can receive it, and a pool prices it. */
 export const canFund = (facts: AssetFacts): boolean => facts.sufficient && facts.hasNativePool;
 
 /**
@@ -227,7 +227,7 @@ function assetReads(api: AssetHubAssetReads, location: Location) {
     };
 }
 
-/** The pool quote funding prices fees with, as an Asset Hub typed API exposes it. */
+/** The pool quote that fees are priced with, as an Asset Hub typed API exposes it. */
 export interface AssetHubFeeQuotes {
     apis: {
         AssetConversionApi: {
