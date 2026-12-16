@@ -57,7 +57,7 @@ export async function deriveProductPublicKey(
     ref: ProductAccountRef,
 ): Promise<Uint8Array> {
     const subtree = await adapter.runtime.getProductSubtreePublicKey(
-        asProductId(ref.productId),
+        await adapter.runtime.parseProductId(ref.productId),
         SUBTREE_TIMEOUT_MS,
     );
     if (!subtree) throw new Error("No paired session: log in before deriving a product account");
@@ -75,7 +75,6 @@ export function buildTransactionPayload(
         callData: request.callData,
         extensions: request.extensions,
         txExtVersion: request.txExtVersion,
-        contacts: [],
     };
 }
 
@@ -178,7 +177,6 @@ if (import.meta.vitest) {
                 callData: "0x0007",
                 extensions: request.extensions,
                 txExtVersion: 1,
-                contacts: [],
             });
         });
     });
@@ -215,6 +213,7 @@ if (import.meta.vitest) {
             const asked: unknown[] = [];
             const adapter = {
                 runtime: {
+                    parseProductId: async (name: string) => name.replace(/\.dot$/, ".paseo"),
                     async getProductSubtreePublicKey(productId: string) {
                         asked.push(productId);
                         return fromHex(
@@ -228,14 +227,17 @@ if (import.meta.vitest) {
                 derivationIndex: 0,
             });
             expect({ asked, publicKey: toHex(publicKey) }).toEqual({
-                asked: ["terminal-live.dot"],
+                asked: ["terminal-live.paseo"],
                 publicKey: "0xf2272710ab874f8d4bb4e59ba4e1b979b61f78d8a517ea134d245d6363312534",
             });
         });
 
         test("refuses to derive without a paired session", async () => {
             const adapter = {
-                runtime: { getProductSubtreePublicKey: async () => undefined },
+                runtime: {
+                    parseProductId: async (name: string) => name,
+                    getProductSubtreePublicKey: async () => undefined,
+                },
             } as unknown as TerminalAdapter;
             await expect(
                 deriveProductPublicKey(adapter, { productId: "x.dot", derivationIndex: 0 }),

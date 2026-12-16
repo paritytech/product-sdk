@@ -10,11 +10,11 @@ catalogs:
       specifier: ^0.4.0
       version: 0.4.0
     '@parity/truapi':
-      specifier: ^0.33.0
-      version: 0.33.0
+      specifier: ^0.34.0
+      version: 0.34.0
     '@parity/truapi-host':
-      specifier: ^0.33.0
-      version: 0.33.0
+      specifier: ^0.34.0
+      version: 0.34.0
     '@playwright/test':
       specifier: ^1.60.0
       version: 1.60.0
@@ -103,7 +103,7 @@ importers:
     devDependencies:
       '@parity/truapi-host':
         specifier: 'catalog:'
-        version: 0.33.0(@playwright/test@1.60.0)(esbuild@0.28.1)
+        version: 0.34.0(@playwright/test@1.60.0)(esbuild@0.28.1)
       '@playwright/test':
         specifier: 'catalog:'
         version: 1.60.0
@@ -134,7 +134,7 @@ importers:
     devDependencies:
       '@parity/truapi-host':
         specifier: 'catalog:'
-        version: 0.33.0(@playwright/test@1.60.0)(esbuild@0.28.1)
+        version: 0.34.0(@playwright/test@1.60.0)(esbuild@0.28.1)
       '@playwright/test':
         specifier: 'catalog:'
         version: 1.60.0
@@ -165,7 +165,7 @@ importers:
     devDependencies:
       '@parity/truapi-host':
         specifier: 'catalog:'
-        version: 0.33.0(@playwright/test@1.60.0)(esbuild@0.28.1)
+        version: 0.34.0(@playwright/test@1.60.0)(esbuild@0.28.1)
       '@playwright/test':
         specifier: 'catalog:'
         version: 1.60.0
@@ -187,7 +187,7 @@ importers:
     devDependencies:
       '@parity/truapi-host':
         specifier: 'catalog:'
-        version: 0.33.0(@playwright/test@1.60.0)(esbuild@0.28.1)
+        version: 0.34.0(@playwright/test@1.60.0)(esbuild@0.28.1)
       '@playwright/test':
         specifier: 'catalog:'
         version: 1.60.0
@@ -215,7 +215,7 @@ importers:
     devDependencies:
       '@parity/truapi-host':
         specifier: 'catalog:'
-        version: 0.33.0(@playwright/test@1.60.0)(esbuild@0.28.1)
+        version: 0.34.0(@playwright/test@1.60.0)(esbuild@0.28.1)
       '@playwright/test':
         specifier: 'catalog:'
         version: 1.60.0
@@ -243,7 +243,7 @@ importers:
     devDependencies:
       '@parity/truapi-host':
         specifier: 'catalog:'
-        version: 0.33.0(@playwright/test@1.60.0)(esbuild@0.28.1)
+        version: 0.34.0(@playwright/test@1.60.0)(esbuild@0.28.1)
       '@playwright/test':
         specifier: 'catalog:'
         version: 1.60.0
@@ -356,7 +356,7 @@ importers:
     devDependencies:
       '@parity/truapi-host':
         specifier: 'catalog:'
-        version: 0.33.0(@playwright/test@1.60.0)(esbuild@0.28.1)
+        version: 0.34.0(@playwright/test@1.60.0)(esbuild@0.28.1)
       '@playwright/test':
         specifier: 'catalog:'
         version: 1.60.0
@@ -378,7 +378,7 @@ importers:
     devDependencies:
       '@parity/truapi-host':
         specifier: 'catalog:'
-        version: 0.33.0(@playwright/test@1.60.0)(esbuild@0.28.1)
+        version: 0.34.0(@playwright/test@1.60.0)(esbuild@0.28.1)
       '@playwright/test':
         specifier: 'catalog:'
         version: 1.60.0
@@ -403,7 +403,7 @@ importers:
     devDependencies:
       '@parity/truapi-host':
         specifier: 'catalog:'
-        version: 0.33.0(@playwright/test@1.60.0)(esbuild@0.28.1)
+        version: 0.34.0(@playwright/test@1.60.0)(esbuild@0.28.1)
       '@playwright/test':
         specifier: 'catalog:'
         version: 1.60.0
@@ -437,7 +437,7 @@ importers:
     devDependencies:
       '@parity/truapi-host':
         specifier: 'catalog:'
-        version: 0.33.0(@playwright/test@1.60.0)(esbuild@0.28.1)
+        version: 0.34.0(@playwright/test@1.60.0)(esbuild@0.28.1)
       '@playwright/test':
         specifier: 'catalog:'
         version: 1.60.0
@@ -706,7 +706,7 @@ importers:
         version: link:../result
       '@parity/truapi':
         specifier: 'catalog:'
-        version: 0.33.0
+        version: 0.34.0
       '@polkadot-api/json-rpc-provider':
         specifier: ^0.2.0
         version: 0.2.0
@@ -888,7 +888,7 @@ importers:
         version: link:../renderer
       '@parity/truapi':
         specifier: 'catalog:'
-        version: 0.33.0
+        version: 0.34.0
       react-reconciler:
         specifier: 0.33.0
         version: 0.33.0(react@19.3.0)
@@ -916,7 +916,7 @@ importers:
     dependencies:
       '@parity/truapi':
         specifier: 'catalog:'
-        version: 0.33.0
+        version: 0.34.0
     devDependencies:
       typescript:
         specifier: ^5.7.0
@@ -944,7 +944,7 @@ importers:
         version: link:../result
       '@parity/truapi':
         specifier: 'catalog:'
-        version: 0.33.0
+        version: 0.34.0
       viem:
         specifier: 'catalog:'
         version: 2.52.0(typescript@5.9.3)
@@ -1143,10 +1143,10 @@ importers:
         version: 0.4.0
       '@parity/truapi':
         specifier: 'catalog:'
-        version: 0.33.0
+        version: 0.34.0
       '@parity/truapi-host':
         specifier: 'catalog:'
-        version: 0.33.0(@playwright/test@1.60.0)(esbuild@0.28.1)
+        version: 0.34.0(@playwright/test@1.60.0)(esbuild@0.28.1)
       '@polkadot-api/signers-common':
         specifier: 'catalog:'
         version: 0.4.0(rxjs@7.8.2)
@@ -1985,8 +1985,8 @@ packages:
     engines: {node: '>=22.3'}
     hasBin: true
 
-  '@parity/truapi-host@0.33.0':
-    resolution: {integrity: sha512-uYBEtg7nJriKFOdsvKvqtVRnz2eOqvZmCokHpcBa53hlEKLlb0dvQ+ZzX+VRPFsuXgZv6sVbbOwD0IO+cc/MYA==}
+  '@parity/truapi-host@0.34.0':
+    resolution: {integrity: sha512-lgD7QvfeDnt697qd9DObZRWM40jLJCCAqCaEMEtl2febuR1EZAoyNjylnGxR3QON9o9KDFO5yKb68ya4f1nI9g==}
     peerDependencies:
       '@playwright/test': '>=1.40'
       esbuild: '>=0.20'
@@ -1996,8 +1996,8 @@ packages:
       esbuild:
         optional: true
 
-  '@parity/truapi@0.33.0':
-    resolution: {integrity: sha512-0bzvzbliRWSZC53pXePoX605c0ys0kK8iFiT1yO7UYX/nOV/LRwsauJ1djIK7XvlqBafSyzxy66CZRrQBt953A==}
+  '@parity/truapi@0.34.0':
+    resolution: {integrity: sha512-eXVFza7QOLhYuZvKfDifiFNPtofn2JXB+cGedBRHnvkKhjhzk3v+lBXknlfGlVfVyjz1impUFMAFH2tYQ1D45A==}
 
   '@playwright/test@1.60.0':
     resolution: {integrity: sha512-O71yZIbAh/PxDMNGns37GHBIfrVkEVyn+AXyIa5dOTfb4/xNvRWV+Vv/NMbNCtODB/pO7vLlF2OTmMVLhmr7Ag==}
@@ -4175,16 +4175,16 @@ snapshots:
 
   '@parity/trinity-stack@0.4.0': {}
 
-  '@parity/truapi-host@0.33.0(@playwright/test@1.60.0)(esbuild@0.28.1)':
+  '@parity/truapi-host@0.34.0(@playwright/test@1.60.0)(esbuild@0.28.1)':
     dependencies:
       '@noble/hashes': 2.4.0
-      '@parity/truapi': 0.33.0
+      '@parity/truapi': 0.34.0
       neverthrow: 8.2.0
     optionalDependencies:
       '@playwright/test': 1.60.0
       esbuild: 0.28.1
 
-  '@parity/truapi@0.33.0':
+  '@parity/truapi@0.34.0':
     dependencies:
       '@noble/hashes': 2.4.0
       neverthrow: 8.2.0
