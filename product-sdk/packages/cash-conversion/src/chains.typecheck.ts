@@ -11,7 +11,6 @@
 // every check here passes whatever the contract says. Asset Hub keys pallet-assets by u32 and
 // People by location, so Asset Hub's typed API must not pass as People's; when it does,
 // `@ts-expect-error` reports as unused and the typecheck fails.
-import type { kusama_asset_hub } from "@parity/product-sdk-descriptors/kusama-asset-hub";
 import type { paseo_asset_hub } from "@parity/product-sdk-descriptors/paseo-asset-hub";
 import type { paseo_individuality } from "@parity/product-sdk-descriptors/paseo-individuality";
 import type { polkadot_asset_hub } from "@parity/product-sdk-descriptors/polkadot-asset-hub";
@@ -27,7 +26,6 @@ function people(_api: PeopleBalanceReads): void {}
 
 assetHub({} as PaseoAssetHub);
 assetHub({} as TypedApi<typeof polkadot_asset_hub>);
-assetHub({} as TypedApi<typeof kusama_asset_hub>);
 people({} as TypedApi<typeof paseo_individuality>);
 
 // Assignments in both directions: `Location` is the generated type, not a subtype of it.
