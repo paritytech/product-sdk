@@ -86,8 +86,8 @@ function parseShipped(name: TerminalNetworkName): Descriptor {
 
 /**
  * Polkadot's Relay, Asset Hub, People and Bulletin genesis hashes, which with
- * the `dot` TLD are the values the core rejects unless `allowsReservedValues`
- * is set (truapi `stack.rs`).
+ * the `dot` TLD are the values the core rejects unless the build config's
+ * `reservedValues.allowed` is set (truapi `stack.rs`).
  */
 const RESERVED_GENESIS = new Set(
     ["Relay", "AssetHub", "People", "Bulletin"].map((role) =>
@@ -223,8 +223,8 @@ function messageOf(error: unknown): string {
 
 /** What the adapter runs a network with. */
 export interface NetworkChains {
-    /** The stack as the core takes it. */
-    stack: { pointer: string; descriptor: Uint8Array; allowsReservedValues: boolean };
+    /** The stack as the core takes it: a `*.build.json` config and the descriptor it names. */
+    stack: { config: Uint8Array; descriptor: Uint8Array };
     /** Each chain's genesis hash and its RPC endpoints, most preferred first. */
     chains: { genesisHash: string; rpc: string[] }[];
 }
@@ -244,14 +244,18 @@ export function readNetworkChains(network: TerminalNetwork): NetworkChains {
     }
     const descriptor = new TextEncoder().encode(network.stack.descriptor);
     const stackDescriptor = open(descriptor, pointer).descriptor;
+    const allowed =
+        KNOWN_STACKS.find((known) => known.pointer.key === pointer.key)?.allowsReservedValues ??
+        false;
+    // truapi `stack/build_config.rs`, format version 1.
+    const config = {
+        $v: 1,
+        name: stackDirectory(network),
+        link: network.stack.pointer,
+        reservedValues: { allowed },
+    };
     return {
-        stack: {
-            pointer: network.stack.pointer,
-            descriptor,
-            allowsReservedValues:
-                KNOWN_STACKS.find((known) => known.pointer.key === pointer.key)
-                    ?.allowsReservedValues ?? false,
-        },
+        stack: { config: new TextEncoder().encode(JSON.stringify(config)), descriptor },
         chains: ["People", "Bulletin", "AssetHub"].map((role) => {
             const { genesisHash, rpc } = chain(stackDescriptor, role);
             return { genesisHash, rpc };
@@ -262,6 +266,9 @@ export function readNetworkChains(network: TerminalNetwork): NetworkChains {
 if (import.meta.vitest) {
     const { afterEach, describe, expect, test, vi } = import.meta.vitest;
     const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+    const reservedValuesAllowed = (network: TerminalNetwork): boolean =>
+        JSON.parse(new TextDecoder().decode(readNetworkChains(network).stack.config)).reservedValues
+            .allowed;
     const { tmpdir } = await import("node:os");
     const { join } = await import("node:path");
     const { generateSecret, parse, publicKey, sign } = await import("@parity/trinity-stack");
@@ -364,10 +371,7 @@ if (import.meta.vitest) {
             const { link, document } = fork();
             serve(document);
             const network = await resolveNetwork(link);
-            expect([
-                network.stack.pointer,
-                readNetworkChains(network).stack.allowsReservedValues,
-            ]).toEqual([link, false]);
+            expect([network.stack.pointer, reservedValuesAllowed(network)]).toEqual([link, false]);
         });
 
         test("a plain descriptor URL of a known stack runs under that stack's link", async () => {
@@ -449,8 +453,7 @@ if (import.meta.vitest) {
                     ),
                 },
             };
-            const allows = (network: TerminalNetwork) =>
-                readNetworkChains(network).stack.allowsReservedValues;
+            const allows = reservedValuesAllowed;
             expect({
                 polkadot: allows(TerminalNetworks.polkadot),
                 "pcf-devnet": allows(TerminalNetworks["pcf-devnet"]),

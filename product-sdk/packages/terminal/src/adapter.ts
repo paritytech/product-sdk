@@ -527,7 +527,8 @@ if (import.meta.vitest) {
         test("starts without a session, shows a pairing link, keeps the device identity and reports an unreachable chain", async () => {
             const storageDir = await mkdtemp(join(tmpdir(), "terminal-adapter-"));
             const adapter = await createTerminalAdapter({
-                appId: "terminal-test.dot",
+                // The core takes only a product under the stack's TLD.
+                appId: "terminal-test.paseo",
                 network: offline,
                 storageDir,
             });
