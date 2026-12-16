@@ -75,7 +75,6 @@ export function buildTransactionPayload(
         callData: request.callData,
         extensions: request.extensions,
         txExtVersion: request.txExtVersion,
-        contacts: [],
     };
 }
 
@@ -178,7 +177,6 @@ if (import.meta.vitest) {
                 callData: "0x0007",
                 extensions: request.extensions,
                 txExtVersion: 1,
-                contacts: [],
             });
         });
     });

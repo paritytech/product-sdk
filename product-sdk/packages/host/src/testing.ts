@@ -294,7 +294,7 @@ export function createFakeTruApiClient(options?: CreateFakeTruApiClientOptions):
             signVrf: () => okAsync({ preOutput: publicKey, proof: signature }),
             connectionStatusSubscribe: () => inertObservable(),
         },
-        signing: {
+        signing: notModeled("signing", {
             createTransaction: () => okAsync({ transaction: signature }),
             createTransactionWithLegacyAccount: () => okAsync({ transaction: signature }),
             signRaw: () => okAsync({ signature }),
@@ -303,7 +303,7 @@ export function createFakeTruApiClient(options?: CreateFakeTruApiClientOptions):
             signRawUnwatermarkedDeprecatedWithLegacyAccount: () => okAsync({ signature }),
             signPayload: () => okAsync({ signature }),
             signPayloadWithLegacyAccount: () => okAsync({ signature }),
-        },
+        }),
         statementStore: {
             subscribe: () => inertObservable(),
             createProof: () =>
@@ -360,7 +360,7 @@ export function createFakeTruApiClient(options?: CreateFakeTruApiClientOptions):
         resourceAllocation: notModeled("resourceAllocation"),
         scanner: notModeled("scanner"),
         theme: notModeled("theme"),
-        worker: notModeled("worker"),
+        honour: notModeled("honour"),
     };
 
     // A plain downcast, not an `unknown` bridge: each generated class is

@@ -255,10 +255,10 @@ if (import.meta.vitest) {
         expect(await isInsideContainer()).toBe(false);
     });
 
-    test("isInsideContainer detects an injected host port", async () => {
+    test("isInsideContainer detects an injected host transport", async () => {
         const win = {};
         Object.defineProperty(win, "top", { get: () => win });
-        (win as Record<string, unknown>).__HOST_API_PORT__ = 12345;
+        (win as Record<string, unknown>).__HOST_API_TRANSPORT__ = { postMessage: () => {} };
         vi.stubGlobal("window", win);
         expect(await isInsideContainer()).toBe(true);
     });
