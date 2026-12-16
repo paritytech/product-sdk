@@ -47,9 +47,7 @@ test.describe("@parity/product-sdk-signer — disconnect + reconnect", () => {
             { timeout: 30_000 },
         );
 
-        // Corroborate that the sign hit the host, not a local path.
-        const log = await testHost.getSigningLog();
-        expect(log).toHaveLength(1);
-        expect(log[0].type).toBe("raw");
+        // truapi 0.34 signs with a product's own account without asking the user.
+        expect(await testHost.getSigningLog()).toEqual([]);
     });
 });

@@ -2,7 +2,7 @@
 name: product-sdk-individuality
 description: >
   Use when reading a person's personhood or membership standing on the individuality chain
-  from a DotNS username or an account address, when reading the usernames an account holds,
+  from a dotNS username or an account address, when reading the usernames an account holds,
   or when sending a transaction that must run under a person, lite-person or
   score-participant origin instead of an account origin. Covers readPersonhoodState,
   lookupUsername, the seven-state PersonhoodState union, the pure derivation without a chain
@@ -21,7 +21,7 @@ description: >
 
 Two halves, and the read half goes both ways:
 
-- **Read a person** - for a DotNS username or an account address, what is that person's personhood state on the individuality chain, as of one pinned finalized block?
+- **Read a person** - for a dotNS username or an account address, what is that person's personhood state on the individuality chain, as of one pinned finalized block?
 - **Read an account** - for an account, what usernames does it hold, via `lookupUsername`?
 - **Write** - send a call that dispatches under a *person* origin via `withAsPerson`, or under a *lite-person* origin via `withLiteAlias`.
 
@@ -803,7 +803,7 @@ A `Suspended` participant resumes with `register(None)`, which this package does
 5. **Assuming `window === 0` behaves like other windows** — it means no grace at all, so the next absence suspends regardless of the count. `Caution` there can carry a `misses` value *below* `allowedMisses`.
 6. **Using this to gate value server-side** — see the first callout.
 7. **Normalizing the username first** — it is UTF-8 encoded as-is. Pass the exact byte string the chain stores, `.dot` suffix included.
-8. **Expecting `alias` to be the DotNS text** — it is the contextual People alias, or `null`. Never the username.
+8. **Expecting `alias` to be the dotNS text** — it is the contextual People alias, or `null`. Never the username.
 9. **Reading the six values at different blocks** if you roll your own read — the threshold and grace ratio are session-updated, so an unpinned batch can mix eras and look valid.
 10. **Hand-building `AsPerson` and forgetting `RestrictOrigins`** — every call fails `Invalid.Call` before dispatch, and nothing in the error points at the extension you missed.
 11. **Choosing the proof message yourself** — it must be the implication hash, which depends on the nonce, era and tip. `withAsPerson` passes it to your callback; anything else is a bad proof.

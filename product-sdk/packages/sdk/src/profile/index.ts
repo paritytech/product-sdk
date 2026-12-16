@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * @parity/product-sdk/profile — the avatar a person publishes under their
- * DotNS name: read it, load its bytes, and prepare the write that sets or
+ * dotNS name: read it, load its bytes, and prepare the write that sets or
  * clears it.
  *
- * A profile is one DotNS text record, `profile`, on the deployment's content
+ * A profile is one dotNS text record, `profile`, on the deployment's content
  * resolver: a SCALE `ProfileRecord` in base64, a list of entries each carried
  * as length-prefixed bytes that start with the entry's variant index. Owning
  * the name is the authenticity. The layout and the `Avatar` entry are the
@@ -47,7 +47,7 @@ export { rewriteProfileRecord } from "./encode.js";
 export { prepareSetProfile } from "./write.js";
 export type { PreparedProfileWrite } from "./write.js";
 
-// Errors: the profile's own, and the DotNS walk's, which every read and write shares.
+// Errors: the profile's own, and the dotNS walk's, which every read and write shares.
 export { ProfileError } from "./errors.js";
 export type { ProfileErrorReason } from "./errors.js";
 export { DotNsError } from "../identity/dotns-errors.js";

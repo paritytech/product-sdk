@@ -61,7 +61,7 @@ import type { RingLocation } from "./rings.js";
 
 /** Options for {@link hostGameRegistrationCapabilities}. */
 export interface HostGameRegistrationOptions {
-    /** The network's DotNS TLD, such as `"paseo"`. */
+    /** The network's dotNS TLD, such as `"paseo"`. */
     tld: string;
     /** Defaults to `getAccountsProvider()`. */
     accounts?: AccountsProvider;

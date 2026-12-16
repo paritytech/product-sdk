@@ -26,7 +26,7 @@ describe("the identity export surface", () => {
         }
     });
 
-    it("still exports the DotNS helpers", () => {
+    it("still exports the dotNS helpers", () => {
         for (const name of [
             "resolveDotNs",
             "reverseDotNs",

@@ -150,7 +150,7 @@ export interface LegacySuffixChain {
     individuality: {
         constants: {
             Score: {
-                /** The network's DotNS TLD, as UTF-8 bytes (`"testnet"`, `"paseo"`). */
+                /** The network's dotNS TLD, as UTF-8 bytes (`"testnet"`, `"paseo"`). */
                 Suffix(): Promise<Uint8Array>;
             };
         };

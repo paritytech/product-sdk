@@ -4,10 +4,10 @@
  * Identity module types
  */
 
-/** DotNS name resolution result */
+/** dotNS name resolution result */
 export interface DotNsRecord {
     /**
-     * H160 the name resolves to, `0x` and 20 bytes. Not SS58: DotNS is a set of
+     * H160 the name resolves to, `0x` and 20 bytes. Not SS58: dotNS is a set of
      * Revive contracts and both address fields come back as EVM addresses.
      * Convert with `h160ToSs58` from `@parity/product-sdk-address` if a
      * Substrate-shaped address is needed.

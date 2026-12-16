@@ -61,6 +61,10 @@ export const TYPOGRAPHY_STYLES = closedSet<TypographyStyle>()([
     "BodyLargeRegular",
     "BodyMediumRegular",
     "BodySmallRegular",
+    "HeadlineMedium",
+    "HeadlineSmall",
+    "TitleExtraLarge",
+    "TitleLarge",
 ] as const);
 
 export const BUTTON_VARIANTS = closedSet<ButtonVariant>()([

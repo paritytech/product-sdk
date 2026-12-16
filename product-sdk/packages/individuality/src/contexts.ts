@@ -24,7 +24,7 @@
  * Everything here is pure computation, so a product can *predict* the context a
  * host will use, compare it against what `createAccountProof` actually returns,
  * and hand the constant to off-chain verifiers. The `product_id` is always a
- * full DotNS id (`"peopl.test"`, `"dim2.dot"`): the TLD belongs to the network,
+ * full dotNS id (`"peopl.test"`, `"dim2.dot"`): the TLD belongs to the network,
  * and the same name on two networks is two different 32-byte contexts.
  *
  * The personhood product's own contexts are enumerated too, because two of the
@@ -80,7 +80,7 @@ export function contextSuffixBytes(suffix: ContextSuffix): Uint8Array {
  * and the value of the on-chain context constants (`Score.score_context` and
  * friends) on a runtime that derives them the product way.
  *
- * @param productId - the full DotNS id, TLD included (`"dim2.dot"`,
+ * @param productId - the full dotNS id, TLD included (`"dim2.dot"`,
  *   `"peopl.test"`). Never assemble it from a hardcoded TLD: the network
  *   decides the TLD, so take it from configuration or from the chain.
  * @throws ProductIndividualityError via {@link contextSuffixBytes}.
@@ -92,7 +92,7 @@ export function productContext(productId: string, suffix: ContextSuffix): Uint8A
 }
 
 /**
- * `personhood::PRODUCT_NAME` — the DotNS name (TLD excluded) the personhood
+ * `personhood::PRODUCT_NAME` — the dotNS name (TLD excluded) the personhood
  * product's contexts derive from, shared by every network.
  */
 export const PERSONHOOD_PRODUCT_NAME = "peopl";
@@ -127,7 +127,7 @@ const MAX_TLD_BYTES = 16;
  * name on two networks is two different values, which is why it is a parameter
  * and never a default.
  *
- * @param tld - a single lower-case DotNS label, without the leading dot.
+ * @param tld - a single lower-case dotNS label, without the leading dot.
  * @throws ProductIndividualityError on a tld the runtime cannot represent, or a
  *   composite one: `"peopl" + ".te.st"` and `"peopl.te" + ".st"` would collide.
  */

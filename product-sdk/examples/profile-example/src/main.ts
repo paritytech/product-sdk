@@ -39,8 +39,8 @@ function unwrap<T, E extends Error>(result: Result<T, E>): T {
     return result.value;
 }
 
-// DotNS on Asset Hub. `createFakeContractRuntime` stands in for pallet-revive;
-// the SDK keeps its DotNS ABIs private, so the fixture declares the three
+// dotNS on Asset Hub. `createFakeContractRuntime` stands in for pallet-revive;
+// the SDK keeps its dotNS ABIs private, so the fixture declares the three
 // methods a profile read and write reach.
 
 const DOTNS_FIXTURE_ABI = parseAbi([
@@ -53,7 +53,7 @@ const DOTNS_FIXTURE_ABI = parseAbi([
 const records = new Map<string, string>();
 
 const runtime = createFakeContractRuntime({
-    // Paseo Asset Hub's genesis, which selects the DotNS addresses a write resolves.
+    // Paseo Asset Hub's genesis, which selects the dotNS addresses a write resolves.
     genesisHash: STACK_GENESIS.paseo.AssetHub,
     // `AbiEntry` takes mutable arrays and viem parses to readonly ones; the
     // entries are the same.
