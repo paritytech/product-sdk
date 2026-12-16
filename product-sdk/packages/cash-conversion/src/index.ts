@@ -5,7 +5,7 @@
  *
  * The package hard-codes no network and no asset. It reads the network from a Trinity stack
  * descriptor, takes the chains as typed APIs the caller connected through the host, and asks
- * Asset Hub whether a top-up can arrive in a given asset.
+ * Asset Hub whether a given asset can be received and converted.
  *
  * ```ts
  * import {
@@ -20,7 +20,7 @@
  * // `assetId` is the pallet-assets id, on this network's Asset Hub, of the asset to ask about.
  * const asset = await readAssetFacts(client.assetHub, assetHubLocal(assetId));
  * if (asset.ok && canFund(asset.value)) {
- *     console.log(`a top-up can arrive in ${asset.value.symbol}`);
+ *     console.log(`${asset.value.symbol} can be converted into CASH`);
  * }
  * ```
  *

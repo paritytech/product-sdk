@@ -27,7 +27,7 @@ export class CashConversionError extends Error implements SdkError {
     }
 }
 
-/** The stack descriptor lacks something funding needs: a chain, the payment asset or Coinage. */
+/** The stack descriptor lacks what a conversion needs: a chain, the payment asset or Coinage. */
 export class StackDescriptorError extends CashConversionError {
     constructor(message: string, options?: ErrorOptions) {
         super(message, options);

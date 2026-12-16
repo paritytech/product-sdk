@@ -1,10 +1,10 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Sizing: the deposit a top-up asks for on a route, and what a deposit that has already landed
- * converts to. Every figure is a runtime read against the program the deposit will go through,
- * with no funds and no stand-in account. Nothing here falls back to a fixed figure: a network's
- * fees are its own, so a read that fails is a sizing that fails.
+ * Sizing: the deposit to ask for on a route so that a target of CASH lands, and what a deposit
+ * that has already landed converts to. Every figure is a runtime read against the program the
+ * deposit will go through, with no funds and no stand-in account. Nothing here falls back to a
+ * fixed figure: a network's fees are its own, so a read that fails is a sizing that fails.
  *
  * The tiers' costs differ in composition, not just in value. On the pool tier fed with the native,
  * the deposit carries native on top of the pool's quote for the program's dispatch fee and its own
@@ -13,7 +13,7 @@
  * keeps open leaves the first behind (native-balance.ts). On the tiers paid in the deposit
  * asset, the PSM, the asset-fed pool and dotUSD, the dispatch fee and the program's fees are
  * charged in that asset, its min_balance stays on the account, and the deposit the gate waits for
- * is frozen when the top-up is sized: the fees in it are priced through a pool, and re-pricing
+ * is frozen when it is sized: the fees in it are priced through a pool, and re-pricing
  * them would move the bar under a deposit already sized against it.
  *
  * The destination's execution fee is the same on every tier: extra CASH sent along, read from a
@@ -176,7 +176,7 @@ export interface AssetTerms {
     feesIn: "asset";
     /** As on `NativeTerms`. */
     remoteFeeBuffer: bigint;
-    /** The deposit the conversion gate waits for, frozen when the top-up is sized or priced. */
+    /** The deposit the conversion gate waits for, frozen when it is sized or priced. */
     quotedDeposit: bigint;
 }
 
@@ -186,7 +186,7 @@ export type ConversionTerms = NativeTerms | AssetTerms;
 /** The sizing of the pool tier fed with the native. */
 export interface NativeSizing extends NativeTerms {
     /**
-     * What the buyer is asked to deposit: the pool's quote with the headroom, the fee native, and
+     * The deposit to ask for: the pool's quote with the headroom, the fee native, and
      * what an account the chain keeps open needs on top, the existential deposit and one more
      * dispatch fee. The conversion gate counts none of that last part.
      */
@@ -196,7 +196,7 @@ export interface NativeSizing extends NativeTerms {
 /** The sizing of the tiers whose fees are paid in the deposit asset. */
 export interface AssetSizing extends AssetTerms {
     /**
-     * What the buyer is asked to deposit. On the asset-fed pool tier it carries the headroom over
+     * The deposit to ask for. On the asset-fed pool tier it carries the headroom over
      * `quotedDeposit`, which is the plain two-hop quote with the fees; on the PSM and dotUSD tiers,
      * whose rate does not move, the two are the same.
      */
@@ -211,7 +211,7 @@ export interface AssetSizing extends AssetTerms {
     heldBack: bigint;
 }
 
-/** What a top-up asks of a deposit on a route. */
+/** The sizing of a deposit on a route: the native tier's figures, or an asset tier's. */
 export type FundingSizing = NativeSizing | AssetSizing;
 
 /** A throwaway beneficiary for the fee reads. No fee depends on it. */
@@ -261,8 +261,8 @@ export function sizeFunding(
          * Headroom the deposit is asked above the pool's live quote, in basis points. Applied once,
          * here: the conversion gate checks the plain quote, so this is how far the pool may move
          * against the deposit between sizing and converting before it stops clearing the gate.
-         * The surplus is converted with the rest, so the buyer never receives less than the target
-         * and receives up to this much more. Pool tiers only: the PSM's rate does not move.
+         * The surplus is converted with the rest, so what lands is never less than the target and
+         * can be up to this much more. Pool tiers only: the PSM's rate does not move.
          */
         slippageBps: bigint;
     },

@@ -1,7 +1,7 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 /**
- * A trap on People, and how a funding job finds its own.
+ * A trap on People, and how a run finds its own.
  *
  * pallet_xcm keys a trap by the claimer and the assets: the blake2_256 hash of the SCALE encoding
  * of the pair (Location, VersionedAssets), the assets in the latest XCM version. The funding
@@ -16,10 +16,10 @@
  * The encoding comes from the chain's own codecs: the AssetsTrapped event carries the hash, the
  * origin and the assets in that order, so the pair's encoding is the event payload past the hash.
  * The event itself is the second way to find a trap, exact whatever was charged, but it is only in
- * the block it happened in, which a worker asleep then never sees. Any account can make People emit
- * one with another account as its origin, and can trap CASH of its own under another account's
- * key, so an event counts only when its hash is the key the account and the event's amount give,
- * and its amount is about what the program had to land.
+ * the block it happened in, which a caller that was not running then never sees. Any account can
+ * make People emit one with another account as its origin, and can trap CASH of its own under
+ * another account's key, so an event counts only when its hash is the key the account and the
+ * event's amount give, and its amount is about what the program had to land.
  */
 import type { Result } from "@parity/result";
 import { Blake2256 } from "@polkadot-api/substrate-bindings";
@@ -96,7 +96,7 @@ function trappedAmountOf(assets: unknown): bigint | null {
 }
 
 /**
- * The most amounts a scan tries, both sides together: a bound on the worker's time, whatever the
+ * The most amounts a scan tries, both sides together: a bound on the scan's time, whatever the
  * fee came to.
  */
 export const TRAP_SCAN_MAX = 50_000n;
