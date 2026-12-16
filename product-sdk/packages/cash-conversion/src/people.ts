@@ -9,7 +9,7 @@ import type { Location, ReadOptions } from "./asset.js";
 import { CashConversionError } from "./errors.js";
 
 /**
- * The balance reads funding makes on People. A typed API generated from People's metadata
+ * The balance reads the package makes on People. A typed API generated from People's metadata
  * satisfies it; `chains.typecheck.ts` checks the descriptor in this repository does.
  */
 export interface PeopleBalanceReads {

@@ -1,7 +1,7 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 /**
- * The funding program the session account submits with PolkadotXcm.execute, and its fee
+ * The funding program the account submits with PolkadotXcm.execute, and its fee
  * estimators.
  *
  * The pool tier's program withdraws the deposit's native, pays the XCM's own fees in native,
@@ -31,7 +31,7 @@
  * exact allowance failed the transfer with NotHoldingFees. The program ends with RefundSurplus and
  * a DepositAsset to the account, since whatever is left in the holding when a program ends is
  * trapped, and the dry run refuses a program that would trap. Paying the fees in the external
- * rather than in the minted CASH keeps the mint at exactly the buyer's target.
+ * rather than in the minted CASH keeps the mint at exactly the target.
  *
  * The asset-fed pool tier has a third shape (`buildAssetFundingProgram`): the account holds an
  * asset with a native pool and no PSM to mint from, so the program exchanges it twice inside the
@@ -132,7 +132,7 @@ export type TxWatchEvent =
     | ({ type: "inBestBlock" | "finalized" } & Inclusion)
     | { type: "created" | "broadcasted" | "notInBestBlock"; txHash: string };
 
-/** A submitted transaction being watched: papi's observable, as far as funding uses it. */
+/** A submitted transaction being watched: the part of papi's observable that is used here. */
 export interface TxWatch {
     subscribe(observer: {
         next(event: TxWatchEvent): void;
@@ -289,8 +289,8 @@ const junctionsOf = (location: Location): Junction[] => {
 
 /**
  * Two junctions of the same variant by their value, as `Ord` does for the variants whose payload
- * is a number. Funding sorts asset lists whose junctions are all of that kind; any other pairing
- * is refused rather than ordered wrongly.
+ * is a number. The programs sort asset lists whose junctions are all of that kind; any other
+ * pairing is refused rather than ordered wrongly.
  */
 function compareJunctionValues(a: Junction, b: Junction): number {
     const numeric = (junction: Junction): bigint | undefined =>
@@ -564,8 +564,8 @@ export function buildAssetFundingProgram(
 }
 
 /**
- * The dotUSD tier's program: the underlying the buyer deposited, landed on the account's People
- * address as it is, every Asset Hub fee paid in it from an allowance the program refunds. The PSM
+ * The dotUSD tier's program: the deposited underlying, landed on the account's People address as
+ * it is, every Asset Hub fee paid in it from an allowance the program refunds. The PSM
  * shape without the mint before it: one asset in the holding and in the fees register alike, the
  * fees register filled first, so the transfer takes what the allowance leaves. The refund comes
  * after the transfer and lands in an account its min_balance keeps alive.
