@@ -132,7 +132,7 @@ export type TxWatchEvent =
     | ({ type: "inBestBlock" | "finalized" } & Inclusion)
     | { type: "created" | "broadcasted" | "notInBestBlock"; txHash: string };
 
-/** A submitted transaction being watched: papi's observable, as far as funding uses it. */
+/** A submitted transaction being watched: the part of papi's observable that is used here. */
 export interface TxWatch {
     subscribe(observer: {
         next(event: TxWatchEvent): void;

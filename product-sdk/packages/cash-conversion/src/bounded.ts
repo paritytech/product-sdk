@@ -4,7 +4,7 @@ import { CashConversionError, asError } from "./errors.js";
 
 /**
  * `work`, or a `CashConversionError` once `ms` have passed without an answer. A transport that dies
- * without rejecting leaves a read pending for ever, and one such read would freeze a worker's
+ * without rejecting leaves a read pending for ever, and one such read would freeze the caller's
  * loop with nothing reported. The work itself is not cancelled: its answer, if one comes, is
  * dropped. A failure of the work is passed on as the error it is.
  */
