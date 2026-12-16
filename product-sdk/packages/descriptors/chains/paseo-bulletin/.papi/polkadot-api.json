@@ -6,7 +6,7 @@
             "wsUrl": "wss://paseo-bulletin-next-rpc.polkadot.io",
             "metadata": "../../.papi/metadata/paseo_bulletin.scale",
             "genesis": "0x8cfe6717dc4becfda2e13c488a1e2061ff2dfee96e7d031157f72d36716c0a22",
-            "codeHash": "0x5f6f2d48325e874a80f178e2c78c654b7bb916e881aa2a4160ebd1c6b27eef6c"
+            "codeHash": "0xd49afc52f682dec91fffe75e04bf3c49d54fb2fbfe095cbc52269615e74493ba"
         }
     }
 }

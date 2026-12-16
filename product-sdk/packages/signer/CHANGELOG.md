@@ -1,5 +1,64 @@
 # @parity/product-sdk-signer
 
+## 0.18.0
+
+### Minor Changes
+
+- 114cb57: `SignerManager` no longer reconnects without end while the user is signed out of the host.
+
+  - `HostProvider` treats the host's status as whether the user is signed in. `onStatusChange` fires only when that changes, not for the status the host sends when the subscription opens. A sign-out also clears the accounts through `onAccountsChange`, and a sign-in fetches them again and reports them there.
+  - `SignerManager` no longer reconnects on a host status. On a sign-out it stays `connected` with no account, as when the app opens signed out, and aborts a running `onConnect`. On a sign-in it selects the account and fires `onConnect` again.
+  - An account list that arrives while the manager has none is now selected as on connect, for any provider.
+
+### Patch Changes
+
+- Updated dependencies [89b0232]
+  - @parity/product-sdk-host@0.37.2
+  - @parity/product-sdk-keys@0.5.15
+
+## 0.17.14
+
+### Patch Changes
+
+- @parity/product-sdk-host@0.37.1
+- @parity/product-sdk-keys@0.5.14
+
+## 0.17.13
+
+### Patch Changes
+
+- Updated dependencies [9a82d4a]
+  - @parity/product-sdk-host@0.37.0
+  - @parity/product-sdk-errors@0.3.0
+  - @parity/product-sdk-keys@0.5.13
+
+## 0.17.12
+
+### Patch Changes
+
+- Updated dependencies [e686f3f]
+  - @parity/product-sdk-host@0.36.0
+  - @parity/product-sdk-keys@0.5.12
+
+## 0.17.11
+
+### Patch Changes
+
+- Updated dependencies [73fbe82]
+- Updated dependencies [73fbe82]
+  - @parity/product-sdk-host@0.35.0
+  - @parity/product-sdk-keys@0.5.11
+
+## 0.17.10
+
+### Patch Changes
+
+- Updated dependencies [705abbd]
+- Updated dependencies [705abbd]
+- Updated dependencies [705abbd]
+  - @parity/product-sdk-host@0.34.0
+  - @parity/product-sdk-keys@0.5.10
+
 ## 0.17.9
 
 ### Patch Changes

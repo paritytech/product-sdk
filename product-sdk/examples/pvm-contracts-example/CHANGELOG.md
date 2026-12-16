@@ -1,5 +1,23 @@
 # @parity/product-sdk-pvm-contracts-example
 
+## 0.0.50
+
+### Patch Changes
+
+- @parity/product-sdk-contracts@0.11.12
+
+## 0.0.49
+
+### Patch Changes
+
+- @parity/product-sdk-contracts@0.11.11
+
+## 0.0.48
+
+### Patch Changes
+
+- @parity/product-sdk-contracts@0.11.10
+
 ## 0.0.47
 
 ### Patch Changes

@@ -1,0 +1,65 @@
+name: "product-sdk: Version Packages PR"
+
+# Opens and updates the `chore(release): version packages` PR whenever
+# `product-sdk/` changes on `main`. product-sdk-release.yml publishes its merge.
+# Steps: product-sdk/RELEASES.md#how-a-release-goes-out
+on:
+    push:
+        branches: [main]
+        paths: ["product-sdk/**"]
+
+permissions:
+    contents: read
+
+concurrency:
+    group: product-sdk-version-packages
+    cancel-in-progress: true
+
+jobs:
+    version:
+        name: Update the Version Packages PR
+        runs-on: parity-default
+        environment: main
+        permissions:
+            contents: read
+        steps:
+            # A PR opened with GITHUB_TOKEN triggers no workflows, so neither its
+            # CI nor its release gate would run. The App token does trigger them.
+            - name: Generate GitHub App token
+              id: app-token
+              uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1
+              with:
+                  app-id: ${{ secrets.APP_ID }}
+                  private-key: ${{ secrets.APP_PRIVATE_KEY }}
+                  permission-contents: write
+                  permission-pull-requests: write
+
+            # Full history: each changelog entry shows the commit that added its changeset.
+            - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+              with:
+                  fetch-depth: 0
+                  persist-credentials: false
+
+            - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093 # v6
+              with:
+                  version: 10
+
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+              with:
+                  node-version: "22"
+                  cache: "pnpm"
+                  cache-dependency-path: product-sdk/pnpm-lock.yaml
+
+            - run: pnpm install --frozen-lockfile
+              working-directory: product-sdk
+
+            # v1, because v2 rejects changesets CLI 2. Without changesets it does
+            # nothing, since no `publish` command is set.
+            - uses: changesets/action@a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d # v1.9.0
+              with:
+                  cwd: product-sdk
+                  version: pnpm version-packages
+                  commit: "chore(release): version packages"
+                  title: "chore(release): version packages"
+                  commitMode: github-api
+                  github-token: ${{ steps.app-token.outputs.token }}

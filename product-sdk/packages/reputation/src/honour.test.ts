@@ -1,11 +1,17 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 import { unwrapErr, unwrapOk } from "@parity/result";
+import { asProductId } from "@parity/truapi";
 import { describe, expect, it, vi } from "vitest";
 import { ReputationDecodeError, ReputationError, ReputationInputError } from "./errors.js";
 import {
+    MAX_HONOUR_TALLY_READ_IDS,
+    honourSubjectId,
+    readHonourTallies,
     readHonourTally,
     type HonourChain,
+    type HonourSubject,
+    type HonourTalliesChain,
     type HonourSnapshot,
     type SubjectId,
 } from "./honour.js";
@@ -14,15 +20,161 @@ const SUBJECT: SubjectId = `0x${"ab".repeat(32)}`;
 const BLOCK = { hash: `0x${"12".repeat(32)}`, number: 42 };
 const SNAPSHOT: HonourSnapshot = { blockHash: `0x${"34".repeat(32)}`, blockNumber: 17 };
 
-function fakeChain(score: unknown = undefined) {
+function fakeChain(score: unknown = undefined, scores: unknown[] = []) {
     const getFinalizedBlock = vi.fn(async () => BLOCK);
     const getValue = vi.fn(async () => score);
-    const chain: HonourChain = {
-        individuality: { query: { Honour: { Tally: { getValue } } } },
+    const getValues = vi.fn(async () => scores);
+    const chain: HonourChain & HonourTalliesChain = {
+        individuality: { query: { Honour: { Tally: { getValue, getValues } } } },
         raw: { individuality: { getFinalizedBlock } },
     };
-    return { chain, getFinalizedBlock, getValue };
+    return { chain, getFinalizedBlock, getValue, getValues };
 }
+
+describe("honourSubjectId", () => {
+    // The host computes the same id before it votes, so a product reads the
+    // score of the subject its users voted on.
+    it("hashes a dotNS name", () => {
+        const subject: HonourSubject = { tag: "DotNs", value: asProductId("chess.dot") };
+        expect(unwrapOk(honourSubjectId(subject))).toBe(
+            "0x4e30d167e62d6b44fb601c5cb285de76b2226a3baa138f19633dc65fb01c24f9",
+        );
+    });
+
+    it("hashes a tag", () => {
+        expect(unwrapOk(honourSubjectId({ tag: "Tag", value: "rust" }))).toBe(
+            "0xe642e918294489510eff9446ef8ba5283cea51d09b462ee14571d4da15126af0",
+        );
+    });
+
+    it("hashes an item by scope and id", () => {
+        const subject: HonourSubject = {
+            tag: "Item",
+            value: { scope: asProductId("market.dot"), id: "item-8f3a" },
+        };
+        expect(unwrapOk(honourSubjectId(subject))).toBe(
+            "0x705e4a76f2b648e4e7ba7ea5529fad16f8b26646954f9e3150eafab8a442632b",
+        );
+    });
+
+    it("accepts a 128-byte tag", () => {
+        expect(unwrapOk(honourSubjectId({ tag: "Tag", value: "a".repeat(128) }))).toBe(
+            "0x47729c9be916dff3813a6d69e8a4ce067d81cdf71f884c78dbe2d3ba235f8d69",
+        );
+    });
+
+    it("accepts a tag with digits, '-' and '_'", () => {
+        expect(unwrapOk(honourSubjectId({ tag: "Tag", value: "web3-rust_lang" }))).toBe(
+            "0xbfe793036f6b6a8f5ad8a5120d0bbc3adf455f4fe235ec652b370b09da6953bb",
+        );
+    });
+
+    it("accepts a 128-byte item id", () => {
+        const subject: HonourSubject = {
+            tag: "Item",
+            value: { scope: asProductId("market.dot"), id: "a".repeat(128) },
+        };
+        expect(unwrapOk(honourSubjectId(subject))).toBe(
+            "0x7d3d2c88046a50156e6e2803e4443e765e202c2aa79692c2acb2e8be9b087e6d",
+        );
+    });
+
+    it("accepts an item id with '.', '_' and '/'", () => {
+        const subject: HonourSubject = {
+            tag: "Item",
+            value: { scope: asProductId("market.dot"), id: "a.b_c/d" },
+        };
+        expect(unwrapOk(honourSubjectId(subject))).toBe(
+            "0xb60de46ac9331dc7073fd82717ffbefc3c3c7bf999a46a02f8d96cac756737fa",
+        );
+    });
+
+    it.each(["Rust", "rust.lang", "rust/lang", "", "a".repeat(129)])(
+        "rejects the tag %j",
+        (tag) => {
+            const error = unwrapErr(honourSubjectId({ tag: "Tag", value: tag }));
+            expect(error).toBeInstanceOf(ReputationInputError);
+            expect(error.message).toBe(
+                `Honour tag must be 1 to 128 bytes of a-z, 0-9, -, _: ${JSON.stringify(tag)}`,
+            );
+        },
+    );
+
+    it.each(["Item-8f3a", "item 8f3a", "", "a".repeat(129)])("rejects the item id %j", (id) => {
+        const subject: HonourSubject = {
+            tag: "Item",
+            value: { scope: asProductId("market.dot"), id },
+        };
+        const error = unwrapErr(honourSubjectId(subject));
+        expect(error).toBeInstanceOf(ReputationInputError);
+        expect(error.message).toBe(
+            `Honour item id must be 1 to 128 bytes of a-z, 0-9, -, ., _, /: ${JSON.stringify(id)}`,
+        );
+    });
+
+    it("rejects a subject kind it does not know", () => {
+        const person = { tag: "Person", value: "alice.dot" } as unknown as HonourSubject;
+        expect(unwrapErr(honourSubjectId(person))).toBeInstanceOf(ReputationInputError);
+    });
+});
+
+describe("readHonourTallies", () => {
+    const OTHER: SubjectId = `0x${"cd".repeat(32)}`;
+
+    // A page of subjects costs one storage request, not one per subject.
+    it("reads every subject at one block in one request, in order", async () => {
+        const { chain, getFinalizedBlock, getValue, getValues } = fakeChain(undefined, [
+            3,
+            undefined,
+        ]);
+        const at = { blockHash: BLOCK.hash, blockNumber: BLOCK.number };
+        expect(unwrapOk(await readHonourTallies(chain, [SUBJECT, OTHER]))).toEqual([
+            { subjectId: SUBJECT, score: 3, hasStoredTally: true, at },
+            { subjectId: OTHER, score: -1, hasStoredTally: false, at },
+        ]);
+        expect(getFinalizedBlock).toHaveBeenCalledOnce();
+        expect(getValues).toHaveBeenCalledExactlyOnceWith([[SUBJECT], [OTHER]], {
+            at: BLOCK.hash,
+            signal: undefined,
+        });
+        expect(getValue).not.toHaveBeenCalled();
+    });
+
+    it("answers no subjects without reading the chain", async () => {
+        const { chain, getFinalizedBlock, getValues } = fakeChain();
+        expect(unwrapOk(await readHonourTallies(chain, []))).toEqual([]);
+        expect(getFinalizedBlock).not.toHaveBeenCalled();
+        expect(getValues).not.toHaveBeenCalled();
+    });
+
+    it("rejects an answer that does not cover every subject", async () => {
+        const { chain } = fakeChain(undefined, [3]);
+        expect(unwrapErr(await readHonourTallies(chain, [SUBJECT, OTHER]))).toBeInstanceOf(
+            ReputationDecodeError,
+        );
+    });
+
+    it.each([
+        [[SUBJECT, "0x12" as SubjectId]],
+        [Array(MAX_HONOUR_TALLY_READ_IDS + 1).fill(SUBJECT)],
+        [SUBJECT as unknown as SubjectId[]],
+    ])("rejects invalid subject IDs before any read: %#", async (subjectIds) => {
+        const { chain, getFinalizedBlock, getValues } = fakeChain();
+        expect(unwrapErr(await readHonourTallies(chain, subjectIds))).toBeInstanceOf(
+            ReputationInputError,
+        );
+        expect(getFinalizedBlock).not.toHaveBeenCalled();
+        expect(getValues).not.toHaveBeenCalled();
+    });
+
+    it("reads the most subject IDs one call takes", async () => {
+        const subjectIds = Array<SubjectId>(MAX_HONOUR_TALLY_READ_IDS).fill(SUBJECT);
+        const { chain } = fakeChain(undefined, Array(MAX_HONOUR_TALLY_READ_IDS).fill(1));
+        expect(unwrapOk(await readHonourTallies(chain, subjectIds))).toHaveLength(
+            MAX_HONOUR_TALLY_READ_IDS,
+        );
+    });
+});
 
 describe("readHonourTally", () => {
     it("reports the pallet default without inventing a storage entry", async () => {

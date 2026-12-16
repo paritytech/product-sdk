@@ -10,10 +10,12 @@ import {
     QUERY_FALLBACK_ORIGIN,
 } from "@parity/product-sdk-contracts";
 import { createFakeContractRuntime, fakeDryRunResult } from "@parity/product-sdk-contracts/testing";
+import { STACK_GENESIS } from "@parity/product-sdk-descriptors/stacks";
 import { ss58ToH160 } from "@parity/product-sdk-address";
 import type { SS58String } from "polkadot-api";
 import { describe, expect, test } from "vitest";
 import {
+    DOTNS_NAME_WHITELIST_ABI,
     DOTNS_POP_CONTROLLER_ABI,
     DOTNS_POP_RULES_ABI,
     DOTNS_PROTOCOL_REGISTRY_ABI,
@@ -23,7 +25,7 @@ import {
     DOTNS_RESOLVER_WRITE_ABI,
     DOTNS_REVERSE_RESOLVER_ABI,
     DOTNS_ROOT_GATEWAY_DISPATCHER_ABI,
-    DOTNS_ADDRESSES,
+    DOTNS_ADDRESSES as PINNED_BY_NETWORK,
     POP_STATUS,
 } from "./dotns-abis.js";
 import { DOTNS_REGISTRY_KEYS, type DotNsGatewayQueryApi } from "./dotns-addresses.js";
@@ -50,6 +52,12 @@ const OTHER_REGISTRY = "0x9999999999999999999999999999999999999999" as const;
 // Never reached on the validation path (the calls reject before touching it).
 const opts = { runtime: {} as ContractRuntime, tld: DOT_TLD };
 
+/** The pinned set the runtimes below select: they all report Paseo's Asset Hub genesis. */
+const DOTNS_ADDRESSES = PINNED_BY_NETWORK.paseo;
+
+/** Paseo's Asset Hub genesis, so the pinned source picks {@link DOTNS_ADDRESSES}. */
+const PASEO_ASSET_HUB_GENESIS = STACK_GENESIS.paseo.AssetHub;
+
 /** Any SS58 account. The writes only need one to dry-run against. */
 const SIGNER = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY" as const;
 
@@ -60,6 +68,8 @@ const ALL_ABIS: AbiEntry[] = [
     ...DOTNS_RESOLVER_WRITE_ABI,
     ...DOTNS_REGISTRAR_CONTROLLER_ABI,
     ...DOTNS_POP_RULES_ABI,
+    ...DOTNS_PROTOCOL_REGISTRY_ABI,
+    ...DOTNS_NAME_WHITELIST_ABI,
 ];
 
 /** Unset pointer / unregistered owner. */
@@ -88,13 +98,41 @@ const holderQuote = (status: number) => ({
     message: "",
 });
 
+/** What every fake deployment answers unless a test overrides it. */
+const DEPLOYMENT = {
+    get: ZERO,
+    pricingVersion: 1n,
+    commitments: 1_700_000_000n,
+    committedPricingVersion: 1n,
+};
+/** A stand-in `DotnsNameWhitelist` address. */
+const WHITELIST = "0x3333333333333333333333333333333333333333";
+
+/** Polkadot's and Paseo's `Revive.NativeToEthRatio`: 10 native decimals against wei's 18. */
+const NATIVE_TO_ETH_RATIO = 100_000_000;
+
+/** Gives a fake runtime the pallet constant, which `ContractRuntime` does not declare. */
+function withNativeToEthRatio<T extends ContractRuntime>(
+    runtime: T,
+    read: () => Promise<number> = async () => NATIVE_TO_ETH_RATIO,
+): T {
+    (runtime.api as unknown as Record<string, unknown>).constants = {
+        Revive: { NativeToEthRatio: read },
+    };
+    return runtime;
+}
+
 /** A runtime whose view calls answer from `answers`, keyed by function name. */
-function runtimeWith(answers: Record<string, unknown>) {
-    return createFakeContractRuntime({
-        abi: ALL_ABIS,
-        onQuery: ({ functionName }) =>
-            functionName && functionName in answers ? answers[functionName] : undefined,
-    });
+function runtimeWith(overrides: Record<string, unknown>) {
+    const answers: Record<string, unknown> = { ...DEPLOYMENT, ...overrides };
+    return withNativeToEthRatio(
+        createFakeContractRuntime({
+            genesisHash: PASEO_ASSET_HUB_GENESIS,
+            abi: ALL_ABIS,
+            onQuery: ({ functionName }) =>
+                functionName && functionName in answers ? answers[functionName] : undefined,
+        }),
+    );
 }
 
 describe("dotns registry surface", () => {
@@ -237,6 +275,7 @@ describe("isDotNsAvailable", () => {
         expect(runtime.calls.map((c) => c.functionName).sort()).toEqual([
             "available",
             "classifyName",
+            "get",
             "isBaseNameReserved",
         ]);
     });
@@ -263,9 +302,9 @@ describe("isDotNsAvailable", () => {
         expect(r).toEqual({ ok: true, value: false });
     });
 
-    // DotNS up to 1.0.0: PopRules' quote lets the reservation's holder register
+    // dotNS up to 1.0.0: PopRules' quote lets the reservation's holder register
     // the name, so someone can still claim it.
-    test("a reserved name its holder may still register is available (DotNS 1.0.0)", async () => {
+    test("a reserved name its holder may still register is available (dotNS 1.0.0)", async () => {
         const runtime = runtimeWith({
             available: true,
             classifyName: OPEN,
@@ -278,9 +317,9 @@ describe("isDotNsAvailable", () => {
         expect(priced?.args?.slice(0, 2)).toEqual(["alicebob", OWNER]);
     });
 
-    // DotNS 1.1.0: a live reservation keeps the name off public registration for
+    // dotNS 1.1.0: a live reservation keeps the name off public registration for
     // every account, its holder included, so nobody can claim it publicly.
-    test("a reserved name PopRules refuses even to its holder is not available (DotNS 1.1.0)", async () => {
+    test("a reserved name PopRules refuses even to its holder is not available (dotNS 1.1.0)", async () => {
         const runtime = runtimeWith({
             available: true,
             classifyName: OPEN,
@@ -323,6 +362,62 @@ describe("isDotNsAvailable", () => {
             classifyName: OPEN,
             isBaseNameReserved: fakeDryRunResult({ failure: { type: "ContractTrapped" } }),
         });
+        const r = await isDotNsAvailable("alicebob.dot", { runtime, tld: DOT_TLD });
+        expect(r.ok).toBe(false);
+        if (!r.ok) expect(r.error.reason).toBe("RegistryCall");
+    });
+
+    const UNMINTED = { available: true, classifyName: OPEN, isBaseNameReserved: NOT_RESERVED };
+
+    test("a name under a live grant is not available", async () => {
+        const runtime = runtimeWith({ ...UNMINTED, get: WHITELIST, granteeOfNode: OWNER });
+        const r = await isDotNsAvailable("alicebob.dot", { runtime, tld: DOT_TLD });
+        expect(r).toEqual({ ok: true, value: false });
+        const asked = runtime.calls.find((c) => c.functionName === "granteeOfNode");
+        expect([asked?.dest.toLowerCase(), asked?.args]).toEqual([
+            WHITELIST,
+            [namehash("alicebob.dot", DOT_TLD)],
+        ]);
+    });
+
+    test("a name nobody was granted is available", async () => {
+        const runtime = runtimeWith({ ...UNMINTED, get: WHITELIST, granteeOfNode: ZERO });
+        const r = await isDotNsAvailable("alicebob.dot", { runtime, tld: DOT_TLD });
+        expect(r).toEqual({ ok: true, value: true });
+    });
+
+    test("a deployment without a whitelist has no grants", async () => {
+        const runtime = runtimeWith({ ...UNMINTED, get: ZERO });
+        const r = await isDotNsAvailable("alicebob.dot", { runtime, tld: DOT_TLD });
+        expect(r).toEqual({ ok: true, value: true });
+        expect(runtime.calls.map((c) => c.functionName)).not.toContain("granteeOfNode");
+    });
+
+    test("a whitelist without granteeOfNode has no grants", async () => {
+        const runtime = runtimeWith({
+            ...UNMINTED,
+            get: WHITELIST,
+            granteeOfNode: fakeDryRunResult({ revert: true }),
+        });
+        const r = await isDotNsAvailable("alicebob.dot", { runtime, tld: DOT_TLD });
+        expect(r).toEqual({ ok: true, value: true });
+    });
+
+    test("a failing whitelist lookup is an error", async () => {
+        const runtime = runtimeWith({
+            ...UNMINTED,
+            get: fakeDryRunResult({ failure: { type: "ContractTrapped" } }),
+        });
+        const r = await isDotNsAvailable("alicebob.dot", { runtime, tld: DOT_TLD });
+        expect(r.ok).toBe(false);
+        if (!r.ok) expect(r.error.reason).toBe("RegistryCall");
+    });
+
+    test.each([
+        ["traps", fakeDryRunResult({ failure: { type: "ContractTrapped" } })],
+        ["reverts with a reason", fakeDryRunResult({ revert: "nope" })],
+    ])("a grant read that %s is an error", async (_how, granteeOfNode) => {
+        const runtime = runtimeWith({ ...UNMINTED, get: WHITELIST, granteeOfNode });
         const r = await isDotNsAvailable("alicebob.dot", { runtime, tld: DOT_TLD });
         expect(r.ok).toBe(false);
         if (!r.ok) expect(r.error.reason).toBe("RegistryCall");
@@ -371,7 +466,8 @@ describe("setDotNsRecord", () => {
             { runtime, origin: SIGNER, tld: DOT_TLD },
         );
         const setResolver = runtime.calls.find((c) => c.functionName === "setResolver");
-        expect(setResolver?.args?.[1]).toBe(FORWARD_RESOLVER);
+        // viem checksums a decoded address; the pinned set is lowercase.
+        expect(String(setResolver?.args?.[1]).toLowerCase()).toBe(FORWARD_RESOLVER);
         const setAddress = runtime.calls.find((c) => c.functionName === "setAddress");
         expect(setAddress?.args?.[0]).toBe(setResolver?.args?.[0]);
     });
@@ -439,6 +535,17 @@ describe("origin", () => {
         expect(runtime.calls).toHaveLength(0);
     });
 
+    test("setDotNsRecord with a malformed origin fails before any call", async () => {
+        const runtime = runtimeWith({ resolver: REVERSE_RESOLVER });
+        const r = await setDotNsRecord(
+            { name: "alice.dot", address: TARGET },
+            { runtime, origin: "not-an-ss58-address" as SS58String, tld: DOT_TLD },
+        );
+        expect(r.ok).toBe(false);
+        if (!r.ok) expect(r.error.reason).toBe("InvalidOrigin");
+        expect(runtime.calls).toHaveLength(0);
+    });
+
     test("prepareDotNsRegistration with a malformed origin fails before any call", async () => {
         // ss58ToH160 throws on an undecodable address. Every function here
         // promises a Result, so the throw has to be converted, not escape.
@@ -481,8 +588,7 @@ describe("prepareDotNsRegistration", () => {
     const happy = (over: Record<string, unknown> = {}) =>
         runtimeWith({
             makeCommitment: `0x${"ab".repeat(32)}`,
-            priceWithoutCheck: quote(),
-            transferFloor: 0n,
+            priceWithoutCheckAtVersion: quote(),
             minCommitmentAge: 60n,
             maxCommitmentAge: 86400n,
             available: true,
@@ -517,17 +623,18 @@ describe("prepareDotNsRegistration", () => {
         expect(runtime.calls.map((c) => c.functionName)).toContain("register");
     });
 
-    test("prices from priceWithoutCheck, not from price", async () => {
+    test("prices at the pricing version the commitment binds", async () => {
         const runtime = happy();
         await prepareDotNsRegistration(REG, withSigner(runtime));
         const names = runtime.calls.map((c) => c.functionName);
-        expect(names).toContain("priceWithoutCheck");
+        expect(names).toContain("priceWithoutCheckAtVersion");
         expect(names).not.toContain("price");
+        expect(names).not.toContain("priceWithoutCheck");
     });
 
     test("a governance-reserved label fails before the commit is prepared", async () => {
         const runtime = happy({
-            priceWithoutCheck: quote({
+            priceWithoutCheckAtVersion: quote({
                 status: POP_STATUS.Reserved,
                 message: "Reserved for Governance",
             }),
@@ -540,7 +647,7 @@ describe("prepareDotNsRegistration", () => {
 
     test("an owner below the required tier fails before the commit is prepared", async () => {
         const runtime = happy({
-            priceWithoutCheck: quote({
+            priceWithoutCheckAtVersion: quote({
                 status: POP_STATUS.PopFull,
                 userStatus: POP_STATUS.NoStatus,
                 message: "Requires Full personhood verification",
@@ -554,7 +661,7 @@ describe("prepareDotNsRegistration", () => {
 
     test("a verified owner meeting the tier is accepted", async () => {
         const runtime = happy({
-            priceWithoutCheck: quote({
+            priceWithoutCheckAtVersion: quote({
                 status: POP_STATUS.PopFull,
                 userStatus: POP_STATUS.PopFull,
                 price: 0n,
@@ -565,45 +672,233 @@ describe("prepareDotNsRegistration", () => {
         if (r.ok) expect(r.value.price).toBe(0n);
     });
 
-    test("the direct path skips the friction read", async () => {
-        // SIGNER derives to a different H160 than OWNER, so force the direct
-        // case by registering to the payer's own address.
-        const payer = ss58ToH160(SIGNER);
-        const runtime = happy();
-        await prepareDotNsRegistration({ name: "alice.dot", owner: payer }, withSigner(runtime));
-        expect(runtime.calls.map((c) => c.functionName)).not.toContain("transferFloor");
+    test("a payer registering for another owner is quoted the owner's price", async () => {
+        expect(ss58ToH160(SIGNER)).not.toBe(OWNER);
+        const runtime = happy({ priceWithoutCheckAtVersion: quote({ price: 10n }) });
+        const r = await prepareDotNsRegistration(REG, withSigner(runtime));
+        expect(r.ok && r.value.price).toBe(10n);
+        const quoted = runtime.calls.find((c) => c.functionName === "priceWithoutCheckAtVersion");
+        expect(quoted?.args).toEqual(["alice", OWNER, DEPLOYMENT.pricingVersion]);
     });
 
-    test("a cross-payer registration charges the friction floor when it is higher", async () => {
-        const runtime = happy({ priceWithoutCheck: quote({ price: 10n }), transferFloor: 5000n });
+    test("the commitment binds the quoted price and the current pricing version", async () => {
+        const runtime = happy({
+            priceWithoutCheckAtVersion: quote({ price: 10n }),
+            pricingVersion: 7n,
+        });
         const r = await prepareDotNsRegistration(REG, withSigner(runtime));
-        expect(r.ok).toBe(true);
-        if (r.ok) expect(r.value.price).toBe(5000n);
+        expect(r.ok && [r.value.maxPrice, r.value.pricingVersion]).toEqual([10n, 7n]);
+        const committed = runtime.calls.find((c) => c.functionName === "makeCommitment");
+        expect(committed?.args?.[0]).toMatchObject({
+            label: "alice",
+            owner: OWNER,
+            reserved: false,
+            maxPrice: 10n,
+            pricingVersion: 7n,
+        });
+    });
+
+    test("a caller's maxPrice replaces the quoted one in the commitment", async () => {
+        const runtime = happy({ priceWithoutCheckAtVersion: quote({ price: 10n }) });
+        const r = await prepareDotNsRegistration({ ...REG, maxPrice: 25n }, withSigner(runtime));
+        expect(r.ok && [r.value.price, r.value.maxPrice]).toEqual([10n, 25n]);
+    });
+
+    test("a maxPrice below the price fails before the commit is prepared", async () => {
+        const runtime = happy({ priceWithoutCheckAtVersion: quote({ price: 10n }) });
+        const r = await prepareDotNsRegistration({ ...REG, maxPrice: 9n }, withSigner(runtime));
+        expect(r.ok).toBe(false);
+        if (!r.ok) expect(r.error.reason).toBe("PriceExceedsMax");
+        expect(runtime.calls.map((c) => c.functionName)).not.toContain("commit");
+    });
+
+    test("register carries the registration the commitment was made from", async () => {
+        const runtime = happy({ pricingVersion: 7n, committedPricingVersion: 7n });
+        const r = await prepareDotNsRegistration(REG, withSigner(runtime));
+        if (!r.ok) throw r.error;
+        const committed = runtime.calls.find((c) => c.functionName === "makeCommitment");
+        await r.value.prepareRegisterCall();
+        const register = runtime.calls.find((c) => c.functionName === "register");
+        expect(register?.args).toEqual(committed?.args);
+    });
+
+    test("a failing pricing-version read is an error", async () => {
+        const runtime = happy({
+            pricingVersion: fakeDryRunResult({ failure: { type: "ContractTrapped" } }),
+        });
+        const r = await prepareDotNsRegistration(REG, withSigner(runtime));
+        expect(r.ok).toBe(false);
+        if (!r.ok) expect(r.error.reason).toBe("RegistryCall");
+        expect(runtime.calls.map((c) => c.functionName)).not.toContain("commit");
+    });
+
+    const GRANTED = { get: WHITELIST, granteeOfNode: OWNER };
+    const TRAPPED = fakeDryRunResult({ failure: { type: "ContractTrapped" } });
+
+    test.each([
+        ["whitelist lookup", { ...GRANTED, get: TRAPPED }],
+        ["grant", { ...GRANTED, granteeOfNode: TRAPPED }],
+    ])("a failing %s read fails before the commit is prepared", async (_read, answers) => {
+        const runtime = happy(answers);
+        const r = await prepareDotNsRegistration(REG, withSigner(runtime));
+        expect(r.ok).toBe(false);
+        if (!r.ok) expect(r.error.reason).toBe("RegistryCall");
+        expect(runtime.calls.map((c) => c.functionName)).not.toContain("commit");
+    });
+
+    test("a taken name is reported before a grant on it", async () => {
+        const runtime = happy({ ...GRANTED, available: false });
+        const r = await prepareDotNsRegistration(REG, withSigner(runtime));
+        expect(r.ok).toBe(false);
+        if (!r.ok) expect(r.error.reason).toBe("NameUnavailable");
+    });
+
+    test("a grant is reported before the owner's tier", async () => {
+        const runtime = happy({
+            ...GRANTED,
+            priceWithoutCheckAtVersion: quote({
+                status: POP_STATUS.PopFull,
+                userStatus: POP_STATUS.NoStatus,
+            }),
+        });
+        const r = await prepareDotNsRegistration(REG, withSigner(runtime));
+        expect(r.ok).toBe(false);
+        if (!r.ok) expect(r.error.reason).toBe("NameReserved");
+    });
+
+    test("a commitment stamped with another pricing version cannot be registered", async () => {
+        const runtime = happy({ pricingVersion: 7n, committedPricingVersion: 8n });
+        const r = await prepareDotNsRegistration(REG, withSigner(runtime));
+        if (!r.ok) throw r.error;
+        runtime.reset();
+        const later = await r.value.prepareRegisterCall();
+        expect(later.ok).toBe(false);
+        if (!later.ok) expect(later.error.reason).toBe("PricingVersionChanged");
+        expect(runtime.calls.map((c) => c.functionName)).not.toContain("register");
+    });
+
+    test("a commitment that has not landed is left to register's dry-run", async () => {
+        const runtime = happy({ pricingVersion: 7n, commitments: 0n, committedPricingVersion: 0n });
+        const r = await prepareDotNsRegistration(REG, withSigner(runtime));
+        if (!r.ok) throw r.error;
+        runtime.reset();
+        await r.value.prepareRegisterCall();
+        expect(runtime.calls.map((c) => c.functionName)).toContain("register");
+    });
+
+    test("a failing commitment read is an error", async () => {
+        const runtime = happy({ commitments: TRAPPED });
+        const r = await prepareDotNsRegistration(REG, withSigner(runtime));
+        if (!r.ok) throw r.error;
+        const later = await r.value.prepareRegisterCall();
+        expect(later.ok).toBe(false);
+        if (!later.ok) expect(later.error.reason).toBe("RegistryCall");
+    });
+
+    test("a name under a live grant fails before the commit is prepared", async () => {
+        const runtime = happy({ get: WHITELIST, granteeOfNode: OWNER });
+        const r = await prepareDotNsRegistration(REG, withSigner(runtime));
+        expect(r.ok).toBe(false);
+        if (!r.ok) expect(r.error.reason).toBe("NameReserved");
+        expect(runtime.calls.map((c) => c.functionName)).not.toContain("commit");
     });
 
     test("the register value is re-quoted, not the stale prepare-time price", async () => {
         let current = 1000n;
-        const runtime = createFakeContractRuntime({
-            abi: ALL_ABIS,
-            onQuery: ({ functionName }) => {
-                if (functionName === "makeCommitment") return `0x${"ab".repeat(32)}`;
-                if (functionName === "available") return true;
-                if (functionName === "priceWithoutCheck") return quote({ price: current });
-                if (functionName === "transferFloor") return 0n;
-                if (functionName === "minCommitmentAge") return 60n;
-                if (functionName === "maxCommitmentAge") return 86400n;
-                return undefined;
-            },
-        });
-        const r = await prepareDotNsRegistration(REG, withSigner(runtime));
+        const runtime = withNativeToEthRatio(
+            createFakeContractRuntime({
+                genesisHash: PASEO_ASSET_HUB_GENESIS,
+                abi: ALL_ABIS,
+                onQuery: ({ functionName }) => {
+                    if (functionName === "makeCommitment") return `0x${"ab".repeat(32)}`;
+                    if (functionName === "available") return true;
+                    if (functionName === "priceWithoutCheckAtVersion")
+                        return quote({ price: current });
+                    if (functionName === "get") return DEPLOYMENT.get;
+                    if (functionName === "pricingVersion") return DEPLOYMENT.pricingVersion;
+                    if (functionName === "commitments") return DEPLOYMENT.commitments;
+                    if (functionName === "committedPricingVersion") {
+                        return DEPLOYMENT.committedPricingVersion;
+                    }
+                    if (functionName === "minCommitmentAge") return 60n;
+                    if (functionName === "maxCommitmentAge") return 86400n;
+                    return undefined;
+                },
+            }),
+        );
+        const r = await prepareDotNsRegistration({ ...REG, maxPrice: 8000n }, withSigner(runtime));
         expect(r.ok && r.value.price).toBe(1000n);
         if (!r.ok) return;
 
-        current = 7777n; // price moves during the mandatory wait
+        current = 7777n;
         runtime.reset();
         await r.value.prepareRegisterCall();
+        const requoted = runtime.calls.find((c) => c.functionName === "priceWithoutCheckAtVersion");
+        expect(requoted?.args?.[2]).toBe(r.value.pricingVersion);
+        expect(runtime.calls.map((c) => c.functionName)).toContain("register");
+
+        current = 8001n;
+        runtime.reset();
+        const tooDear = await r.value.prepareRegisterCall();
+        expect(tooDear.ok).toBe(false);
+        if (!tooDear.ok) expect(tooDear.error.reason).toBe("PriceExceedsMax");
+        expect(runtime.calls.map((c) => c.functionName)).not.toContain("register");
+    });
+
+    test.each([
+        ["a whole number of plancks", 10n ** 19n, 10n ** 11n],
+        ["a fraction of a planck, rounded up", 10n ** 19n + 1n, 10n ** 11n + 1n],
+        ["nothing", 0n, 0n],
+    ])("register attaches the plancks covering a quote of %s", async (_case, wei, plancks) => {
+        const runtime = happy({ priceWithoutCheckAtVersion: quote({ price: wei }) });
+        const r = await prepareDotNsRegistration(REG, withSigner(runtime));
+        if (!r.ok) throw r.error;
+        expect([r.value.price, r.value.maxPrice]).toEqual([wei, wei]);
+        await r.value.prepareRegisterCall();
         const register = runtime.calls.find((c) => c.functionName === "register");
-        expect(register?.value).toBe(7777n);
+        expect(register?.value).toBe(plancks);
+    });
+
+    test("the plancks follow the chain's NativeToEthRatio", async () => {
+        const runtime = withNativeToEthRatio(
+            happy({ priceWithoutCheckAtVersion: quote({ price: 10n ** 19n }) }),
+            async () => 1_000_000,
+        );
+        const r = await prepareDotNsRegistration(REG, withSigner(runtime));
+        if (!r.ok) throw r.error;
+        await r.value.prepareRegisterCall();
+        const register = runtime.calls.find((c) => c.functionName === "register");
+        expect(register?.value).toBe(10n ** 13n);
+    });
+
+    test.each([
+        [
+            "is missing",
+            (runtime: ContractRuntime) => {
+                (runtime.api as unknown as Record<string, unknown>).constants = undefined;
+            },
+        ],
+        [
+            "cannot be read",
+            (runtime: ContractRuntime) => {
+                withNativeToEthRatio(runtime, async () => {
+                    throw new Error("offline");
+                });
+            },
+        ],
+        [
+            "is zero",
+            (runtime: ContractRuntime) => {
+                withNativeToEthRatio(runtime, async () => 0);
+            },
+        ],
+    ])("a NativeToEthRatio that %s fails before the commit is prepared", async (_how, breakIt) => {
+        const runtime = happy();
+        breakIt(runtime);
+        const r = await prepareDotNsRegistration(REG, withSigner(runtime));
+        expect(r.ok).toBe(false);
+        if (!r.ok) expect(r.error.reason).toBe("RegistryCall");
+        expect(runtime.calls.map((c) => c.functionName)).not.toContain("commit");
     });
 
     test("a failing commitment-window read is an error, not a zero window", async () => {
@@ -659,7 +954,7 @@ describe("error causes", () => {
     test("a failed pricing read carries its payload", async () => {
         const runtime = runtimeWith({
             makeCommitment: `0x${"ab".repeat(32)}`,
-            priceWithoutCheck: fakeDryRunResult({ failure: FAILURE }),
+            priceWithoutCheckAtVersion: fakeDryRunResult({ failure: FAILURE }),
             minCommitmentAge: 60n,
             maxCommitmentAge: 86400n,
             available: true,
@@ -763,7 +1058,7 @@ describe("availability and registration agree", () => {
                 runtime: runtimeWith({
                     available: true,
                     makeCommitment: `0x${"ab".repeat(32)}`,
-                    priceWithoutCheck: {
+                    priceWithoutCheckAtVersion: {
                         price: 0n,
                         status: POP_STATUS.Reserved,
                         userStatus: POP_STATUS.NoStatus,
@@ -807,7 +1102,7 @@ describe("availability and registration agree", () => {
 describe("registration refuses a taken name before the commit", () => {
     const base = {
         makeCommitment: `0x${"ab".repeat(32)}`,
-        priceWithoutCheck: {
+        priceWithoutCheckAtVersion: {
             price: 1000n,
             status: POP_STATUS.NoStatus,
             userStatus: POP_STATUS.NoStatus,
@@ -858,6 +1153,7 @@ describe("resolveTld", () => {
     /** A runtime whose protocol registry answers `tld()` / `tldNode()` as told. */
     function registryRuntime(answers: { tld?: unknown; tldNode?: unknown }) {
         return createFakeContractRuntime({
+            genesisHash: PASEO_ASSET_HUB_GENESIS,
             abi: [...ALL_ABIS, ...DOTNS_PROTOCOL_REGISTRY_ABI],
             onQuery: ({ functionName }) => {
                 if (functionName === "tld") return answers.tld;
@@ -972,6 +1268,7 @@ describe("resolveTld", () => {
     test("a failed read is not cached, so the next call retries", async () => {
         let firstCall = true;
         const runtime = createFakeContractRuntime({
+            genesisHash: PASEO_ASSET_HUB_GENESIS,
             abi: [...ALL_ABIS, ...DOTNS_PROTOCOL_REGISTRY_ABI],
             onQuery: ({ functionName }) => {
                 if (functionName === "tldNode") return PASEO.node;
@@ -1028,14 +1325,17 @@ describe("the deployment's TLD reaches every entry point", () => {
 
     /** A deployment whose protocol registry reports `.paseo`. */
     function paseoRuntime(answers: Record<string, unknown> = {}) {
-        return createFakeContractRuntime({
-            abi: [...ALL_ABIS, ...DOTNS_PROTOCOL_REGISTRY_ABI],
-            onQuery: ({ functionName }) => {
-                if (functionName === "tld") return ".paseo";
-                if (functionName === "tldNode") return PASEO.node;
-                return answers[functionName ?? ""];
-            },
-        });
+        return withNativeToEthRatio(
+            createFakeContractRuntime({
+                genesisHash: PASEO_ASSET_HUB_GENESIS,
+                abi: [...ALL_ABIS, ...DOTNS_PROTOCOL_REGISTRY_ABI],
+                onQuery: ({ functionName }) => {
+                    if (functionName === "tld") return ".paseo";
+                    if (functionName === "tldNode") return PASEO.node;
+                    return { ...DEPLOYMENT, ...answers }[functionName ?? ""];
+                },
+            }),
+        );
     }
 
     const nodesFor = (runtime: ReturnType<typeof paseoRuntime>, fn: string) =>
@@ -1101,8 +1401,7 @@ describe("the deployment's TLD reaches every entry point", () => {
         const runtime = paseoRuntime({
             available: true,
             makeCommitment: `0x${"ab".repeat(32)}`,
-            priceWithoutCheck: [1n, POP_STATUS.NoStatus, POP_STATUS.PopFull, ""],
-            transferFloor: 0n,
+            priceWithoutCheckAtVersion: [1n, POP_STATUS.NoStatus, POP_STATUS.PopFull, ""],
             minCommitmentAge: 60n,
             maxCommitmentAge: 86400n,
         });
@@ -1146,9 +1445,9 @@ describe("the deployment's TLD reaches every entry point", () => {
     });
 
     test("a legacy deployment with no tld() getter still resolves .dot names", async () => {
-        // Guards the pre-b4096968 shape, which Previewnet was thought to have
-        // until it reported `.test`. Kept: nothing proves the shape is extinct.
+        // Guards the pre-b4096968 shape. Kept: nothing proves the shape is extinct.
         const runtime = createFakeContractRuntime({
+            genesisHash: PASEO_ASSET_HUB_GENESIS,
             abi: [...ALL_ABIS, ...DOTNS_PROTOCOL_REGISTRY_ABI],
             onQuery: ({ functionName }) => {
                 if (functionName === "tld" || functionName === "tldNode") {
@@ -1181,6 +1480,7 @@ describe("the resolver pointer is an allowlist, not a denylist", () => {
     /** A runtime where the node is owned and points at `resolverAddr`. */
     const ownedPointingAt = (resolverAddr: string) =>
         createFakeContractRuntime({
+            genesisHash: PASEO_ASSET_HUB_GENESIS,
             abi: ALL_ABIS,
             onQuery: ({ functionName }) => {
                 if (functionName === "owner") return OWNER;
@@ -1212,6 +1512,7 @@ describe("the resolver pointer is an allowlist, not a denylist", () => {
 
     test("the forward resolver is still asked, and still answers", async () => {
         const runtime = createFakeContractRuntime({
+            genesisHash: PASEO_ASSET_HUB_GENESIS,
             abi: ALL_ABIS,
             onQuery: ({ functionName }) => {
                 if (functionName === "owner") return OWNER;
@@ -1230,6 +1531,7 @@ describe("the resolver pointer is an allowlist, not a denylist", () => {
         // override silently turns every name into "no forward record".
         const custom = "0x5555555555555555555555555555555555555555";
         const runtime = createFakeContractRuntime({
+            genesisHash: PASEO_ASSET_HUB_GENESIS,
             abi: ALL_ABIS,
             onQuery: ({ functionName }) => {
                 if (functionName === "owner") return OWNER;
@@ -1277,28 +1579,34 @@ describe("the discovered addresses reach every entry point", () => {
      * silent, so anything still calling a pinned address reads `undefined`.
      */
     function discoveringRuntime(answers: Record<string, unknown> = {}) {
-        return createFakeContractRuntime({
-            abi: [
-                ...ALL_ABIS,
-                ...DOTNS_PROTOCOL_REGISTRY_ABI,
-                ...DOTNS_ROOT_GATEWAY_DISPATCHER_ABI,
-                ...DOTNS_POP_CONTROLLER_ABI,
-            ],
-            onQuery: ({ dest, functionName, args }) => {
-                const at = dest.toLowerCase();
-                if (functionName === "TARGET") return POP_CONTROLLER;
-                if (functionName === "protocolRegistry") return D_PROTOCOL_REGISTRY;
-                if (functionName === "get") return DISCOVERED[String(args?.[0])] ?? ZERO;
-                if (at !== D_PROTOCOL_REGISTRY.toLowerCase() && functionName === "tld") {
-                    return undefined; // only the discovered registry knows the TLD
-                }
-                if (functionName === "tld" || functionName === "tldNode") {
-                    return functionName === "tld" ? ".paseo" : dotNsTld(".paseo").node;
-                }
-                if (functionName && functionName in answers) return answers[functionName];
-                return undefined;
-            },
-        });
+        return withNativeToEthRatio(
+            createFakeContractRuntime({
+                genesisHash: PASEO_ASSET_HUB_GENESIS,
+                abi: [
+                    ...ALL_ABIS,
+                    ...DOTNS_PROTOCOL_REGISTRY_ABI,
+                    ...DOTNS_ROOT_GATEWAY_DISPATCHER_ABI,
+                    ...DOTNS_POP_CONTROLLER_ABI,
+                ],
+                onQuery: ({ dest, functionName, args }) => {
+                    const at = dest.toLowerCase();
+                    if (functionName === "TARGET") return POP_CONTROLLER;
+                    if (functionName === "protocolRegistry") {
+                        return at === DISPATCHER.toLowerCase()
+                            ? fakeDryRunResult({ revert: true })
+                            : D_PROTOCOL_REGISTRY;
+                    }
+                    if (functionName === "get") return DISCOVERED[String(args?.[0])] ?? ZERO;
+                    if (at !== D_PROTOCOL_REGISTRY.toLowerCase() && functionName === "tld") {
+                        return undefined; // only the discovered registry knows the TLD
+                    }
+                    if (functionName === "tld" || functionName === "tldNode") {
+                        return functionName === "tld" ? ".paseo" : dotNsTld(".paseo").node;
+                    }
+                    return { ...DEPLOYMENT, ...answers }[functionName ?? ""];
+                },
+            }),
+        );
     }
 
     const destsFor = (runtime: ReturnType<typeof discoveringRuntime>, fn: string) =>
@@ -1381,8 +1689,7 @@ describe("the discovered addresses reach every entry point", () => {
         const runtime = discoveringRuntime({
             available: true,
             makeCommitment: `0x${"ab".repeat(32)}`,
-            priceWithoutCheck: [1n, POP_STATUS.NoStatus, POP_STATUS.PopFull, ""],
-            transferFloor: 0n,
+            priceWithoutCheckAtVersion: [1n, POP_STATUS.NoStatus, POP_STATUS.PopFull, ""],
             minCommitmentAge: 60n,
             maxCommitmentAge: 86400n,
         });
@@ -1392,7 +1699,9 @@ describe("the discovered addresses reach every entry point", () => {
         );
         expect(r.ok).toBe(true);
         expect(destsFor(runtime, "available")).toEqual([D_CONTROLLER.toLowerCase()]);
-        expect(destsFor(runtime, "priceWithoutCheck")).toEqual([D_POP_RULES.toLowerCase()]);
+        expect(destsFor(runtime, "priceWithoutCheckAtVersion")).toEqual([
+            D_POP_RULES.toLowerCase(),
+        ]);
     });
 
     test("the walk runs once, no matter how many entry points are called", async () => {

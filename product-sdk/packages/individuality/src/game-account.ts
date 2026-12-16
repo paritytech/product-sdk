@@ -5,7 +5,7 @@
  *
  * Every product that touches a player's game record has to name the same
  * product account: the game product, `Game.product_name` on chain (`dim2`),
- * under the network's DotNS TLD, at one derivation index. The game product
+ * under the network's dotNS TLD, at one derivation index. The game product
  * signs players up and plays on it. The personhood product registers personhood
  * and signs players up as it, under the game product's `context` grant. The
  * collectibles product claims the credits the game awards to it. Naming it once
@@ -25,7 +25,7 @@ export const GAME_PRODUCT_NAME = "dim2";
 export const GAME_ACCOUNT_INDEX = 0;
 
 /**
- * The game product's DotNS id on a network, such as `"dim2.paseo"`: the id a
+ * The game product's dotNS id on a network, such as `"dim2.paseo"`: the id a
  * host derives the game account from, and the product a draw proof's context
  * names. Lower case, because the chain hashes the raw string.
  *
@@ -34,7 +34,7 @@ export const GAME_ACCOUNT_INDEX = 0;
 export function gameProductId(tld: string): string {
     const bare = tld.trim().replace(/^\./, "").toLowerCase();
     if (bare.length === 0 || bare.includes(".")) {
-        throw new ProductIndividualityError(`not a DotNS TLD: "${tld}"`);
+        throw new ProductIndividualityError(`not a dotNS TLD: "${tld}"`);
     }
     return `${GAME_PRODUCT_NAME}.${bare}`;
 }

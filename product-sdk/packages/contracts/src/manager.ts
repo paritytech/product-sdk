@@ -265,7 +265,7 @@ export class ContractManager {
      * Convenience factory: builds a `ContractRuntime` internally from the
      * client's typed API. Requires that the chain's typed API exposes the
      * `Revive` pallet and `ReviveApi` runtime API (Asset Hub Paseo /
-     * Polkadot / Kusama).
+     * Polkadot).
      *
      * @param cdmJson - The CDM manifest.
      * @param client - A `PolkadotClient` for the chain where contracts are deployed.

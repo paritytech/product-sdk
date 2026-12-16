@@ -1,7 +1,7 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 /**
- * DotNS namehash.
+ * dotNS namehash.
  *
  * ENS-style recursive hashing, but rooted at the network's TLD node rather than
  * the empty root — matching `DotnsRegistry` (`contracts/registry/DotnsRegistry.sol`
@@ -13,8 +13,8 @@
  *   node("bob.alice.paseo") = node(node(tldNode, "alice"), "bob")
  *
  * The root is **per network**, not a constant. `DotnsProtocolRegistry.initialize`
- * fixes it once from a deploy-time label — `.paseo` on Paseo Asset Hub Next V2,
- * `.test` on Previewnet — and publishes it as `tld()` / `tldNode()`. Hashing under
+ * fixes it once from a deploy-time label — `.dot` on Polkadot, `.paseo` on Paseo
+ * Asset Hub Next V2, `.testnet` on previewnet — and publishes it as `tld()` / `tldNode()`. Hashing under
  * the wrong root yields a node the chain has never written to, so every lookup
  * reports "unregistered" with no error anywhere. That is why {@link namehash}
  * takes the root rather than assuming one; `resolveTld` in `./dotns-registry.js`
@@ -23,7 +23,7 @@
 import { bytesToHex, hexToBytes, keccak256 } from "@parity/product-sdk-crypto";
 
 /**
- * A network's DotNS top-level domain: the suffix names are spelled with, and
+ * A network's dotNS top-level domain: the suffix names are spelled with, and
  * the node every one of its names hashes onto.
  *
  * The two must agree — `node` is `namehash(0, labelhash(label))` of `suffix`'s
@@ -117,7 +117,7 @@ export function stripSuffix(name: string, suffix: string): string {
 }
 
 /**
- * Compute the DotNS node hash for a name like `"alice.paseo"` or
+ * Compute the dotNS node hash for a name like `"alice.paseo"` or
  * `"bob.alice.paseo"`, rooted at `tld`.
  *
  * The trailing suffix is the TLD (folded into `tld.node`); remaining labels are

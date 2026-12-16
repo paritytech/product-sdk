@@ -35,16 +35,45 @@ export class StatementEncodingError extends StatementStoreError {
 }
 
 /**
- * The statement store node rejected a submitted statement.
+ * Render a submit failure for an error message. Never throws: an `Error` reads as its
+ * message, anything else as JSON with bigints as decimals, and a value JSON can't
+ * render (a cycle) falls back to `String`.
+ */
+function describeDetail(detail: unknown): string {
+    if (detail instanceof Error) return detail.message;
+    if (typeof detail === "string") return detail;
+    try {
+        const json = JSON.stringify(detail, (_key, value) =>
+            typeof value === "bigint" ? value.toString() : value,
+        );
+        if (json !== undefined) return json;
+    } catch {
+        // Fall through to String below.
+    }
+    try {
+        return String(detail);
+    } catch {
+        return Object.prototype.toString.call(detail);
+    }
+}
+
+/**
+ * The host refused to sign or submit a statement.
  *
- * Carries the raw RPC response detail for programmatic inspection.
+ * `detail` is the value the transport threw. With the host transport that is an
+ * `Error` whose message holds the host's reason (for example `UnableToSign` or
+ * `accountFull`) and whose own `cause` is the host's error payload. An `Error`
+ * detail is also this error's `cause`.
  */
 export class StatementSubmitError extends StatementStoreError {
-    /** The raw response from the RPC call. */
+    /** The value the transport threw. */
     readonly detail: unknown;
 
     constructor(detail: unknown) {
-        super(`Statement submission rejected: ${JSON.stringify(detail)}`);
+        super(
+            `Statement submission rejected: ${describeDetail(detail)}`,
+            detail instanceof Error ? { cause: detail } : undefined,
+        );
         this.name = "StatementSubmitError";
         this.detail = detail;
     }
@@ -129,6 +158,40 @@ if (import.meta.vitest) {
             expect(err.name).toBe("StatementSubmitError");
             expect(err.detail).toBe(detail);
             expect(err.message).toContain("rejected");
+        });
+
+        test("StatementSubmitError reads an Error detail by its message and keeps it as cause", () => {
+            const hostError = new Error(
+                'statement submit failed: statement_submit not accepted: {"reason":"accountFull"}',
+                { cause: { tag: "V1", value: { reason: "accountFull" } } },
+            );
+            const err = new StatementSubmitError(hostError);
+            expect(err.message).toBe(
+                'Statement submission rejected: statement submit failed: statement_submit not accepted: {"reason":"accountFull"}',
+            );
+            expect(err.cause).toBe(hostError);
+            expect(err.detail).toBe(hostError);
+        });
+
+        test("StatementSubmitError renders any detail without throwing", () => {
+            expect(new StatementSubmitError({ minExpiry: 2n ** 63n }).message).toBe(
+                'Statement submission rejected: {"minExpiry":"9223372036854775808"}',
+            );
+            expect(new StatementSubmitError("node busy").message).toBe(
+                "Statement submission rejected: node busy",
+            );
+            expect(new StatementSubmitError(undefined).message).toBe(
+                "Statement submission rejected: undefined",
+            );
+            const cycle: Record<string, unknown> = {};
+            cycle.self = cycle;
+            expect(new StatementSubmitError(cycle).message).toBe(
+                "Statement submission rejected: [object Object]",
+            );
+            expect(new StatementSubmitError(Object.create(null)).message).toBe(
+                "Statement submission rejected: {}",
+            );
+            expect(new StatementSubmitError({ status: "rejected" }).cause).toBeUndefined();
         });
 
         test("StatementSubscriptionError", () => {

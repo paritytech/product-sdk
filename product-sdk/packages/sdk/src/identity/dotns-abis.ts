@@ -1,11 +1,13 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Minimal ABIs for the DotNS contracts: the read and write methods this module
+ * Minimal ABIs for the dotNS contracts: the read and write methods this module
  * calls, and nothing else. Sourced from `paritytech/dotns` (`contracts/registry`,
  * `contracts/resolvers`, `contracts/registrars`, `contracts/pop`).
  */
 import type { AbiEntry } from "@parity/product-sdk-contracts";
+import { type Environment, STACK_DOTNS } from "@parity/product-sdk-descriptors/stacks";
+import type { DotNsAddresses } from "./dotns-addresses.js";
 
 /**
  * `DotnsRegistry` — node → resolver / owner, plus the owner-gated pointer write.
@@ -30,11 +32,61 @@ export const DOTNS_REGISTRY_ABI: AbiEntry[] = [
         stateMutability: "view",
     },
     {
+        // The registry's own authorisation rule: the owner, an address approved
+        // for the token, or an operator approved for all of the owner's tokens.
+        // False for a node that does not exist.
+        type: "function",
+        name: "isAuthorised",
+        inputs: [
+            { name: "node", type: "bytes32" },
+            { name: "account", type: "address" },
+        ],
+        outputs: [{ name: "authorisedFlag", type: "bool" }],
+        stateMutability: "view",
+    },
+    {
         type: "function",
         name: "setResolver",
         inputs: [
             { name: "node", type: "bytes32" },
             { name: "resolverAddr", type: "address" },
+        ],
+        outputs: [],
+        stateMutability: "nonpayable",
+    },
+];
+
+/**
+ * `DotnsContentResolver` — the text records a name publishes, such as a
+ * product's `manifest` and a person's `profile`. The read alone; the write is
+ * {@link DOTNS_CONTENT_RESOLVER_WRITE_ABI}.
+ */
+export const DOTNS_CONTENT_RESOLVER_ABI: AbiEntry[] = [
+    {
+        type: "function",
+        name: "text",
+        inputs: [
+            { name: "node", type: "bytes32" },
+            { name: "key", type: "string" },
+        ],
+        outputs: [{ name: "value", type: "string" }],
+        stateMutability: "view",
+    },
+];
+
+/**
+ * `DotnsContentResolver.setText`, gated by the registry's `isAuthorised`.
+ * Kept apart from the read ABI as {@link DOTNS_RESOLVER_WRITE_ABI} is, so a
+ * reader's bundle carries no write.
+ */
+export const DOTNS_CONTENT_RESOLVER_WRITE_ABI: AbiEntry[] = [
+    {
+        type: "function",
+        name: "setText",
+        inputs: [
+            { name: "node", type: "bytes32" },
+            { name: "key", type: "string" },
+            { name: "value", type: "string" },
         ],
         outputs: [],
         stateMutability: "nonpayable",
@@ -77,10 +129,23 @@ export const DOTNS_RESOLVER_WRITE_ABI: AbiEntry[] = [
     },
 ];
 
+/** The fields of `IDotnsRegistrarController.Registration`, in order. */
+const REGISTRATION_COMPONENTS = [
+    { name: "label", type: "string" },
+    { name: "owner", type: "address" },
+    { name: "secret", type: "bytes32" },
+    { name: "reserved", type: "bool" },
+    { name: "maxPrice", type: "uint256" },
+    { name: "pricingVersion", type: "uint256" },
+];
+
 /**
  * `DotnsRegistrarController` — the commit-reveal registration flow. `register`
  * is payable; the value is the price from {@link DOTNS_POP_RULES_ABI}.
- * `Registration` = (label, owner, secret, reserved).
+ * `Registration` = (label, owner, secret, reserved, maxPrice, pricingVersion).
+ * `commit` stamps the commitment with the current pricing version, and
+ * `register` requires the registration to carry that same version and a
+ * `maxPrice` at or above what it charges.
  */
 export const DOTNS_REGISTRAR_CONTROLLER_ABI: AbiEntry[] = [
     {
@@ -111,12 +176,7 @@ export const DOTNS_REGISTRAR_CONTROLLER_ABI: AbiEntry[] = [
             {
                 name: "registration",
                 type: "tuple",
-                components: [
-                    { name: "label", type: "string" },
-                    { name: "owner", type: "address" },
-                    { name: "secret", type: "bytes32" },
-                    { name: "reserved", type: "bool" },
-                ],
+                components: REGISTRATION_COMPONENTS,
             },
         ],
         outputs: [{ name: "commitment", type: "bytes32" }],
@@ -130,18 +190,30 @@ export const DOTNS_REGISTRAR_CONTROLLER_ABI: AbiEntry[] = [
         stateMutability: "nonpayable",
     },
     {
+        // When the commitment landed, as a block timestamp. Zero until it lands
+        // and again once `register` consumes it.
+        type: "function",
+        name: "commitments",
+        inputs: [{ name: "hash", type: "bytes32" }],
+        outputs: [{ name: "timestamp", type: "uint256" }],
+        stateMutability: "view",
+    },
+    {
+        // The pricing version `commit` stamped the commitment with.
+        type: "function",
+        name: "committedPricingVersion",
+        inputs: [{ name: "hash", type: "bytes32" }],
+        outputs: [{ name: "version", type: "uint256" }],
+        stateMutability: "view",
+    },
+    {
         type: "function",
         name: "register",
         inputs: [
             {
                 name: "registration",
                 type: "tuple",
-                components: [
-                    { name: "label", type: "string" },
-                    { name: "owner", type: "address" },
-                    { name: "secret", type: "bytes32" },
-                    { name: "reserved", type: "bool" },
-                ],
+                components: REGISTRATION_COMPONENTS,
             },
         ],
         outputs: [],
@@ -153,9 +225,11 @@ export const DOTNS_REGISTRAR_CONTROLLER_ABI: AbiEntry[] = [
  * `PopRules` — registration pricing.
  *
  * `price` is the label-only cost and runs no eligibility rules, so it is not
- * what `register` charges. `register` uses the owner-aware variants and adds
- * `transferFloor` when the payer is not the owner:
- * `max(priceWithoutCheck(label, owner).price, transferFloor(label, payer, owner))`.
+ * what `register` charges. `register` charges the owner-aware price, whoever
+ * pays, at the pricing version the commitment was stamped with:
+ * `priceWithoutCheckAtVersion(label, owner, version).price`. `pricingVersion`
+ * is the version a commitment made now is stamped with, and
+ * `priceWithoutCheck` prices at that current version.
  *
  * `PopStatus` encodes as `uint8`: 0 NoStatus, 1 PopLite, 2 PopFull, 3 Reserved.
  */
@@ -173,6 +247,28 @@ export const DOTNS_POP_RULES_ABI: AbiEntry[] = [
         inputs: [
             { name: "name", type: "string" },
             { name: "userAddress", type: "address" },
+        ],
+        outputs: [
+            {
+                name: "metadata",
+                type: "tuple",
+                components: [
+                    { name: "price", type: "uint256" },
+                    { name: "status", type: "uint8" },
+                    { name: "userStatus", type: "uint8" },
+                    { name: "message", type: "string" },
+                ],
+            },
+        ],
+        stateMutability: "view",
+    },
+    {
+        type: "function",
+        name: "priceWithoutCheckAtVersion",
+        inputs: [
+            { name: "name", type: "string" },
+            { name: "userAddress", type: "address" },
+            { name: "pricingVersionValue", type: "uint256" },
         ],
         outputs: [
             {
@@ -211,19 +307,15 @@ export const DOTNS_POP_RULES_ABI: AbiEntry[] = [
     },
     {
         type: "function",
-        name: "transferFloor",
-        inputs: [
-            { name: "name", type: "string" },
-            { name: "from", type: "address" },
-            { name: "to", type: "address" },
-        ],
-        outputs: [{ name: "floor", type: "uint256" }],
+        name: "pricingVersion",
+        inputs: [],
+        outputs: [{ name: "modelVersion", type: "uint256" }],
         stateMutability: "view",
     },
 ];
 
 /**
- * `IDotnsProtocolRegistry`, the two TLD getters.
+ * `IDotnsProtocolRegistry`: the two TLD getters and the role lookup.
  *
  * The TLD is per network: `initialize(tldLabel)` fixes it once at deployment
  * and there is no setter, so these are immutable for the life of a deployment.
@@ -259,9 +351,26 @@ export const DOTNS_PROTOCOL_REGISTRY_ABI: AbiEntry[] = [
 ];
 
 /**
+ * `DotnsNameWhitelist.granteeOfNode`: the account holding a live governance
+ * grant of a node, or the zero address when none does. Present from dotNS
+ * 2.0.1, where `register` refuses a name under a live grant; the whitelist of
+ * an earlier release reverts with an empty payload.
+ */
+export const DOTNS_NAME_WHITELIST_ABI: AbiEntry[] = [
+    {
+        type: "function",
+        name: "granteeOfNode",
+        inputs: [{ name: "node", type: "bytes32" }],
+        outputs: [{ name: "winner", type: "address" }],
+        stateMutability: "view",
+    },
+];
+
+/**
  * `RootGatewayDispatcher.TARGET`, the PoP controller it forwards to. `immutable`,
  * so a rotation means a new dispatcher and a new pallet value, which is why
- * discovery starts at the pallet rather than here.
+ * discovery starts at the pallet rather than here. Only a network whose pallet
+ * still stores a dispatcher takes this hop; the others store the controller.
  */
 export const DOTNS_ROOT_GATEWAY_DISPATCHER_ABI: AbiEntry[] = [
     {
@@ -287,34 +396,35 @@ export const DOTNS_POP_CONTROLLER_ABI: AbiEntry[] = [
 /** `IPopRules.PopStatus`. Ordering is meaningful: a user meets a tier when `userStatus >= status`. */
 export const POP_STATUS = { NoStatus: 0, PopLite: 1, PopFull: 2, Reserved: 3 } as const;
 
+/** The addresses this module calls, out of a stack's `dotns` map. */
+function addressesOf(dotns: (typeof STACK_DOTNS)[Environment]): DotNsAddresses {
+    return {
+        registry: dotns.registry,
+        reverseResolver: dotns.reverseResolver,
+        resolver: dotns.resolver,
+        registrarController: dotns.controller,
+        popRules: dotns.popRules,
+        protocolRegistry: dotns.protocolRegistry,
+    };
+}
+
 /**
- * The deployed DotNS addresses. The same on every network.
- *
- * Not a per-network table, despite what the old name (`PASEO_ASSETHUB_DOTNS`)
- * implied: every DotNS network is deployed through the same CREATE3 factory, so
- * the addresses are identical everywhere and **only the TLD differs**, `.paseo`
- * on Paseo Asset Hub Next V2 and `.test` on Previewnet. Verified on both:
- * `protocolRegistry.get(...)` returns the same registry on each, and all six
- * addresses hold contracts on both. `paritytech/dotns` `DEPLOYMENTS.md` states the mechanism, and
- * `preview-net-v1` confirms it from the deploy side: the TLD is passed only as
- * registry init calldata, so it moves no address.
- *
- * So extending this module to another network means resolving its TLD, which
- * `resolveTld` already does — not adding a second address table.
+ * The deployed dotNS addresses of each network, as its signed Trinity stack
+ * lists them. Polkadot and devnet each have their own deployment; Paseo Next v2
+ * and previewnet share the same addresses. The TLD differs per network (`dot` on
+ * Polkadot and devnet, `paseo` on Paseo Next v2, `testnet` on previewnet). The pinned address source uses the set of the network whose
+ * Asset Hub genesis is the one the runtime is connected to.
  *
  * Five answer `DotnsProtocolRegistry.get(bytes32)` under the keys in
  * `DOTNS_REGISTRY_KEYS`, two of which differ from the field name used here.
- * `protocolRegistry` has no key and comes from the gateway walk. All six have a
- * `Revive.AccountInfoOf` entry.
+ * `protocolRegistry` has no key and comes from the gateway walk.
  *
- * Pinned, not resolved at runtime: re-verify after a redeploy, or have the
+ * Pinned when the package is built: re-verify after a redeploy, or have the
  * client do it with `verifyDotNsAddresses`.
  */
-export const DOTNS_ADDRESSES = {
-    registry: "0xf34054fd76BbF85f216cf9908226D5f0A72E50CA",
-    reverseResolver: "0xee3883d7eB60Ee9BCD7F3bcD8f2f05302A9Cc035",
-    resolver: "0xbd1165E549DF96F083c0A16f61590927bC187009",
-    registrarController: "0xBdaA01bD1bA67d709F2b1fF286Da0d854977EA30",
-    popRules: "0x747B456bE03aec0b42bd85C51513730FBD45DA31",
-    protocolRegistry: "0xD19e3D0C97CF501125a04A97405e3e6592fa846E",
-} as const;
+export const DOTNS_ADDRESSES: Readonly<Record<Environment, DotNsAddresses>> = {
+    polkadot: addressesOf(STACK_DOTNS.polkadot),
+    paseo: addressesOf(STACK_DOTNS.paseo),
+    previewnet: addressesOf(STACK_DOTNS.previewnet),
+    devnet: addressesOf(STACK_DOTNS.devnet),
+};

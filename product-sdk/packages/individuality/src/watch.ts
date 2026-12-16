@@ -24,12 +24,19 @@
  * again. Read anything that must not be undone with the pinned reads instead.
  */
 import { jsonSerialize } from "polkadot-api/utils";
-import { normalizeError } from "@parity/result";
 import { toPersonhoodParticipant, type RawParticipant } from "./decode.js";
-import { ProductIndividualityError } from "./errors.js";
+import { normalizeIndividualityError, ProductIndividualityError } from "./errors.js";
 import { toCurrentGame, type RawGameInfo } from "./game-decode.js";
 import type { CurrentGame } from "./game-types.js";
+import { participantsEntry } from "./participants.js";
 import type { PlayerKey } from "./player-key.js";
+import {
+    playersEntry,
+    toPlayerRegistrationState,
+    type PlayerRegistrationState,
+    type RawPlayer,
+    type UnsafeApiClient,
+} from "./players.js";
 import type { PersonhoodParticipant } from "./types.js";
 
 /** The block a watched value was read at, which is a best block, not a finalized one. */
@@ -62,34 +69,18 @@ export interface CurrentGameWatchChain {
     };
 }
 
+/**
+ * The watch reads `Game.Players` through the unsafe API, so the typed
+ * `Game.Players` entry is what rejects a chain without the `Game` pallet.
+ */
 export interface PlayerWatchChain {
-    individuality: {
-        query: {
-            Game: {
-                Players: {
-                    watchValue: (
-                        key: PlayerKey,
-                        options: WatchAt,
-                    ) => WatchedValue<{ registered: boolean } | undefined>;
-                };
-            };
-        };
-    };
+    individuality: { query: { Game: { Players: unknown } } };
+    raw: { individuality: UnsafeApiClient };
 }
 
 export interface ParticipantWatchChain {
-    individuality: {
-        query: {
-            Score: {
-                Participants: {
-                    watchValue: (
-                        key: PlayerKey,
-                        options: WatchAt,
-                    ) => WatchedValue<RawParticipant | undefined>;
-                };
-            };
-        };
-    };
+    individuality: { query: { Score: { Participants: unknown } } };
+    raw: { individuality: UnsafeApiClient };
 }
 
 /** Options for {@link watchPlayer} and {@link watchParticipant}. */
@@ -99,8 +90,7 @@ export interface WatchPlayerOptions {
 
 /** A player record in `Game.Players`, present from the first sign-up until archival. */
 export interface PlayerRecord {
-    /** Signed up for the current game. */
-    registered: boolean;
+    registration: PlayerRegistrationState;
 }
 
 export type WatchErrorHandler = (error: ProductIndividualityError) => void;
@@ -127,8 +117,8 @@ export function watchPlayer(
     onError: WatchErrorHandler,
 ): () => void {
     return watch(
-        chain.individuality.query.Game.Players.watchValue(options.player, { at: "best" }),
-        (raw) => (raw === undefined ? null : { registered: raw.registered }),
+        playersEntry(chain.raw.individuality).watchValue(options.player, { at: "best" }),
+        (raw) => (raw === undefined ? null : { registration: toPlayerRegistrationState(raw) }),
         onValue,
         onError,
     );
@@ -142,7 +132,7 @@ export function watchParticipant(
     onError: WatchErrorHandler,
 ): () => void {
     return watch(
-        chain.individuality.query.Score.Participants.watchValue(options.player, { at: "best" }),
+        participantsEntry(chain.raw.individuality).watchValue(options.player, { at: "best" }),
         (raw) => (raw === undefined ? null : toPersonhoodParticipant(raw)),
         onValue,
         onError,
@@ -170,7 +160,7 @@ function watch<Raw, Value>(
             try {
                 decoded = decode(value);
             } catch (cause) {
-                onError(normalizeError(cause, ProductIndividualityError));
+                onError(normalizeIndividualityError(cause));
                 return;
             }
             // New bytes can decode to the same value when only a field the decoder
@@ -181,7 +171,7 @@ function watch<Raw, Value>(
             onValue(decoded, { blockHash: block.hash, blockNumber: block.number });
         },
         error: (cause) => {
-            if (!stopped) onError(normalizeError(cause, ProductIndividualityError));
+            if (!stopped) onError(normalizeIndividualityError(cause));
         },
     });
     return () => {
@@ -223,7 +213,7 @@ if (import.meta.vitest) {
 
     function fakeChain() {
         const game = source<RawGameInfo | undefined>();
-        const players = source<{ registered: boolean } | undefined>();
+        const players = source<RawPlayer | undefined>();
         const participants = source<RawParticipant | undefined>();
         const calls: unknown[][] = [];
         const chain: CurrentGameWatchChain & PlayerWatchChain & ParticipantWatchChain = {
@@ -236,21 +226,33 @@ if (import.meta.vitest) {
                                 return game.value;
                             },
                         },
-                        Players: {
-                            watchValue: (key, options) => {
-                                calls.push(["Players", key, options]);
-                                return players.value;
+                        Players: {},
+                    },
+                    Score: { Participants: {} },
+                },
+            },
+            raw: {
+                individuality: {
+                    getUnsafeApi: () => ({
+                        query: {
+                            Game: {
+                                Players: {
+                                    watchValue: (key: PlayerKey, options: WatchAt) => {
+                                        calls.push(["Players", key, options]);
+                                        return players.value;
+                                    },
+                                },
+                            },
+                            Score: {
+                                Participants: {
+                                    watchValue: (key: PlayerKey, options: WatchAt) => {
+                                        calls.push(["Participants", key, options]);
+                                        return participants.value;
+                                    },
+                                },
                             },
                         },
-                    },
-                    Score: {
-                        Participants: {
-                            watchValue: (key, options) => {
-                                calls.push(["Participants", key, options]);
-                                return participants.value;
-                            },
-                        },
-                    },
+                    }),
                 },
             },
         };
@@ -381,13 +383,27 @@ if (import.meta.vitest) {
             const { chain, calls, players } = fakeChain();
             const onValue = vi.fn();
             watchPlayer(chain, { player: PLAYER }, onValue, vi.fn());
-            players.emit({ registered: true, first_game: 3 } as { registered: boolean });
-            players.emit({ registered: true, first_game: 4 } as { registered: boolean }, block(11));
+            players.emit({ registered: true, first_game: 3 } as RawPlayer);
+            players.emit({ registered: true, first_game: 4 } as RawPlayer, block(11));
             players.emit(undefined, block(12));
             expect(calls).toEqual([["Players", PLAYER, { at: "best" }]]);
             expect(onValue.mock.calls).toEqual([
-                [{ registered: true }, AT],
+                [{ registration: "Registered" }, AT],
                 [null, { blockHash: block(12).hash, blockNumber: 12 }],
+            ]);
+        });
+
+        test("follows a runtime upgrade to the registration enum, and an unregister", () => {
+            const { chain, players } = fakeChain();
+            const onValue = vi.fn();
+            watchPlayer(chain, { player: PLAYER }, onValue, vi.fn());
+            players.emit({ registered: true });
+            // Same bytes under the new runtime: not a change.
+            players.emit({ registration: { type: "Registered" } }, block(11));
+            players.emit({ registration: { type: "Unregistered" } }, block(12));
+            expect(onValue.mock.calls.map(([record]) => record)).toEqual([
+                { registration: "Registered" },
+                { registration: "Unregistered" },
             ]);
         });
     });
@@ -420,6 +436,35 @@ if (import.meta.vitest) {
                 block(12),
             );
             expect(onValue.mock.calls.map(([value]) => value?.score)).toEqual([4, 5]);
+        });
+
+        const recognized = (value: RawParticipant["recognition"]["value"]) =>
+            rawParticipant({ recognition: { type: "Recognized", value } });
+
+        test("follows a runtime upgrade to the recognition struct", () => {
+            const { chain, participants } = fakeChain();
+            const onValue = vi.fn();
+            watchParticipant(chain, { player: PLAYER }, onValue, vi.fn());
+            participants.emit(recognized(1n));
+            // What the new runtime's migration writes for the same participant: not a change.
+            participants.emit(recognized({ id: 1n, newly_recognized: false }), block(11));
+            expect(onValue.mock.calls.map(([value]) => value?.recognition)).toEqual(["Recognized"]);
+        });
+
+        test("delivers a registration as newly recognized, until the next attendance", () => {
+            const { chain, participants } = fakeChain();
+            const onValue = vi.fn();
+            watchParticipant(chain, { player: PLAYER }, onValue, vi.fn());
+            participants.emit(rawParticipant());
+            participants.emit(recognized({ id: 1n, newly_recognized: true }), block(11));
+            participants.emit(recognized({ id: 1n, newly_recognized: false }), block(12));
+            expect(
+                onValue.mock.calls.map(([value]) => [value?.recognition, value?.newlyRecognized]),
+            ).toEqual([
+                ["NotRecognized", false],
+                ["Recognized", true],
+                ["Recognized", false],
+            ]);
         });
 
         test("sends an unknown recognition to onError", () => {

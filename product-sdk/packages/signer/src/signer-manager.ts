@@ -145,7 +145,15 @@ function resolveSelectedAccount(
  *   preserves the current selection if its address is still present, or
  *   sets `selectedAccount` to `null` if it isn't — it does **not** fall
  *   back to `accounts[0]`. The fallback-to-first only applies on
- *   connect-success, where there is no prior selection to preserve.
+ *   connect-success, and when accounts arrive while the manager has none
+ *   (a sign-in), where there is no prior selection to preserve.
+ *
+ * - **A host sign-out** is not a dropped connection. The accounts are
+ *   cleared (`accounts: []`, `selectedAccount: null`), a running `onConnect`
+ *   is aborted, and the state stays `"connected"`, as when the app opens
+ *   signed out. When the user signs in again, the provider reports the
+ *   accounts: an account list that arrives while the manager has none is
+ *   selected as on connect, and `onConnect` fires for it.
  *
  * ## `disconnect()` vs `destroy()`
  *
@@ -566,18 +574,14 @@ export class SignerManager {
         });
         this.cleanups.push(statusUnsub);
 
-        // Wire account change listener
-        const accountUnsub = provider.onAccountsChange((accounts) => {
-            this.setState({
-                accounts,
-                // Clear selected if no longer in list
-                selectedAccount:
-                    accounts.find((a) => a.address === this.state.selectedAccount?.address) ?? null,
-            });
+        // Wire account change listener. A change that lands while the persisted
+        // selection loads below replaces the accounts connect() resolved with.
+        let accounts = result.value;
+        const accountUnsub = provider.onAccountsChange((next) => {
+            accounts = next;
+            this.handleProviderAccounts(next);
         });
         this.cleanups.push(accountUnsub);
-
-        const accounts = result.value;
 
         const persisted = await this.loadPersistedAccount();
         const selectedAccount = resolveSelectedAccount(accounts, persisted);
@@ -625,9 +629,40 @@ export class SignerManager {
 
     /* @integration */
     private handleProviderStatusChange(status: ConnectionStatus): void {
+        // A host provider's status is whether the user is signed in, not whether
+        // the host is reachable, and the accounts follow through
+        // onAccountsChange. Connecting again on a sign-out would connect while
+        // signed out and be told so again, without end.
+        if (this.provider?.type === "host") {
+            log.debug("host sign-in status changed", { status });
+            return;
+        }
         if (status === "disconnected" && this.state.status === "connected") {
             log.warn("provider disconnected, attempting reconnect");
             this.attemptReconnect();
+        }
+    }
+
+    /**
+     * Apply an account list the provider reports. The selection is kept if its
+     * account is still listed, and cleared otherwise. A list that arrives while
+     * the manager has none (a sign-in) is selected as on connect, and fires
+     * `onConnect`. An empty list (a sign-out) aborts a running `onConnect`.
+     */
+    private handleProviderAccounts(accounts: SignerAccount[]): void {
+        const hadNone = this.state.accounts.length === 0;
+        let selectedAccount =
+            accounts.find((a) => a.address === this.state.selectedAccount?.address) ?? null;
+        const signedIn = selectedAccount === null && hadNone && this.state.status === "connected";
+        if (signedIn) selectedAccount = resolveSelectedAccount(accounts, null);
+        if (accounts.length === 0) this.cancelOnConnect();
+
+        this.setState({ accounts, selectedAccount });
+
+        if (signedIn && selectedAccount) {
+            log.info("accounts arrived after sign-in", { accounts: accounts.length });
+            this.persistAccount(selectedAccount.address);
+            this.fireOnConnect(selectedAccount);
         }
     }
 
@@ -668,15 +703,9 @@ export class SignerManager {
                 );
                 this.cleanups.push(statusUnsub);
 
-                const accountUnsub = provider.onAccountsChange((accounts) => {
-                    this.setState({
-                        accounts,
-                        selectedAccount:
-                            accounts.find(
-                                (a) => a.address === this.state.selectedAccount?.address,
-                            ) ?? null,
-                    });
-                });
+                const accountUnsub = provider.onAccountsChange((next) =>
+                    this.handleProviderAccounts(next),
+                );
                 this.cleanups.push(accountUnsub);
 
                 const accounts = result.value;

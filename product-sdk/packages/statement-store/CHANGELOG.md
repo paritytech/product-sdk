@@ -1,5 +1,51 @@
 # @parity/product-sdk-statement-store
 
+## 0.7.15
+
+### Patch Changes
+
+- 407e705: `publish` no longer reports every host refusal as `Statement submission rejected: {}`. A `StatementSubmitError` now carries the host's reason in its message, such as `UnableToSign` or `accountFull`, and keeps the thrown error as its `cause`. A `StatementConnectionError` from the transport is returned as is instead of being wrapped as a refusal, so a `publish` connected with `{ mode: "local" }` now returns a `StatementConnectionError` where it returned a `StatementSubmitError`.
+- Updated dependencies [89b0232]
+  - @parity/product-sdk-host@0.37.2
+
+## 0.7.14
+
+### Patch Changes
+
+- @parity/product-sdk-host@0.37.1
+
+## 0.7.13
+
+### Patch Changes
+
+- Updated dependencies [9a82d4a]
+  - @parity/product-sdk-host@0.37.0
+  - @parity/product-sdk-errors@0.3.0
+
+## 0.7.12
+
+### Patch Changes
+
+- Updated dependencies [e686f3f]
+  - @parity/product-sdk-host@0.36.0
+
+## 0.7.11
+
+### Patch Changes
+
+- Updated dependencies [73fbe82]
+- Updated dependencies [73fbe82]
+  - @parity/product-sdk-host@0.35.0
+
+## 0.7.10
+
+### Patch Changes
+
+- Updated dependencies [705abbd]
+- Updated dependencies [705abbd]
+- Updated dependencies [705abbd]
+  - @parity/product-sdk-host@0.34.0
+
 ## 0.7.9
 
 ### Patch Changes

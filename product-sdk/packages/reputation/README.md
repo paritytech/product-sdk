@@ -5,7 +5,7 @@ Read Honour tallies from a connected People chain.
 
 The caller supplies the chains, contract addresses, schema IDs, and recipient IDs.
 The package does not resolve names or classify recipients as people or apps.
-Attestation recipients are H160 addresses. Honour subjects are 32-byte IDs.
+Attestation recipients are H160 addresses. An Honour subject is a dotNS name, a tag or an item of a dotNS name, and its score is keyed by a 32-byte subject ID.
 
 ```ts
 import { createContractRuntimeFromClient } from "@parity/product-sdk-contracts";
@@ -78,7 +78,34 @@ reports its hash and number. You can pass a snapshot through `options.at` and an
 abort signal through `options.signal`. An absent tally has the pallet default
 score of -1. `hasStoredTally` distinguishes absence from a stored -1.
 
-Honour vote submission needs Host proof support and is outside this package.
+`honourSubjectId` computes a subject's ID the same way the host does before it votes. A subject is one of:
+
+- `DotNs`: a product or a person by dotNS name, such as `chess.dot`. ID: `blake2b-256("honour/subject/dotns:" ++ name)`.
+- `Tag`: a word anyone can vote on, shared by every product, such as `rust`. ID: `blake2b-256("honour/subject/tag:" ++ tag)`.
+- `Item`: something that belongs to a dotNS name, a product's or a person's, by that name's own ID for it, such as item `item-8f3a` of `market.dot`. ID: `blake2b-256("honour/subject/item:" ++ scope ++ "/" ++ id)`.
+
+dotNS names are expected in the normalized form the host returns, trimmed and in lower case; a name in another form hashes to a subject without votes. On a stack with its own TLD, such as `paseo`, the host votes on a `.dot` name under that TLD, in a `DotNs` subject and in an item's `scope` alike, so pass `chess.paseo` there, not `chess.dot`. The host refuses a name under any other TLD. `STACK_TLDS` from `@parity/product-sdk-descriptors/stacks` gives the TLD of each environment. A tag must be 1 to 128 bytes of `a-z`, `0-9`, `-`, `_`, and an item ID 1 to 128 bytes of `a-z`, `0-9`, `-`, `.`, `_`, `/`. Other tags and item IDs are not normalized: `honourSubjectId` fails with `ReputationInputError`, as the host does not vote on them.
+
+```ts
+import { honourSubjectId, readHonourTallies, type SubjectId } from "@parity/product-sdk-reputation";
+import { asProductId } from "@parity/product-sdk-host";
+
+const subjects = [
+    { tag: "DotNs", value: asProductId("chess.dot") },
+    { tag: "Item", value: { scope: asProductId("market.dot"), id: "item-8f3a" } },
+    { tag: "Tag", value: "rust" },
+] as const;
+const ids: SubjectId[] = [];
+for (const subject of subjects) {
+    const id = honourSubjectId(subject);
+    if (!id.ok) throw id.error;
+    ids.push(id.value);
+}
+const tallies = await readHonourTallies(peopleChain, ids);
+if (!tallies.ok) throw tallies.error;
+```
+
+`readHonourTallies` reads up to `MAX_HONOUR_TALLY_READ_IDS` (1000) subjects at one block in one storage request, through `individuality.query.Honour.Tally.getValues`, and returns them in the requested order. Votes are cast and cleared through the host's `honour.vote` and `honour.clear` calls, not this package.
 Attestation reads do not prove the author's personhood. The package does not
 provide a global vote history or a combined profile view.
 

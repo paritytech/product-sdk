@@ -1,5 +1,35 @@
 # @parity/product-sdk-pocket-card-example
 
+## 0.0.19
+
+### Patch Changes
+
+- Updated dependencies [e686f3f]
+  - @parity/product-sdk-host@0.36.0
+  - @parity/product-sdk-react-renderer@0.11.0
+  - @parity/product-sdk-renderer@0.14.0
+
+## 0.0.18
+
+### Patch Changes
+
+- Updated dependencies [73fbe82]
+- Updated dependencies [73fbe82]
+  - @parity/product-sdk-host@0.35.0
+  - @parity/product-sdk-react-renderer@0.10.0
+  - @parity/product-sdk-renderer@0.13.0
+
+## 0.0.17
+
+### Patch Changes
+
+- Updated dependencies [705abbd]
+- Updated dependencies [705abbd]
+- Updated dependencies [705abbd]
+  - @parity/product-sdk-host@0.34.0
+  - @parity/product-sdk-react-renderer@0.9.0
+  - @parity/product-sdk-renderer@0.12.0
+
 ## 0.0.16
 
 ### Patch Changes

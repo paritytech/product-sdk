@@ -3,6 +3,7 @@ node_modules/
 
 # Build outputs
 dist/
+product-sdk/packages/descriptors/stacks/generated/
 *.tsbuildinfo
 
 # IDE

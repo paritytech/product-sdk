@@ -5,8 +5,7 @@
  *
  * Pick the entry point that fits how much you want to wire up yourself:
  * `getChainAPI` is the zero-config path with built-in descriptors
- * (Paseo, previewnet, and the Paseo-testnet devnet are live today; Polkadot and Kusama are
- * reserved but not yet enabled), and
+ * (Polkadot, Paseo, previewnet, and the Paseo-testnet devnet), and
  * `createChainClient` is the bring-your-own-descriptors path for custom or
  * pre-release chains.
  *
@@ -23,7 +22,7 @@ export { createChainClient, destroyAll, getClient, isConnected } from "./clients
 
 // Preset environments — zero-config path with built-in descriptors
 export { getChainAPI } from "./presets.js";
-export type { Environment, PresetChains } from "./presets.js";
+export type { AnyPresetClient, Environment, PresetChains } from "./presets.js";
 
 // Types
 export type { ChainClient, ChainClientConfig, ChainEntry } from "./types.js";

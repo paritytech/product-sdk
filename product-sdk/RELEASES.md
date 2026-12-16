@@ -1,25 +1,18 @@
 # Releases
 
-This project uses [changesets](https://github.com/changesets/changesets) for
-versioning and publishing. The release workflow at
-[`.github/workflows/product-sdk-release.yml`](../.github/workflows/product-sdk-release.yml)
-runs on every push to `main` and publishes whenever it finds at least one
-changeset file under `.changeset/`.
+This project uses [changesets](https://github.com/changesets/changesets) for versioning and publishing. A bot opens and updates a Version Packages PR with the next release's versions and changelogs, and [`.github/workflows/product-sdk-release.yml`](../.github/workflows/product-sdk-release.yml) publishes the commit that merging it creates, only if polkadot-pop-e2e's release gate passed on the PR's last commit.
 
 ## TL;DR
 
-1. Author your changeset on a feature branch — park it in
-   [`pending-changesets/`](./pending-changesets/) and leave it there.
-   Your PR never moves it into `.changeset/`; CI rejects that.
-2. A separate `chore(release):` PR promotes the changesets that are
-   ready into `.changeset/` and cuts the release wave.
-3. Merging that release PR to `main` is what triggers publishing.
+1. Add a changeset to `.changeset/` in the PR that makes the change (`pnpm changeset`).
+2. Once that PR merges, a bot adds it to the `chore(release): version packages` PR, which shows the versions and changelog entries the next release publishes.
+3. The release gate runs on that PR. Merge it after the gate passes; merging it publishes the release.
 
 ## When does a PR need a changeset?
 
-**Rule of thumb:** if your PR will change the published artifact for any
-`@parity/product-sdk-*` package, it needs a changeset. If it touches
-nothing a consumer will ever install, it doesn't.
+**Rule of thumb:** if your PR will change the published artifact for any `@parity/product-sdk-*` package, it needs a changeset. If it touches nothing a consumer will ever install, it doesn't.
+
+CI enforces this: the `product-sdk: Changeset location` check runs `pnpm changeset status` and fails a PR that changes anything under `packages/` or `pnpm-workspace.yaml` without adding a changeset. A PR whose changes don't need release notes, such as test-only changes, adds an empty one with `pnpm changeset --empty`.
 
 ### Needs a changeset
 
@@ -39,14 +32,13 @@ Bump type rule:
   are pre-1.0, so most breaking changes go out as `minor`.
 - **`major`** — reserved for post-1.0 breaking changes.
 
-### Doesn't need a changeset
+### Doesn't need release notes
 
-- Test-only changes (`*.test.ts`, anything under `examples/`, anything in
-  the `if (import.meta.vitest)` block of a source file).
+These need no changeset, or an empty one (`pnpm changeset --empty`) when the PR changes files under `packages/`:
+
+- Test-only changes (`*.test.ts`, anything in the `if (import.meta.vitest)` block of a source file) and changes under `examples/`.
 - CI workflow / GitHub Action changes under `.github/`.
-- Docs that don't ship: anything in `local-docs/`, `pending-changesets/`,
-  `RELEASES.md` itself, root-level `*.md` files not bundled into a
-  package.
+- Docs that don't ship: anything in `local-docs/`, `RELEASES.md` itself, root-level `*.md` files not bundled into a package.
 - `skills/` updates (consumed by tooling, not published).
 - CHANGELOG-only edits to correct an already-published entry (this fixes
   the historical record without bumping the version).
@@ -67,26 +59,6 @@ constituent package gets a minor bump, you must **also** explicitly list
 Otherwise the umbrella cascades only at patch level and ends up at a
 lower version than the child it re-exports. See
 [Umbrella policy](#umbrella-parityproduct-sdk-policy) below.
-
-## The two-directory pattern
-
-| Directory | Tracked by `@changesets/cli`? | Use for |
-|---|---|---|
-| `.changeset/` | **Yes** — every `.md` file (other than `README.md` and dotfiles) is consumed on the next release | Changesets ready to publish on the next merge to `main` |
-| `pending-changesets/` | No — sibling directory, invisible to the CLI | Changesets parked while the underlying PR is still in review or pending dependency work |
-
-Put differently: anything under `.changeset/` will go out on the next
-release. If you authored a changeset on a feature branch but the PR
-is still iterating, parking it under `.changeset/` means an unrelated
-merge could ship your unfinished work. Stage it in
-`pending-changesets/` instead and leave it there. The release PR
-promotes it. This is enforced by the `product-sdk: Changeset location`
-CI check, which fails any PR that adds a file to `.changeset/` unless
-the same PR moves it out of `pending-changesets/`.
-
-See [`pending-changesets/README.md`](./pending-changesets/README.md)
-for the details — including why we can't nest a subdirectory under
-`.changeset/` (the CLI parses subdirs as legacy v1 changesets).
 
 ## Authoring a changeset
 
@@ -123,8 +95,7 @@ used names like:
 - `host-request-resource-allocation.md`
 - `terminal-papi-native-signer.md`
 
-Rename and move to `pending-changesets/` (while in progress) or leave
-in `.changeset/` (when ready to release).
+Rename it and commit it directly under `.changeset/`. Don't put it in a subdirectory: the CLI reads one as a legacy v1 changeset, which breaks the next release. The `product-sdk: Changeset location` check rejects one.
 
 ### Umbrella `@parity/product-sdk` policy
 
@@ -147,31 +118,13 @@ Example changeset header:
 ---
 ```
 
-## Promoting a pending changeset
-
-This happens in a dedicated release PR, titled `chore(release): <version>`,
-not in the PR that closes the underlying work. Open that PR from a branch
-off `main` and move every changeset that is ready to ship:
-
-```bash
-git mv pending-changesets/<name>.md .changeset/<name>.md
-```
-
-Keep the filename identical. The CI check matches the file leaving
-`pending-changesets/` against the file arriving in `.changeset/` by name,
-so renaming it during the move fails the check.
-
-Commit the moves. Merging the release PR to `main` triggers publishing.
-
 ## Previewing what the next release will do
 
 ```bash
 pnpm changeset status
 ```
 
-Lists every package that will get bumped, at what level, including
-transitive-dependency cascades. Run this before merging anything into
-`.changeset/` so you can sanity-check the wave.
+Lists every package that will get bumped, at what level, including transitive-dependency cascades. Run it on your branch to sanity-check the wave; the Version Packages PR shows the same for everything merged so far.
 
 Example output:
 
@@ -186,21 +139,43 @@ Packages to be bumped at minor:
   - @parity/product-sdk-contracts
 ```
 
-## What happens on push to main
+## Dev cuts of a PR
 
-The release workflow:
+`product-sdk-dev-publish.yml` publishes a PR's unmerged packages as `<next version>-dev.<pr>.<iteration>` under the `dev` npm tag, so `npm install` never picks them up. It builds the PR merged into `main` with every changeset in `.changeset/` applied. A cut starts when:
 
-1. Runs `pnpm changeset version` — consumes every `.md` under
-   `.changeset/`, bumps versions in each affected `package.json`,
-   appends entries to each `CHANGELOG.md`, deletes the consumed
-   changeset files.
-2. Commits the version bumps as `chore: version packages`.
-3. Builds every publishable package (`pnpm build`).
-4. Creates per-package git tags (`@parity/product-sdk@0.5.0`, etc.).
-5. Hands off to `paritytech/npm_publish_automation` to publish to npm.
+- the PR gets a `dev-publish-<iteration>` label, `dev-publish-0` for the first cut;
+- someone runs "product-sdk: Dev publish" from the Actions tab with the PR number and an iteration;
+- a PR that closes a `runtime-break` issue (its title starts with `runtime-break`, or it has that label) is opened, reopened or pushed to. These cuts are versioned `<next version>-push.<pr>.<run number>`.
 
-If `.changeset/` is empty (after `README.md` is excluded), nothing
-happens — no version bumps, no tags, no publish.
+Every cut of a PR that closes a `runtime-break` issue updates one comment on the issue, listing the versions and the `product_sdk` line for the runtime team's gate run.
+
+When a cut publishes a package that polkadot-pop-e2e's chain-tests install, it then runs [polkadot-pop-e2e's release gate](https://github.com/paritytech/polkadot-pop-e2e#the-release-gate) on the packages it built, against the live previewnet and paseo-next-v2 runtimes. The gate reports in the run without failing it.
+
+## Release gate on a PR
+
+`product-sdk-pr-gate.yml` runs [polkadot-pop-e2e's release gate](https://github.com/paritytech/polkadot-pop-e2e#the-release-gate) on a PR's packages without publishing anything, against the live previewnet and paseo-next-v2 runtimes. The gate installs the PR's package tarballs in place of the npm versions.
+
+On the Version Packages PR it runs on every push, on the PR's last commit, and the `product-sdk: Release PR gate` check fails when the gate does. A new push cancels the gate still running on the previous one.
+
+Any other PR gets the gate when it gets the `release-gate` label, or when someone runs "product-sdk: Release gate on a PR" from the Actions tab with the PR number. These runs build the PR merged into `main`, and only report. PRs from forks are not gated.
+
+## How a release goes out
+
+On every push to `main` that changes `product-sdk/`, `product-sdk-version-packages.yml` runs [changesets/action](https://github.com/changesets/action). While `.changeset/` contains changesets, it opens one PR from `changeset-release/main`, titled `chore(release): version packages`, and updates it on each run: `main` with `pnpm version-packages` applied, which runs `pnpm changeset version` and `pnpm format`. That bumps versions in each affected `package.json`, appends entries to each `CHANGELOG.md` and deletes the consumed changesets.
+
+That PR is the release. Merge it once its `product-sdk: Release PR gate` check passed on its last commit. `product-sdk-release.yml` then publishes the merge commit, after it checks that:
+
+- its `product-sdk/` is the same as in the PR's last commit, the one the gate tested;
+- `product-sdk: Release PR gate` passed on that commit.
+
+It packs every package, tags each version npm doesn't have yet (`@parity/product-sdk@0.5.0`, etc.) at the merge commit, and hands the tarballs to `paritytech/npm_publish_automation`, which publishes the versions npm doesn't have. The release doesn't commit anything to `main`.
+
+When a check fails, the run fails without publishing anything:
+
+- If the gate hadn't passed when the PR merged, rerun the gate on the PR, then rerun the release run.
+- If `product-sdk/` changed on `main` before the bot updated the PR, run "product-sdk: Release" from the Actions tab on `main`. It runs the release gate on `main`'s packages and publishes them once the gate passes.
+
+A rerun after npm_publish_automation failed publishes only the versions npm still doesn't have.
 
 ## Authoring a GitHub release description
 
@@ -219,14 +194,12 @@ template — match their structure for consistency.
 
 ## Notes
 
-- **No changeset = no release.** See [When does a PR need a
-  changeset?](#when-does-a-pr-need-a-changeset) above. PRs that don't
-  ship a changeset don't fire the release workflow.
+- **No changeset = no release.** See [When does a PR need a changeset?](#when-does-a-pr-need-a-changeset) above. A PR without a changeset doesn't add anything to the Version Packages PR.
 - **Multiple changesets accumulate across PRs.** Each one runs through
   `pnpm changeset version` together at release time. Don't try to
   pre-merge or combine them on disk — the tool handles aggregation.
 - **Highest bump type wins per package.** If two changesets both list
   `@parity/product-sdk-foo` (one `patch`, one `minor`), the resulting
   bump is `minor`.
-- **Pre-release tags aren't currently used.** Every push to `main` with
-  a changeset publishes a stable version.
+- **Prereleases only go out under the `dev` tag.** `latest` only ever points at a stable version.
+- **Examples and `scripts/bench-consumer` aren't versioned.** They aren't published, so `changeset version` leaves them alone and a change to them doesn't need a changeset.

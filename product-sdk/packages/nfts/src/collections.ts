@@ -1525,7 +1525,7 @@ if (import.meta.vitest) {
         });
 
         test("a network without a list offers nothing", () => {
-            for (const network of ["devnet", "polkadot", "kusama", "nowhere"]) {
+            for (const network of ["devnet", "polkadot", "nowhere"]) {
                 expect(getApprovedCollections(network)).toEqual([]);
             }
         });

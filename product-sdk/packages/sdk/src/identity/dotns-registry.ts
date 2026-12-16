@@ -1,9 +1,9 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 /**
- * DotNS registry reads and writes.
+ * dotNS registry reads and writes.
  *
- * DotNS is an ENS-style system on Asset Hub: a `DotnsRegistry` maps a node
+ * dotNS is an ENS-style system on Asset Hub: a `DotnsRegistry` maps a node
  * (namehash) to a resolver + owner, a `DotnsResolver` maps a node to an
  * address, and a `DotnsReverseResolver` maps an account back to its name. All
  * are Revive contracts, reached via `@parity/product-sdk-contracts`'
@@ -12,8 +12,8 @@
  *
  * **Names are rooted at the network's TLD, which is per deployment.** It is
  * fixed when `DotnsProtocolRegistry.initialize` runs, has no setter, and is
- * published as `tld()`. `.paseo` on Paseo Asset Hub Next V2, `.test` on
- * Previewnet, and operators can choose others. Every entry point that hashes a
+ * published as `tld()`. `.dot` on Polkadot and devnet, `.paseo` on Paseo Asset
+ * Hub Next V2, `.testnet` on previewnet, and operators can choose others. Every entry point that hashes a
  * name therefore asks the chain first, through {@link resolveTld}, and callers
  * can supply `opts.tld` to skip the read. Hashing under the wrong root returns a
  * node the chain never wrote to, so the failure looks exactly like an
@@ -27,9 +27,10 @@
  * product name.
  *
  * A rule this module holds to throughout: **a failed read must never become a
- * plausible value.** The one deliberate exception is documented on
+ * plausible value.** The two deliberate exceptions are documented on
  * {@link resolveTld}, where a missing getter identifies a deployment whose TLD
- * could only have been `.dot`.
+ * could only have been `.dot`, and on `grantLeavesNameOpen`, where a missing
+ * `granteeOfNode` identifies a release without grants.
  *
  * Reads (`resolveDotNs` / `reverseDotNs` / `isDotNsAvailable`) query chain.
  * Writes return prepared calls the caller submits with their own signer:
@@ -47,6 +48,7 @@ import { ss58ToH160 } from "@parity/product-sdk-address";
 import { createLogger } from "@parity/product-sdk-logger";
 import type { SS58String } from "polkadot-api";
 import {
+    DOTNS_NAME_WHITELIST_ABI,
     DOTNS_POP_RULES_ABI,
     DOTNS_PROTOCOL_REGISTRY_ABI,
     DOTNS_REGISTRAR_CONTROLLER_ABI,
@@ -59,10 +61,13 @@ import {
 } from "./dotns-abis.js";
 import { DotNsError } from "./dotns-errors.js";
 import {
+    DOTNS_NAME_WHITELIST_KEY,
+    type DotNsAddresses,
     type DotNsGatewayQueryApi,
     type RuntimeCache,
     cachedPerRuntime,
     contractOf,
+    isRevert,
     isZero,
     readOrigin,
     resolveDotNsAddresses,
@@ -83,9 +88,9 @@ const log = createLogger("identity:dotns");
 
 type HexString = `0x${string}`;
 
-/** Shared inputs for a DotNS registry call. */
+/** Shared inputs for a dotNS registry call. */
 export interface DotNsClientOptions {
-    /** A contract runtime for the chain hosting DotNS (Asset Hub). */
+    /** A contract runtime for the chain hosting dotNS (Asset Hub). */
     runtime: ContractRuntime;
     /**
      * SS58 account that will submit the prepared calls.
@@ -98,29 +103,37 @@ export interface DotNsClientOptions {
      * from it; convert with `h160ToSs58` from `@parity/product-sdk-address`.
      */
     origin?: SS58String;
-    /** `DotnsRegistry` address. Defaults to the deployed set, which is the same on every network. */
+    /** `DotnsRegistry` address. Defaults to the one of the address source. */
     registryAddress?: HexString;
-    /** `DotnsReverseResolver` address. Defaults to the deployed set. */
+    /** `DotnsReverseResolver` address. Defaults to the one of the address source. */
     reverseResolverAddress?: HexString;
-    /** `DotnsResolver` address (writes: setDotNsRecord). Defaults to Paseo AH. */
+    /** `DotnsResolver` address (writes: setDotNsRecord). Defaults to the one of the address source. */
     resolverAddress?: HexString;
-    /** `DotnsRegistrarController` address (registration). Defaults to Paseo AH. */
+    /**
+     * `DotnsContentResolver` address, the resolver holding text records. Not
+     * pinned: by default it is read from the protocol registry once per runtime
+     * (see `resolveDotNsContentResolver`). Supply it to skip that read.
+     */
+    contentResolverAddress?: HexString;
+    /** `DotnsRegistrarController` address (registration). Defaults to the one of the address source. */
     registrarControllerAddress?: HexString;
-    /** `PopRules` address (registration price). Defaults to Paseo AH. */
+    /** `PopRules` address (registration price). Defaults to the one of the address source. */
     popRulesAddress?: HexString;
     /**
      * `DotnsProtocolRegistry` address, the contract holding this network's TLD.
-     * Defaults to Paseo AH — and the address is the same on every network, since
-     * the whole set is CREATE3-deterministic.
+     * Defaults to the one of the address source.
      */
     protocolRegistryAddress?: HexString;
     /**
      * Where the addresses come from. `"pinned"` (the default) uses the
-     * {@link DOTNS_ADDRESSES} table; `"discovered"` walks the gateway on the
-     * chain `runtime` points at, so nothing is trusted from this bundle.
+     * {@link DOTNS_ADDRESSES} set of the network whose Asset Hub `runtime` is
+     * connected to, found by its genesis hash, and fails with `UnknownNetwork`
+     * on any other chain; `"discovered"` walks the gateway on the chain
+     * `runtime` points at, so nothing is trusted from this bundle.
      *
-     * Pinned is the default because the table is currently correct and a walk
-     * costs four round trips on the first call. Discovery is the honest choice
+     * Pinned is the default because it costs one genesis read per runtime,
+     * where a walk costs three round trips on the first call, or five on a network
+     * whose pallet still stores a dispatcher. Discovery is the honest choice
      * once a deployment has moved, and its trust root is
      * `DotnsGateway.DispatcherAddress` — a governance-set value on the chain the
      * caller already trusts for every name read. Per-field address overrides win
@@ -158,13 +171,41 @@ export interface DotNsClientOptions {
     tld?: DotNsTld;
 }
 
+/**
+ * The origin a write runs as, and its H160: the `msg.sender` pallet-revive
+ * derives from it, which an authorization check compares against. Every dotNS
+ * write is owner-gated, so a missing origin is `MissingOrigin` rather than a
+ * dry-run from the fallback account that reverts and reads as a contract
+ * problem, and one `ss58ToH160` cannot decode is `InvalidOrigin` rather than
+ * a throw out of a function that promises a `Result`. `fn` names the caller
+ * in the message.
+ *
+ * @internal Shared by the identity and profile writes; not on the barrel.
+ */
+export function requireWriteOrigin(
+    opts: DotNsClientOptions,
+    fn: string,
+): Result<{ origin: SS58String; h160: HexString }, DotNsError> {
+    const origin = opts.origin;
+    if (!origin) return err(new DotNsError("MissingOrigin", `${fn} needs opts.origin (SS58)`));
+    try {
+        return ok({ origin, h160: ss58ToH160(origin) });
+    } catch (cause) {
+        return err(
+            new DotNsError("InvalidOrigin", `opts.origin is not a valid SS58 address: ${origin}`, {
+                cause,
+            }),
+        );
+    }
+}
+
 /** Arguments for {@link prepareDotNsRegistration}. */
 export interface RegisterDotNsArgs {
     /** The name to register, e.g. `"alice.paseo"` — or the bare label `"alice"`. */
     name: string;
     /**
      * The account that will own the registered name: an H160, `0x` and 20
-     * bytes. Not SS58 — DotNS is a set of Revive contracts, and the registrar
+     * bytes. Not SS58 — dotNS is a set of Revive contracts, and the registrar
      * takes the owner as an ABI `address`. Convert with `ss58ToH160` from
      * `@parity/product-sdk-address` if you hold a Substrate-shaped address.
      *
@@ -175,6 +216,14 @@ export interface RegisterDotNsArgs {
     owner: string;
     /** Reserved-name registration (default `false`). */
     reserved?: boolean;
+    /**
+     * The most `register` may charge, in wei, the unit the contracts price in
+     * (18 decimals, whatever the chain's native token has). It is bound into
+     * the commitment, so it cannot change between the two transactions.
+     * Defaults to the price quoted when the registration is prepared. A value
+     * below that price fails with `PriceExceedsMax`.
+     */
+    maxPrice?: bigint;
 }
 
 /** Arguments for {@link setDotNsRecord}. */
@@ -204,15 +253,6 @@ export interface SetRecordArgs {
  */
 const tldCache: RuntimeCache<DotNsTld> = new WeakMap();
 
-/** A revert: the contract ran and refused, as opposed to a dispatch failure. */
-function isRevert(value: unknown): boolean {
-    return (
-        typeof value === "object" &&
-        value !== null &&
-        (value as { type?: unknown }).type === "ContractRevertedWithPayload"
-    );
-}
-
 /** An empty-payload revert: the contract ran and refused, telling us nothing. */
 function isEmptyRevert(value: unknown): boolean {
     return isRevert(value) && (value as { data?: unknown }).data === "0x";
@@ -236,7 +276,7 @@ function isEmptyRevert(value: unknown): boolean {
  *     compile-time constant and `.dot` was the only value it could hold, so
  *     this is the one case where the fallback is provably right rather than
  *     merely plausible. No live deployment is known to still take this
- *     branch: Previewnet was cited for it, but reports `.test`;
+ *     branch;
  *   - anything else → `err`. A dispatch failure, a revert carrying a reason, an
  *     undecodable answer, or a TLD we cannot use.
  *
@@ -281,7 +321,7 @@ async function readTld(
         if (!suffixRes.success) {
             if (isEmptyRevert(suffixRes.value)) {
                 log.warn(
-                    "DotNS protocol registry has no tld() getter; treating this as a " +
+                    "dotNS protocol registry has no tld() getter; treating this as a " +
                         "pre-b4096968 deployment, whose TLD was the compile-time .dot",
                     { protocolRegistry: address },
                 );
@@ -326,7 +366,7 @@ async function readTld(
         log.debug("resolveTld", { protocolRegistry: address, suffix: tld.suffix, node: tld.node });
         return ok(tld);
     } catch (cause) {
-        return err(new DotNsError("RegistryCall", "DotNS TLD read failed", { cause }));
+        return err(new DotNsError("RegistryCall", "dotNS TLD read failed", { cause }));
     }
 }
 
@@ -344,10 +384,10 @@ function nameError(input: string, normalized: string, tld: DotNsTld): DotNsError
     if (!normalized.endsWith(tld.suffix)) {
         return new DotNsError(
             "TldMismatch",
-            `DotNS name "${input}" is not on this deployment, which uses "${tld.suffix}"`,
+            `dotNS name "${input}" is not on this deployment, which uses "${tld.suffix}"`,
         );
     }
-    return new DotNsError("InvalidName", `Invalid DotNS name: "${input}"`);
+    return new DotNsError("InvalidName", `Invalid dotNS name: "${input}"`);
 }
 
 /** Whether a value is a readable 32-byte node, and so usable as a cross-check. */
@@ -361,7 +401,7 @@ function sameNode(a: string, b: string): boolean {
 }
 
 /**
- * Resolve a DotNS name. `expiresAt` is omitted (no on-chain expiry here).
+ * Resolve a dotNS name. `expiresAt` is omitted (no on-chain expiry here).
  *
  * Three outcomes, because the registry's resolver pointer is configuration, not
  * proof of existence:
@@ -454,13 +494,13 @@ export async function resolveDotNs(
         return ok({ address, name: normalized, owner });
     } catch (cause) {
         return err(
-            new DotNsError("RegistryCall", `DotNS resolve failed for "${normalized}"`, { cause }),
+            new DotNsError("RegistryCall", `dotNS resolve failed for "${normalized}"`, { cause }),
         );
     }
 }
 
 /**
- * Reverse-resolve an account to its primary DotNS name.
+ * Reverse-resolve an account to its primary dotNS name.
  *
  * Single call: `reverseResolver.nameOf(account)`. `ok(null)` when no primary
  * name is set (empty string on-chain).
@@ -491,7 +531,7 @@ export async function reverseDotNs(
         return ok(name && name.length > 0 ? name : null);
     } catch (cause) {
         return err(
-            new DotNsError("RegistryCall", `DotNS reverse failed for "${address}"`, { cause }),
+            new DotNsError("RegistryCall", `dotNS reverse failed for "${address}"`, { cause }),
         );
     }
 }
@@ -499,7 +539,7 @@ export async function reverseDotNs(
 /**
  * Whether PopRules still lets someone register `label` publicly. A name with no
  * live reservation is open. Under a live reservation, the rule depends on the
- * DotNS release: up to 1.0.0 the reservation's holder may still register it, and
+ * dotNS release: up to 1.0.0 the reservation's holder may still register it, and
  * from 1.1.0 nobody may, so it is taken only through a gateway claim. PopRules'
  * quote for the holder applies the connected release's rule. On a valid label the
  * quote reverts only when the name's band is closed to sale (`_requireShortNamesOpen`:
@@ -539,7 +579,51 @@ async function reservationLeavesNameOpen(
 }
 
 /**
- * Whether a DotNS name is available to claim.
+ * Whether governance grants leave `node` open to public registration. From
+ * dotNS 2.0.1, `register` refuses a name under a live grant on the name
+ * whitelist, for every account. The whitelist of an earlier release has no
+ * `granteeOfNode` and answers with an empty revert, which means no grant
+ * applies. A deployment without a whitelist has no grants.
+ */
+async function grantLeavesNameOpen(
+    opts: DotNsClientOptions,
+    addresses: DotNsAddresses,
+    node: HexString,
+): Promise<Result<boolean, DotNsError>> {
+    const origin = readOrigin(opts);
+    const registry = contractOf(
+        opts.runtime,
+        addresses.protocolRegistry,
+        DOTNS_PROTOCOL_REGISTRY_ABI,
+    );
+    const whitelist = await registry.get.query(DOTNS_NAME_WHITELIST_KEY, { origin });
+    if (!whitelist.success) {
+        return err(
+            new DotNsError("RegistryCall", "protocolRegistry.get(nameWhitelist) call failed", {
+                cause: whitelist.value,
+            }),
+        );
+    }
+    if (isZero(whitelist.value)) return ok(true);
+
+    const grantee = await contractOf(
+        opts.runtime,
+        whitelist.value as HexString,
+        DOTNS_NAME_WHITELIST_ABI,
+    ).granteeOfNode.query(node, { origin });
+    if (!grantee.success) {
+        if (isEmptyRevert(grantee.value)) return ok(true);
+        return err(
+            new DotNsError("RegistryCall", "nameWhitelist.granteeOfNode call failed", {
+                cause: grantee.value,
+            }),
+        );
+    }
+    return ok(isZero(grantee.value));
+}
+
+/**
+ * Whether a dotNS name is available to claim.
  *
  * Separate reads, because "not minted" and "claimable" are different questions:
  *
@@ -552,6 +636,8 @@ async function reservationLeavesNameOpen(
  *     never be claimed, though the registrar still reports them as unminted.
  *   - `PopRules.isBaseNameReserved(label)`, for a name a user has reserved through
  *     the gateway: see {@link reservationLeavesNameOpen}.
+ *   - `DotnsNameWhitelist.granteeOfNode(node)`, for a name under a live
+ *     governance grant: see {@link grantLeavesNameOpen}.
  *
  * `ok(true)` means the name can be registered by someone. It does not mean the
  * caller can register it: labels of 6 to 8 characters additionally require a
@@ -610,10 +696,12 @@ export async function isDotNsAvailable(
         }
         const { requirement } = classified.value as { requirement: number; message: string };
         if (requirement === POP_STATUS.Reserved) return ok(false);
-        return await reservationLeavesNameOpen(popRules, label, origin);
+        const reservation = await reservationLeavesNameOpen(popRules, label, origin);
+        if (!reservation.ok || !reservation.value) return reservation;
+        return await grantLeavesNameOpen(opts, addrs.value, namehash(normalized, tld));
     } catch (cause) {
         return err(
-            new DotNsError("RegistryCall", `DotNS availability check failed for "${normalized}"`, {
+            new DotNsError("RegistryCall", `dotNS availability check failed for "${normalized}"`, {
                 cause,
             }),
         );
@@ -648,10 +736,9 @@ export async function setDotNsRecord(
     }
     // Both calls are owner-gated, so a dry-run from the fallback account would
     // revert and the error would look like a contract problem.
-    const origin = opts.origin;
-    if (!origin) {
-        return err(new DotNsError("MissingOrigin", "setDotNsRecord needs opts.origin (SS58)"));
-    }
+    const writer = requireWriteOrigin(opts, "setDotNsRecord");
+    if (!writer.ok) return writer;
+    const { origin } = writer.value;
     const node = namehash(normalized, tld);
     const addrs = await resolveDotNsAddresses(opts);
     if (!addrs.ok) return addrs;
@@ -698,11 +785,11 @@ export async function setDotNsRecord(
 
         return ok(calls);
     } catch (cause) {
-        return err(new DotNsError("RegistryCall", "DotNS setRecord failed", { cause }));
+        return err(new DotNsError("RegistryCall", "dotNS setRecord failed", { cause }));
     }
 }
 
-/** The prepared pieces of a DotNS registration. */
+/** The prepared pieces of a dotNS registration. */
 export interface DotNsRegistration {
     /** The random secret bound into both commit and register. */
     secret: HexString;
@@ -714,8 +801,22 @@ export interface DotNsRegistration {
     minCommitmentAge: bigint;
     /** Seconds after which the commitment expires and `register` is rejected. */
     maxCommitmentAge: bigint;
-    /** Quote at prepare time, for display. The submitted value is re-read below. */
+    /**
+     * Quote at prepare time, at {@link DotNsRegistration.pricingVersion}, in
+     * wei: the unit the contracts price in, 18 decimals whatever the chain's
+     * native token has. The register call re-reads it at that same version and
+     * attaches the plancks that cover it.
+     */
     price: bigint;
+    /** The most `register` may charge, in wei, as bound into the commitment. */
+    maxPrice: bigint;
+    /**
+     * The pricing version bound into the commitment. `commit` stamps the
+     * version current when it lands, and `register` reverts if the two differ,
+     * so a pricing change before `commitCall` lands means preparing again:
+     * `prepareRegisterCall` then fails with `PricingVersionChanged`.
+     */
+    pricingVersion: bigint;
     /**
      * Build the register call, once `minCommitmentAge` has elapsed.
      *
@@ -727,21 +828,28 @@ export interface DotNsRegistration {
     prepareRegisterCall: () => Promise<Result<BatchableCall, DotNsError>>;
 }
 
-/** What `register` will charge, and whether it will accept the owner at all. */
+/**
+ * What `register` will charge for a commitment stamped with `pricingVersion`,
+ * and whether it will accept the owner at all.
+ */
 async function quoteRegistration(
     popRules: ReturnType<typeof contractOf>,
     label: string,
     owner: string,
-    payer: string,
+    pricingVersion: bigint,
     origin: SS58String,
 ): Promise<Result<bigint, DotNsError>> {
     // `price(label)` is not what register charges: it skips every eligibility
     // rule and ignores the owner. The owner-aware variant reports the same
-    // classification register applies, without reverting on it.
-    const quote = await popRules.priceWithoutCheck.query(label, owner, { origin });
+    // classification register applies, without reverting on it. Register
+    // charges this price, at the commitment's pricing version, whether the
+    // owner or another account pays.
+    const quote = await popRules.priceWithoutCheckAtVersion.query(label, owner, pricingVersion, {
+        origin,
+    });
     if (!quote.success) {
         return err(
-            new DotNsError("RegistryCall", "PopRules.priceWithoutCheck failed", {
+            new DotNsError("RegistryCall", "PopRules.priceWithoutCheckAtVersion failed", {
                 cause: quote.value,
             }),
         );
@@ -763,25 +871,52 @@ async function quoteRegistration(
             ),
         );
     }
+    return ok(BigInt(price));
+}
 
-    // Cross-payer registrations add a friction floor; register charges the
-    // larger of the two.
-    if (sameAddress(payer, owner)) return ok(BigInt(price));
-    const floor = await popRules.transferFloor.query(label, payer, owner, { origin });
-    if (!floor.success) {
-        return err(
-            new DotNsError("RegistryCall", "PopRules.transferFloor failed", {
-                cause: floor.value,
-            }),
-        );
-    }
-    const friction = BigInt(floor.value as string | number | bigint);
-    const base = BigInt(price);
-    return ok(base > friction ? base : friction);
+/** Reads the pallet-revive constant. Structural because `ContractRuntime` does not declare it. */
+type NativeToEthRatioApi = {
+    constants: { Revive: { NativeToEthRatio: () => Promise<number | bigint> } };
+};
+
+const nativeToEthRatioCache: RuntimeCache<bigint> = new WeakMap();
+const NATIVE_TO_ETH_RATIO_KEY = "nativeToEthRatio";
+
+/**
+ * How many wei one planck of the chain's native token is worth to a contract:
+ * pallet-revive's `NativeToEthRatio`. The contracts quote in wei, and a call's
+ * attached value is in plancks, which the pallet multiplies by this ratio.
+ */
+function nativeToEthRatio(runtime: ContractRuntime): Promise<Result<bigint, DotNsError>> {
+    return cachedPerRuntime(nativeToEthRatioCache, runtime, NATIVE_TO_ETH_RATIO_KEY, async () => {
+        const unreadable = (detail: string, cause?: unknown) =>
+            err(new DotNsError("RegistryCall", `Revive.NativeToEthRatio ${detail}`, { cause }));
+        try {
+            const read = (runtime.api as unknown as Partial<NativeToEthRatioApi>).constants?.Revive
+                ?.NativeToEthRatio;
+            if (typeof read !== "function") return unreadable("is not readable on this runtime");
+            const ratio = BigInt(await read());
+            return ratio > 0n ? ok(ratio) : unreadable(`is ${ratio}`);
+        } catch (cause) {
+            return unreadable("read failed", cause);
+        }
+    });
+}
+
+/** The fewest plancks whose value to a contract covers `wei`. */
+function plancksCovering(wei: bigint, ratio: bigint): bigint {
+    return (wei + ratio - 1n) / ratio;
+}
+
+function priceExceedsMax(label: string, price: bigint, maxPrice: bigint): DotNsError {
+    return new DotNsError(
+        "PriceExceedsMax",
+        `"${label}" costs ${price}, above the registration's maxPrice of ${maxPrice}`,
+    );
 }
 
 /**
- * Prepare a DotNS registration: the commit call, the shared secret, the timing
+ * Prepare a dotNS registration: the commit call, the shared secret, the timing
  * window, and a thunk that builds the register call afterwards.
  *
  *   1. submit `commitCall`
@@ -789,8 +924,9 @@ async function quoteRegistration(
  *   3. `await prepareRegisterCall()`, then submit what it returns
  *
  * Eligibility is checked here, before the caller pays for the commit: a
- * governance-reserved label, or an owner below the tier the label requires,
- * fails now rather than on the second transaction.
+ * governance-reserved label, a name under a live governance grant, an owner
+ * below the tier the label requires, or a `maxPrice` below the price, fails
+ * now rather than on the second transaction.
  */
 export async function prepareDotNsRegistration(
     args: RegisterDotNsArgs,
@@ -803,12 +939,9 @@ export async function prepareDotNsRegistration(
     if (!isValidDotNsName(normalized, tld.suffix)) {
         return err(nameError(args.name, normalized, tld));
     }
-    const origin = opts.origin;
-    if (!origin) {
-        return err(
-            new DotNsError("MissingOrigin", "prepareDotNsRegistration needs opts.origin (SS58)"),
-        );
-    }
+    const writer = requireWriteOrigin(opts, "prepareDotNsRegistration");
+    if (!writer.ok) return writer;
+    const { origin } = writer.value;
     // The registrar takes the bare label, without the TLD suffix.
     const label = stripSuffix(normalized, tld.suffix);
     const addrs = await resolveDotNsAddresses(opts);
@@ -816,22 +949,6 @@ export async function prepareDotNsRegistration(
     const controllerAddr = addrs.value.registrarController;
     const popRulesAddr = addrs.value.popRules;
     const secret = `0x${bytesToHex(randomBytes(32))}` as HexString;
-    const registration = { label, owner: args.owner, secret, reserved: args.reserved ?? false };
-    // register compares msg.sender against the owner; msg.sender is derived
-    // from the SS58 origin, so derive it the same way to predict the branch.
-    // ss58ToH160 throws on an undecodable address, and this sits outside the
-    // try below, so guard it here rather than letting it escape the Result.
-    let payer: HexString;
-    try {
-        payer = ss58ToH160(origin);
-    } catch (cause) {
-        return err(
-            new DotNsError("InvalidOrigin", `opts.origin is not a valid SS58 address: ${origin}`, {
-                cause,
-            }),
-        );
-    }
-
     try {
         const controller = contractOf(
             opts.runtime,
@@ -840,10 +957,24 @@ export async function prepareDotNsRegistration(
         );
         const popRules = contractOf(opts.runtime, popRulesAddr as HexString, DOTNS_POP_RULES_ABI);
 
-        const [commitmentRes, availableRes, quote, minRes, maxRes] = await Promise.all([
-            controller.makeCommitment.query(registration, { origin }),
+        // Read first: the quote must be for the version the commitment binds.
+        const versionRes = await popRules.pricingVersion.query({ origin });
+        if (!versionRes.success) {
+            return err(
+                new DotNsError("RegistryCall", "PopRules.pricingVersion call failed", {
+                    cause: versionRes.value,
+                }),
+            );
+        }
+        const pricingVersion = BigInt(versionRes.value as string | number | bigint);
+        // Read before the commit: without it the register call cannot be built.
+        const ratio = await nativeToEthRatio(opts.runtime);
+        if (!ratio.ok) return ratio;
+
+        const [availableRes, quote, grant, minRes, maxRes] = await Promise.all([
             controller.available.query(label, { origin }),
-            quoteRegistration(popRules, label, args.owner, payer, origin),
+            quoteRegistration(popRules, label, args.owner, pricingVersion, origin),
+            grantLeavesNameOpen(opts, addrs.value, namehash(normalized, tld)),
             controller.minCommitmentAge.query({ origin }),
             controller.maxCommitmentAge.query({ origin }),
         ]);
@@ -859,18 +990,35 @@ export async function prepareDotNsRegistration(
         if (availableRes.value !== true) {
             return err(new DotNsError("NameUnavailable", `"${label}" is already registered`));
         }
-        if (!commitmentRes.success) {
+        if (!grant.ok) return grant;
+        if (!grant.value) {
             return err(
-                new DotNsError("RegistryCall", "makeCommitment failed", {
-                    cause: commitmentRes.value,
-                }),
+                new DotNsError("NameReserved", `"${label}" is under a live governance grant`),
             );
         }
         if (!quote.ok) return quote;
+        const maxPrice = args.maxPrice ?? quote.value;
+        if (quote.value > maxPrice) return err(priceExceedsMax(label, quote.value, maxPrice));
         if (!minRes.success || !maxRes.success) {
             return err(
                 new DotNsError("RegistryCall", "commitment window read failed", {
                     cause: minRes.success ? maxRes.value : minRes.value,
+                }),
+            );
+        }
+        const registration = {
+            label,
+            owner: args.owner,
+            secret,
+            reserved: args.reserved ?? false,
+            maxPrice,
+            pricingVersion,
+        };
+        const commitmentRes = await controller.makeCommitment.query(registration, { origin });
+        if (!commitmentRes.success) {
+            return err(
+                new DotNsError("RegistryCall", "makeCommitment failed", {
+                    cause: commitmentRes.value,
                 }),
             );
         }
@@ -892,13 +1040,52 @@ export async function prepareDotNsRegistration(
             minCommitmentAge: BigInt(minRes.value as string | number),
             maxCommitmentAge: BigInt(maxRes.value as string | number),
             price: quote.value,
+            maxPrice,
+            pricingVersion,
             prepareRegisterCall: async () => {
-                // Re-quoted, not reused: the price and the owner's tier can both
-                // move during the mandatory wait.
-                const current = await quoteRegistration(popRules, label, args.owner, payer, origin);
+                const [landedAt, stamped] = await Promise.all([
+                    controller.commitments.query(commitment, { origin }),
+                    controller.committedPricingVersion.query(commitment, { origin }),
+                ]);
+                if (!landedAt.success || !stamped.success) {
+                    return err(
+                        new DotNsError("RegistryCall", "commitment read failed", {
+                            cause: landedAt.success ? stamped.value : landedAt.value,
+                        }),
+                    );
+                }
+                // A commitment that has not landed is left to register's own
+                // dry-run below, which names it. One that landed under another
+                // pricing version can never be registered.
+                const stampedVersion = BigInt(stamped.value as string | number | bigint);
+                const landed = BigInt(landedAt.value as string | number | bigint) !== 0n;
+                if (landed && stampedVersion !== pricingVersion) {
+                    return err(
+                        new DotNsError(
+                            "PricingVersionChanged",
+                            `"${label}" was committed under pricing version ${stampedVersion}, and the registration carries ${pricingVersion}: prepare it again`,
+                        ),
+                    );
+                }
+                // Re-quoted at the commitment's pricing version, which is what
+                // register charges. At a fixed pricing version the price depends
+                // on the label alone, so this matches the prepare-time quote. The
+                // re-quote still refuses an owner whose tier dropped or a name
+                // reserved since.
+                const current = await quoteRegistration(
+                    popRules,
+                    label,
+                    args.owner,
+                    pricingVersion,
+                    origin,
+                );
                 if (!current.ok) return current;
+                if (current.value > maxPrice) {
+                    return err(priceExceedsMax(label, current.value, maxPrice));
+                }
+                // The quote is in wei and the attached value in plancks.
                 const prep = await controller.register.prepare(registration, {
-                    value: current.value,
+                    value: plancksCovering(current.value, ratio.value),
                     origin,
                 });
                 if (!prep.ok) {
@@ -912,6 +1099,6 @@ export async function prepareDotNsRegistration(
             },
         });
     } catch (cause) {
-        return err(new DotNsError("RegistryCall", "DotNS registration prepare failed", { cause }));
+        return err(new DotNsError("RegistryCall", "dotNS registration prepare failed", { cause }));
     }
 }

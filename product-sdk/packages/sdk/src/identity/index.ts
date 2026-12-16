@@ -3,14 +3,14 @@
 /**
  * @parity/product-sdk/identity
  *
- * Identity utilities: DotNS name resolution and registry access.
+ * Identity utilities: dotNS name resolution and registry access.
  *
  * For Ring VRF aliases and proofs, use `SignerManager`'s
  * `getProductAccountAlias` and `createRingVRFProof` from
  * `@parity/product-sdk-signer`.
  */
 
-// DotNS utilities (pure helpers + People-chain username path)
+// dotNS utilities (pure helpers + People-chain username path)
 export {
     isValidDotNsName,
     isResolvableDotNsName,
@@ -21,7 +21,7 @@ export {
 } from "./dotns.js";
 export type { PeopleUsernameChain, PeopleUsernameQueryApi } from "./dotns.js";
 
-// DotNS registry reads + writes (Revive contract)
+// dotNS registry reads + writes (Revive contract)
 export {
     resolveDotNs,
     reverseDotNs,
@@ -50,9 +50,11 @@ export { POP_STATUS, DOTNS_ADDRESSES } from "./dotns-abis.js";
 
 // Where those addresses come from: the pinned table, or the gateway walk.
 export {
+    DOTNS_CONTENT_RESOLVER_KEY,
     DOTNS_REGISTRY_KEYS,
     discoverDotNsAddresses,
     resolveDotNsAddresses,
+    resolveDotNsContentResolver,
     verifyDotNsAddresses,
 } from "./dotns-addresses.js";
 export type { DotNsAddresses, DotNsGatewayQueryApi } from "./dotns-addresses.js";

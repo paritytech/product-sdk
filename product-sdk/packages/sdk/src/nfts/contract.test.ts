@@ -20,13 +20,13 @@
  * protocol level. Whether PAPI's *typing* admits the one-arg `getEntries` that
  * `NftsChain` asks for is a different question, and this is what answers it.
  *
- * **Paseo only, and that asymmetry is the point.** `devnet-asset-hub` carries
- * neither `Scarcity` nor `NftClaims`, so the negative control below is not a
- * hypothetical: it is the live state of the other supported network.
+ * The negative controls below are a paseo client with the pallets taken out,
+ * so they stay valid whatever the live networks run.
  */
 import type { getChainAPI } from "@parity/product-sdk-chain-client";
 import type { NftsChain, NftsCreditsChain, NftsInstancesChain } from "@parity/product-sdk-nfts";
 import { expect, test } from "vitest";
+import type { WithoutPallets } from "../contract-harness.js";
 
 // The false branch must be `false`, not `never`. `never` is assignable to
 // `true`, so a `never` branch would make the assertion unfalsifiable.
@@ -49,17 +49,22 @@ type PaseoSatisfiesCredits = Assert<PaseoClient extends NftsCreditsChain ? true 
 // generated from the pinned runtime.
 type PaseoSatisfiesInstances = Assert<PaseoClient extends NftsInstancesChain ? true : false>;
 
-// The negative control, and a real fact about the network rather than a
-// hypothetical: devnet Asset Hub has no `Scarcity` and no `NftClaims`. If
-// `NftsChain` ever stopped constraining, this `@ts-expect-error` would report
-// as unused and the file would fail.
-// @ts-expect-error devnet Asset Hub carries neither pallet
-type DevnetLacksPallets = Assert<DevnetClient extends NftsChain ? true : false>;
+// Devnet Asset Hub runs `Scarcity`, `NftClaims` and `ScarcityApi` too.
+type DevnetHasTheNftsContract = Assert<DevnetClient extends NftsChain ? true : false>;
+type DevnetHasTheInstancesContract = Assert<DevnetClient extends NftsInstancesChain ? true : false>;
 
-// No `Scarcity` pallet also means no `ScarcityApi`, so the instances contract
-// must refuse the devnet client the same way.
-// @ts-expect-error devnet Asset Hub has no ScarcityApi runtime API
-type DevnetLacksScarcityApi = Assert<DevnetClient extends NftsInstancesChain ? true : false>;
+// The negative controls: a paseo client with the pallets or the runtime API
+// taken out. If a contract ever stopped requiring them, its line would fail.
+type ClientWithoutScarcity = WithoutPallets<PaseoClient, "assetHub", "Scarcity">;
+type ClientWithoutNftClaims = WithoutPallets<PaseoClient, "assetHub", "NftClaims">;
+type ClientWithoutScarcityApi = WithoutPallets<PaseoClient, "assetHub", "ScarcityApi">;
+type RejectsClientWithoutScarcity = Assert<ClientWithoutScarcity extends NftsChain ? false : true>;
+type RejectsClientWithoutNftClaims = Assert<
+    ClientWithoutNftClaims extends NftsChain ? false : true
+>;
+type RejectsClientWithoutScarcityApi = Assert<
+    ClientWithoutScarcityApi extends NftsInstancesChain ? false : true
+>;
 
 test("nfts chain contract holds against the paseo descriptor", () => {
     // The assertions above are compile-time. This keeps vitest from reporting

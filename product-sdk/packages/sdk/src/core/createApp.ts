@@ -319,7 +319,7 @@ function createWalletApi(signerManager: SignerManager): WalletApi {
             // wired one up via `app.chain.connect({ ..., <name>: peopleChain })`.
             // Fall back to opening a transient connection so first-time users
             // don't have to think about chain lifecycles. The chain-client
-            // module caches by genesis fingerprint, so subsequent
+            // module keeps one client per chain, so subsequent
             // signMessageWithDotNsIdentity calls share whichever connection
             // got established first.
             const peopleClient = isConnected(args.peopleChain)
@@ -337,7 +337,7 @@ function createWalletApi(signerManager: SignerManager): WalletApi {
             ) as unknown as PeopleUsernameQueryApi;
             const owner = await resolvePeopleUsernameOwner(username, peopleApi);
             if (!owner) {
-                throw new Error(`No account owns DotNS username "${username}"`);
+                throw new Error(`No account owns dotNS username "${username}"`);
             }
 
             const publicKey = accountIdBytes(owner);
@@ -355,7 +355,7 @@ function createWalletApi(signerManager: SignerManager): WalletApi {
                 };
             } catch (cause) {
                 throw new Error(
-                    `Failed to sign with DotNS username "${username}": ${
+                    `Failed to sign with dotNS username "${username}": ${
                         cause instanceof Error ? cause.message : String(cause)
                     }`,
                     { cause },
@@ -415,7 +415,7 @@ async function getPrimaryUsername(accountsProvider: HostAccountsProvider): Promi
     );
     const username = result.primaryUsername.trim();
     if (!username) {
-        throw new Error("Host identity did not provide a primary DotNS username");
+        throw new Error("Host identity did not provide a primary dotNS username");
     }
     return username;
 }

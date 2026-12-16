@@ -6,7 +6,7 @@
             "wsUrl": "wss://bulletin-paseo.tservices.es:8443",
             "metadata": "../../.papi/metadata/devnet_bulletin.scale",
             "genesis": "0xe101f0fa4627d29a257645e02be86d80378fea1a2bf8fa6a918d150ebc760a59",
-            "codeHash": "0x919b08470811f08edef7c2d15d387182adf5b501c2a2c8486c5b829a2c78018b"
+            "codeHash": "0x51067dd79c4ee3fc9caa2e8ef8654159c391d1a57ce80a0aa97ee69376311486"
         }
     }
 }

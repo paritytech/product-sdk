@@ -1,38 +1,7 @@
 name: "product-sdk: Dev publish"
 
-# Publishes an UNRELEASED branch to npm under the `dev` dist-tag, so a consumer
-# can integrate against in-flight SDK work without waiting for a release wave.
-#
-# It is modelled on bulletin-deploy, which publishes the same way: a version
-# like `1.5.0-dev.312.0` is "the 0th dev cut of PR 312, heading for 1.5.0",
-# carried on the `dev` tag so `npm install`, which resolves `@latest`, can
-# never pick it up by accident.
-#
-# There are two ways in, because GitHub only exposes `workflow_dispatch` for
-# workflows that already live on the default branch:
-#
-#   1. Label the PR `dev-publish-<iteration>`, for example `dev-publish-0`. A
-#      `pull_request` workflow runs the file as it exists in the PR head
-#      branch, so this works while the workflow is still unmerged. Re-cut by
-#      adding `dev-publish-1`, and so on.
-#   2. Once this file is on `main`, run "product-sdk: Dev publish" from the
-#      Actions tab with pr 312 and iteration 0.
-#
-# Both paths converge on the same two values and the same guards. The label
-# carries the iteration rather than deriving one from `github.run_number`
-# because a re-run must be able to reproduce a version, not invent a new one.
-#
-# This cannot reuse product-sdk-release.yml. That workflow consumes
-# changesets, commits `chore: version packages`, tags, and publishes to
-# `@latest`. All four are wrong for a throwaway cut off a feature branch. This
-# one writes nothing back to the repository. The version bump lives only in
-# the working tree on the runner.
-#
-# It stages `pending-changesets/` because this repository parks in-flight
-# changesets there precisely so they do NOT ship on the next push to main, as
-# pending-changesets/README.md explains. A dev cut is the one moment we DO
-# want them applied, so they are copied into `.changeset/` on the runner and
-# never committed.
+# Publishes a PR's dev cut under the `dev` dist-tag and runs the release gate
+# on it. Triggers and versions: product-sdk/RELEASES.md#dev-cuts-of-a-pr
 
 on:
     workflow_dispatch:
@@ -47,222 +16,166 @@ on:
                 required: true
                 default: "0"
     pull_request:
-        types: [labeled]
+        types: [opened, synchronize, reopened, labeled]
 
 permissions:
     contents: read
 
-concurrency:
-    group: product-sdk-dev-publish-${{ github.event.pull_request.number || inputs.pr }}
-    cancel-in-progress: false
-
-defaults:
-    run:
-        working-directory: product-sdk
-
 jobs:
-    dev-publish:
-        # The same-repository check is belt and braces: a fork PR gets no
-        # secrets, so it would fail at the publish step anyway, but failing
-        # here says why.
+    cut:
+        name: Decide the dev cut
+        # A fork PR is never cut: its code would run in the job with the publish
+        # token. Dispatch is checked against the PR below.
         if: >-
             github.event_name == 'workflow_dispatch' ||
-            (startsWith(github.event.label.name, 'dev-publish-') &&
-            github.event.pull_request.head.repo.full_name == github.repository)
-        name: "Publish dev.${{ github.event.pull_request.number || inputs.pr }}"
+            github.event.pull_request.head.repo.full_name == github.repository
         runs-on: parity-default
-        timeout-minutes: 20
+        timeout-minutes: 5
         permissions:
             contents: read
+            issues: read
+            pull-requests: read
+        outputs:
+            pr: ${{ steps.cut.outputs.pr }}
+            ref: ${{ steps.cut.outputs.ref }}
+            snapshot: ${{ steps.cut.outputs.snapshot }}
+            issues: ${{ steps.cut.outputs.issues }}
         steps:
-            - name: Resolve and validate the cut
+            - name: Resolve the cut
               id: cut
-              # Overrides `defaults.run.working-directory`, which points inside
-              # the repository. This step runs BEFORE checkout so a bad input
-              # fails in seconds, and that directory does not exist yet.
-              working-directory: ${{ github.workspace }}
               env:
                   EVENT: ${{ github.event_name }}
+                  ACTION: ${{ github.event.action }}
                   INPUT_PR: ${{ inputs.pr }}
                   INPUT_ITERATION: ${{ inputs.iteration }}
                   LABEL: ${{ github.event.label.name }}
                   PR_NUMBER: ${{ github.event.pull_request.number }}
+                  # The PR merged into main at the time of the event.
+                  MERGE_SHA: ${{ github.sha }}
+                  RUN_NUMBER: ${{ github.run_number }}
+                  REPOSITORY: ${{ github.repository }}
+                  GH_TOKEN: ${{ github.token }}
               run: |
                   set -euo pipefail
+                  KIND=dev
                   if [ "$EVENT" = "workflow_dispatch" ]; then
                     PR="$INPUT_PR"
                     ITERATION="$INPUT_ITERATION"
+                    REF="refs/pull/$PR/merge"
+                  elif [ "$ACTION" = "labeled" ]; then
+                    if [[ "$LABEL" != dev-publish-* ]]; then
+                      echo "::notice::$LABEL isn't a dev-publish label, so the PR isn't cut"
+                      exit 0
+                    fi
+                    PR="$PR_NUMBER"
+                    ITERATION="${LABEL#dev-publish-}"
+                    REF="$MERGE_SHA"
                   else
                     PR="$PR_NUMBER"
-                    # `dev-publish-3` becomes 3. The job-level `if` already
-                    # required the prefix, so this only has to strip it.
-                    ITERATION="${LABEL#dev-publish-}"
+                    # A re-run has the same run number, so it reproduces the version.
+                    # `push` separates these from labeled cuts, whose iteration is picked by hand.
+                    ITERATION="$RUN_NUMBER"
+                    REF="$MERGE_SHA"
+                    KIND=push
                   fi
-                  # Both land inside an npm version string, so they are digits
-                  # only. Anything else could smuggle a second dist-tag or an
-                  # extra semver segment past the prerelease check below. On
-                  # the label path the value is whatever someone typed into a
-                  # label, so this is the only thing standing between a typo
-                  # and a malformed publish.
+                  # Both end up in an npm version, and a label is free text.
                   [[ "$PR" =~ ^[0-9]+$ ]] || { echo "::error::pr must be digits, got '$PR'"; exit 1; }
                   [[ "$ITERATION" =~ ^[0-9]+$ ]] || { echo "::error::iteration must be digits, got '$ITERATION'"; exit 1; }
-                  echo "pr=$PR" >> "$GITHUB_OUTPUT"
-                  echo "iteration=$ITERATION" >> "$GITHUB_OUTPUT"
-                  echo "::notice::Cutting dev.$PR.$ITERATION"
 
-            - name: Refuse to cut a dev release from main
-              if: github.ref == 'refs/heads/main'
-              # This also runs before checkout.
-              working-directory: ${{ github.workspace }}
-              run: |
-                  echo "::error::main publishes through product-sdk-release.yml. A dev cut is for unmerged branches."
-                  exit 1
-
-            - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
-              with:
-                  persist-credentials: false
-
-            - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093 # v6
-              with:
-                  version: 10
-
-            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-              with:
-                  node-version: "22"
-                  registry-url: "https://registry.npmjs.org"
-                  cache: "pnpm"
-                  cache-dependency-path: product-sdk/pnpm-lock.yaml
-
-            - run: pnpm install --frozen-lockfile
-
-            - name: Stage pending changesets
-              run: |
-                  set -euo pipefail
-                  shopt -s nullglob
-                  staged=0
-                  for changeset in pending-changesets/*.md; do
-                    [ "$(basename "$changeset")" = "README.md" ] && continue
-                    cp "$changeset" ".changeset/$(basename "$changeset")"
-                    staged=$((staged + 1))
-                  done
-                  if [ "$staged" -eq 0 ] && ! ls .changeset/*.md 2>/dev/null | grep -qv README.md; then
-                    echo "::error::No changesets to publish. Add one under pending-changesets/ first."
+                  request=$(jq -n --arg owner "${REPOSITORY%/*}" --arg name "${REPOSITORY#*/}" --argjson pr "$PR" '{
+                    query: "query($owner: String!, $name: String!, $pr: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { isCrossRepository closingIssuesReferences(first: 20) { nodes { number title repository { nameWithOwner } labels(first: 20) { nodes { name } } } } } } }",
+                    variables: { owner: $owner, name: $name, pr: $pr }
+                  }')
+                  pull=$(curl -fsS --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/json" -d "$request" https://api.github.com/graphql \
+                    | jq -e '.data.repository.pullRequest') || { echo "::error::PR $PR not found"; exit 1; }
+                  if [ "$(jq -r '.isCrossRepository' <<<"$pull")" != "false" ]; then
+                    echo "::error::PR $PR comes from a fork, so it is not cut"
                     exit 1
                   fi
-                  echo "::notice::Staged $staged pending changeset(s)"
+                  issues=$(jq -r --arg repository "$REPOSITORY" '.closingIssuesReferences.nodes[]
+                      | select(.repository.nameWithOwner == $repository)
+                      | select((.title | test("^runtime-break"; "i")) or any(.labels.nodes[]; .name == "runtime-break"))
+                      | .number' <<<"$pull" | paste -sd ' ' -)
 
-            - name: Record versions before the bump
-              run: |
-                  set -euo pipefail
-                  for manifest in packages/*/package.json; do
-                    private=$(jq -r '.private // false' "$manifest")
-                    [ "$private" = "true" ] && continue
-                    echo "$(jq -r '.name' "$manifest") $(jq -r '.version' "$manifest")"
-                  done > "$RUNNER_TEMP/versions-before.txt"
-
-            # `--snapshot` stamps every affected package with a prerelease
-            # built from the tag. `snapshot.useCalculatedVersion` in
-            # .changeset/config.json bases it on the version the changesets
-            # would release, so a cut sorts just below that release instead of
-            # reading as 0.0.0. The template is pinned to `{tag}` alone so the
-            # version is reproducible from the inputs. The default appends a
-            # timestamp, which would make the same PR and iteration publish two
-            # different versions.
-            - name: Version as a snapshot
-              env:
-                  PR: ${{ steps.cut.outputs.pr }}
-                  ITERATION: ${{ steps.cut.outputs.iteration }}
-              run: |
-                  set -euo pipefail
-                  pnpm changeset version \
-                    --snapshot "dev.${PR}.${ITERATION}" \
-                    --snapshot-prerelease-template '{tag}'
-
-            # A snapshot version MUST carry a prerelease segment, so semver
-            # ranges never match a dev cut.
-            #
-            # The check is scoped to what CHANGED, not to every package. A
-            # snapshot bump only touches packages the changesets name. The rest
-            # keep their released versions, and npm_publish_automation skips
-            # them because those versions are already on the registry.
-            # Asserting over all packages therefore fails on ones this cut
-            # never publishes. The property that actually has to hold is
-            # narrower: everything this cut ships is a prerelease.
-            - name: Assert everything this cut publishes is a prerelease
-              run: |
-                  set -euo pipefail
-                  fail=0
-                  changed=0
-                  for manifest in packages/*/package.json; do
-                    private=$(jq -r '.private // false' "$manifest")
-                    [ "$private" = "true" ] && continue
-                    name=$(jq -r '.name' "$manifest")
-                    version=$(jq -r '.version' "$manifest")
-                    before=$(awk -v name="$name" '$1 == name { print $2 }' "$RUNNER_TEMP/versions-before.txt")
-                    [ "$version" = "$before" ] && continue
-                    changed=$((changed + 1))
-                    case "$version" in
-                      *-dev.*) echo "::notice::$name $before -> $version" ;;
-                      *) echo "::error::$name is $version, not a dev prerelease"; fail=1 ;;
-                    esac
-                  done
-                  # A cut that bumps nothing would publish nothing and report
-                  # success, which reads as "it shipped".
-                  if [ "$changed" -eq 0 ]; then
-                    echo "::error::The snapshot bump changed no versions, so there is nothing to publish."
-                    fail=1
+                  if [ "$EVENT" = "pull_request" ] && [ "$ACTION" != "labeled" ] && [ -z "$issues" ]; then
+                    echo "::notice::PR $PR doesn't close a runtime-break issue, so it isn't cut"
+                    exit 0
                   fi
-                  [ "$fail" -eq 0 ]
+                  SNAPSHOT="$KIND.$PR.$ITERATION"
+                  {
+                    echo "pr=$PR"
+                    echo "ref=$REF"
+                    echo "snapshot=$SNAPSHOT"
+                    echo "issues=$issues"
+                  } >> "$GITHUB_OUTPUT"
+                  echo "::notice::Cutting $SNAPSHOT${issues:+ for runtime-break issue(s) $issues}"
 
-            - run: pnpm build
+    prerelease:
+        needs: cut
+        if: needs.cut.outputs.pr != ''
+        # One cut of a PR at a time. Here rather than on the workflow, where
+        # every push and label of the PR would queue behind a cut and replace a
+        # pending one.
+        concurrency:
+            group: product-sdk-dev-publish-${{ needs.cut.outputs.pr }}
+            cancel-in-progress: false
+        permissions:
+            contents: read
+        uses: ./.github/workflows/product-sdk-prerelease.yml
+        with:
+            ref: ${{ needs.cut.outputs.ref }}
+            snapshot: ${{ needs.cut.outputs.snapshot }}
+            npm_tag: dev
+        secrets:
+            NPM_PUBLISH_AUTOMATION_TOKEN: ${{ secrets.NPM_PUBLISH_AUTOMATION_TOKEN }}
 
-            # Publishing goes the same way product-sdk-release.yml sends it:
-            # pack here, upload, and hand off to paritytech/npm_publish_automation,
-            # which holds the organization NPM_TOKEN. This runner has no npm
-            # credential of its own and must not grow one.
-            - name: Pack packages
-              run: |
-                  mkdir -p artifacts
-                  for package in packages/*/; do
-                    if [ -f "$package/package.json" ]; then
-                      (cd "$package" && pnpm pack --pack-destination ../../artifacts/)
-                    fi
-                  done
+    gate:
+        needs: prerelease
+        if: needs.prerelease.outputs.gate_packages != ''
+        permissions:
+            contents: read
+        uses: ./.github/workflows/product-sdk-release-gate.yml
+        with:
+            packages: artifact:prerelease-packages
 
-            - name: Upload package artifacts
-              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-              with:
-                  name: packages
-                  path: product-sdk/artifacts/*.tgz
-
-            # `npm_tag: dev` is what keeps `@latest` untouched. Without it the
-            # automation publishes to `latest`, and npm does NOT special-case a
-            # prerelease version there. Consumers opt in explicitly with
-            # `npm install @parity/product-sdk-host@dev` or by pinning.
-            - name: Publish via npm_publish_automation under the dev tag
-              uses: octokit/request-action@02f5e7c637a73a3b12ed81015fa7fb5f11cc5d7d # v2.x
-              with:
-                  route: POST /repos/paritytech/npm_publish_automation/actions/workflows/publish.yml/dispatches
-                  ref: main
-                  inputs: '${{ format(''{{ "repo": "{0}", "run_id": "{1}", "npm_tag": "dev" }}'', github.repository, github.run_id) }}'
+    announce:
+        name: Comment the versions on the runtime-break issue
+        needs: [cut, prerelease]
+        if: needs.cut.outputs.issues != ''
+        runs-on: parity-default
+        timeout-minutes: 5
+        permissions:
+            issues: write
+        steps:
+            # One comment per PR, edited on each new cut.
+            - name: Comment on each issue
               env:
-                  GITHUB_TOKEN: ${{ secrets.NPM_PUBLISH_AUTOMATION_TOKEN }}
-
-            # These versions were DISPATCHED, not confirmed. The publish
-            # happens in npm_publish_automation, which opens an issue here on
-            # failure. A green run means the versions were handed off, not that
-            # they reached the registry.
-            - name: Report what was dispatched
+                  GH_TOKEN: ${{ github.token }}
+                  REPOSITORY: ${{ github.repository }}
+                  ISSUES: ${{ needs.cut.outputs.issues }}
+                  PR: ${{ needs.cut.outputs.pr }}
+                  PR_URL: ${{ github.server_url }}/${{ github.repository }}/pull/${{ needs.cut.outputs.pr }}
+                  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+                  PACKAGES: ${{ needs.prerelease.outputs.packages }}
+                  GATE_PACKAGES: ${{ needs.prerelease.outputs.gate_packages }}
               run: |
                   set -euo pipefail
-                  for manifest in packages/*/package.json; do
-                    private=$(jq -r '.private // false' "$manifest")
-                    [ "$private" = "true" ] && continue
-                    name=$(jq -r '.name' "$manifest")
-                    version=$(jq -r '.version' "$manifest")
-                    # Unchanged packages were skipped by npm_publish_automation.
-                    # Listing them here would claim a release that never went out.
-                    before=$(awk -v name="$name" '$1 == name { print $2 }' "$RUNNER_TEMP/versions-before.txt")
-                    [ "$version" = "$before" ] && continue
-                    echo "::notice::dispatched $name@$version"
+                  marker="<!-- product-sdk-dev-cut:pr-$PR -->"
+                  body="$marker"$'\n'"Packages built from $PR_URL, published under the \`dev\` tag:"$'\n\n'
+                  for spec in $PACKAGES; do body+="- \`$spec\`"$'\n'; done
+                  if [ -n "$GATE_PACKAGES" ]; then
+                    body+=$'\n'"To test a runtime change with these versions, pass this input to polkadot-pop-e2e's release gate:"$'\n\n'
+                    body+='```yaml'$'\n'"product_sdk: \"$GATE_PACKAGES\""$'\n''```'$'\n\n'
+                    body+="Release gate on these versions against previewnet and paseo-next-v2: $RUN_URL"
+                  fi
+                  for issue in $ISSUES; do
+                    ids=$(gh api --paginate "repos/$REPOSITORY/issues/$issue/comments" \
+                      --jq ".[] | select(.user.type == \"Bot\" and (.body | startswith(\"$marker\"))) | .id")
+                    existing="${ids%%$'\n'*}"
+                    if [ -n "$existing" ]; then
+                      gh api -X PATCH "repos/$REPOSITORY/issues/comments/$existing" -f body="$body" > /dev/null
+                    else
+                      gh api "repos/$REPOSITORY/issues/$issue/comments" -f body="$body" > /dev/null
+                    fi
+                    echo "::notice::Commented the versions on #$issue"
                   done

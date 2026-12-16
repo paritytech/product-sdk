@@ -8,22 +8,22 @@ Create a chain client for a preset environment with zero configuration.
 
 ```typescript
 // Derive the environment from the host via chain discovery
-async function getChainAPI(): Promise<ChainClient<PresetChains<"paseo">>>
+async function getChainAPI(): Promise<AnyPresetClient>
 // Or pin it explicitly
 async function getChainAPI<E extends Environment>(env: E): Promise<ChainClient<PresetChains<E>>>
 ```
 
 **Parameters:**
-- `env` - Environment name: `"paseo"`, `"devnet"`, `"polkadot"`, or `"kusama"`. Omit it to
+- `env` - Environment name: `"polkadot"`, `"paseo"`, `"previewnet"` or `"devnet"`. Omit it to
   derive the environment from the host, by matching the host's asset hub genesis hash
   against the bundled descriptors. The zero-arg form is the recommended path inside a
-  container; it is typed with the `"paseo"` shape, while the descriptors loaded at
-  runtime always follow the host.
+  container. It is typed as `AnyPresetClient`, the client of any environment, so only
+  what every environment has type-checks: a read only some networks run, such as `Game`,
+  needs an explicit environment such as `getChainAPI("paseo")`.
 
 **Returns:** A `ChainClient` with typed APIs for all chains in the environment.
 
 **Throws:**
-- If the environment is not yet available (`"paseo"` and `"devnet"` are live today).
 - `EnvironmentMismatchError` if the explicit environment is not the one the host runs.
 - `GenesisMismatchError` if a bundled descriptor's genesis hash disagrees with the host,
   for example after a testnet reset with a stale descriptor bundle.
@@ -85,6 +85,10 @@ client.bulletin.query.TransactionStorage.BytesFee.getValue();
 client.destroy();
 ```
 
+`destroy()` gives back this client's hold on each of its chains. A chain another
+`createChainClient` call also holds stays open until that client is destroyed too. Calling
+`destroy()` twice is safe.
+
 ---
 
 ## destroyAll
@@ -93,6 +97,24 @@ Destroy all active chain clients. Useful for cleanup in tests.
 
 ```typescript
 function destroyAll(): void
+```
+
+## getClient
+
+The product's shared `PolkadotClient` for a chain, looked up by its descriptor's genesis hash.
+Throws when the chain is not connected, or when the `createChainClient` call connecting it has
+not resolved yet. Don't call `.destroy()` on it: every client that uses the chain shares it.
+
+```typescript
+function getClient(descriptor: ChainDefinition): PolkadotClient
+```
+
+## isConnected
+
+Whether the product's client for a chain exists and is ready. Synchronous, no side effects.
+
+```typescript
+function isConnected(descriptor: ChainDefinition): boolean
 ```
 
 ```typescript
@@ -114,12 +136,14 @@ interface ChainClient<C extends ChainMap> {
     // Typed APIs for each chain (e.g., client.assetHub)
     [chainName: string]: TypedApi<Descriptor>;
 
-    // Raw PAPI clients for advanced use
+    // Raw PAPI clients for advanced use. Each is the product's one client for
+    // that chain, shared with every other config that uses the chain; calling
+    // `.destroy()` on it directly closes the chain for all of them.
     raw: {
         [chainName: string]: PolkadotClient;
     };
 
-    // Cleanup
+    // Release this client's hold on its chains
     destroy(): void;
 }
 ```
@@ -181,7 +205,7 @@ const existentialDeposit = client.assetHub.constants.Balances.ExistentialDeposit
 ### Environment
 
 ```typescript
-type Environment = "polkadot" | "kusama" | "paseo" | "devnet";
+type Environment = "polkadot" | "paseo" | "previewnet" | "devnet";
 ```
 
 ### ChainMap

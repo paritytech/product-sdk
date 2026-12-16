@@ -284,7 +284,7 @@ export async function authorizeAccount(
         return err(
             new ProductCloudStorageError(
                 "viaSudo: true requires the Sudo pallet, which is not available on this network. " +
-                    "On production networks (Polkadot, Kusama), authorize_account requires governance or a different mechanism.",
+                    "On production networks such as Polkadot, authorize_account requires governance or a different mechanism.",
             ),
         );
     }
@@ -800,7 +800,7 @@ if (import.meta.vitest) {
                             createSubmitAndWatch: vi.fn(),
                         }),
                     },
-                    // Sudo intentionally absent — represents production Polkadot/Kusama
+                    // Sudo intentionally absent — represents production Polkadot
                 },
             };
 

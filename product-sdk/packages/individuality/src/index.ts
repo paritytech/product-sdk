@@ -4,7 +4,7 @@
  * @parity/product-sdk-individuality — read a person's standing on the
  * individuality chain, and act as that person on it.
  *
- * Two halves. The **read** half goes in both directions: for a DotNS username or
+ * Two halves. The **read** half goes in both directions: for a dotNS username or
  * an account, what is that person's personhood state, as of one pinned finalized
  * block? And for an account, what usernames does it hold? The **write** half is
  * the transaction builders and three signers — `withAsPerson`, `withLiteAlias`
@@ -243,10 +243,30 @@ export type {
 } from "./game-decode.js";
 
 // The pinned current-game read. `players` asks about registration in the same
-// read; it needs the `Players` entry, which `GamePlayersChain` adds on top.
+// read; it needs the raw client, which `GamePlayersChain` adds on top.
 export { readCurrentGame } from "./game-read.js";
-export type { GameChain, GamePlayersChain, ReadCurrentGameOptions } from "./game-read.js";
+export type { GameChain, ReadCurrentGameOptions } from "./game-read.js";
 export type { PlayerKey } from "./player-key.js";
+
+// `Game.Players` changed shape across People runtimes, so it is read through the
+// raw client's unsafe API and decoded from either shape.
+export { toPlayerRegistrationState } from "./players.js";
+export type {
+    GamePlayersChain,
+    PlayerRegistrationState,
+    PlayersEntry,
+    RawPlayer,
+    UnsafeApiClient,
+} from "./players.js";
+
+// `Score.Participants` changed shape across People runtimes too, and is read the same
+// way. `toPersonhoodParticipant` decodes either shape.
+export type { ParticipantsEntry, ScoreParticipantsChain } from "./participants.js";
+
+// `Game.PlayDepositAmount` is gone from People runtimes built from
+// individuality-community#284 on, so the sign-up funds read it through the raw client's
+// unsafe API and report no deposit where the runtime has none.
+export type { PlayDepositChain, PlayDepositEntry } from "./play-deposit.js";
 
 // Best-block subscriptions over the same decoders as the pinned reads, for a UI that
 // follows the game live. Each returns its stop function and reports errors to `onError`.
@@ -373,7 +393,7 @@ export { creditHash } from "./credits.js";
 // `blake2b-256("product/" ++ productId ++ "/" ++ suffix)`, so a product can
 // predict the context a host will use and compare it against what the chain
 // wants. The personhood product's own contexts are enumerated because two of
-// the five never reach metadata. Product ids are always full DotNS ids — the
+// the five never reach metadata. Product ids are always full dotNS ids — the
 // TLD belongs to the network, and no default is offered on purpose.
 export {
     PERSONHOOD_CONTEXT_INDEX,
@@ -539,4 +559,10 @@ export type {
 // channel as a `PersonhoodResult`. `AsPersonError` is the write half's, and
 // unlike the others it is thrown rather than returned, because it happens inside
 // a PAPI 3 `TxCreator` where there is no `Result` channel.
-export { AsPersonError, IndividualityDecodeError, ProductIndividualityError } from "./errors.js";
+export {
+    AsPersonError,
+    IndividualityChainEntryError,
+    IndividualityDecodeError,
+    ProductIndividualityError,
+} from "./errors.js";
+export type { PeopleChainIdentity } from "./errors.js";

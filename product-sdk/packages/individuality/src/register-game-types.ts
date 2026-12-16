@@ -12,7 +12,7 @@ import type { GameChain } from "./game-read.js";
 import type { RingVRFProof } from "./origin-extension.js";
 import type { GameRegistrationCode } from "./register-game-errors.js";
 import type { RingLocation, ScoreContextChain } from "./rings.js";
-import type { SeatPath, SeatRoute, TimestampChain } from "./seat.js";
+import type { GameSeat, SeatRoute, TimestampChain } from "./seat.js";
 import type {
     AirdropVrfSigner,
     AliasDrawProofContext,
@@ -227,7 +227,7 @@ export interface GameRegistrationReport {
     steps: Partial<Record<GameRegistrationStep, { startedAt: number; endedAt?: number }>>;
     /** When the sign-up went on the wire. */
     broadcastAt?: number;
-    seat?: { path: SeatPath; ready: boolean; registered: boolean; open: boolean };
+    seat?: Pick<GameSeat, "path" | "ready" | "registered" | "unregisteredFromGame" | "open">;
     /** Why the host's lite key could not be looked up; the free route was closed. */
     liteKeyLookupFailed?: string;
     bind?:

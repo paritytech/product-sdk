@@ -54,7 +54,7 @@ client.destroy();
 
 | | `getChainAPI` (Preset) | `createChainClient` (BYOD) |
 |---|---|---|
-| **When** | Known environments (paseo, devnet; polkadot and kusama reserved), or whatever the host reports when called with no argument | Custom chains or a subset of chains, as long as the host routes them |
+| **When** | Known environments (polkadot, paseo, previewnet, devnet), or whatever the host reports when called with no argument | Custom chains or a subset of chains, as long as the host routes them |
 | **Descriptors** | Built-in, lazy-loaded | You import and provide them |
 | **Chains** | Always assetHub + bulletin + individuality | Any combination you choose |
 | **Bundle size** | Slightly larger (~6.3 MB for all 3 chains) | Minimal (only what you import) |
@@ -126,16 +126,30 @@ import { createContractRuntime } from "@parity/product-sdk-contracts";
 const runtime = createContractRuntime(client.raw.assetHub, { atBest: true });
 ```
 
-## Environment Support
+`client.raw.<name>` is the product's single `PolkadotClient` for that chain, shared by every
+`createChainClient` config and SDK package that uses the chain. Never call `.destroy()` on it
+directly: that closes the chain for all of them. Release your hold with `client.destroy()`.
 
-> **WARNING:** Only the `"paseo"` and `"devnet"` environments are currently available. Using `"polkadot"` or `"kusama"` will throw an error.
+## One Follow Per Chain
+
+The host allows a product only a few `chainHead_v1_follow` subscriptions per chain, and each
+polkadot-api client holds one. `createChainClient` therefore keeps one client per chain for the
+whole product: configs that include the same chain share it, and the chain closes only when the
+last `ChainClient` holding it is destroyed. Don't build your own client from `getHostProvider`
+for a chain you already reach through `createChainClient` or `getClient`; outside production
+builds the host provider logs an error when a second client in the product follows a chain
+another client already follows.
+
+## Environment Support
 
 | Environment | Asset Hub | Bulletin | Individuality |
 |-------------|-----------|----------|---------------|
+| **polkadot** (mainnet) | Yes | Yes | Yes, without the testnet-only pallets |
 | **paseo** (Paseo Next v2) | Yes | Yes | Yes |
+| **previewnet** (a step ahead of paseo) | Yes | Yes | Yes |
 | **devnet** (public Paseo testnet) | Yes | Yes | Yes |
-| polkadot (mainnet) | Planned | Planned | Planned |
-| kusama (canary) | Planned | Planned | Planned |
+
+> **Polkadot People runs no `Game`, `Score`, `Airdrop`, `PeopleAirdrops` or `ProofOfInk` pallet.** `getChainAPI("polkadot")` is typed from Polkadot's own descriptors and `getChainAPI()` as any environment's client, so an individuality read that uses one of them does not compile against either. A read from `@parity/product-sdk-individuality` that still reaches such a chain at runtime fails with `IndividualityChainEntryError`, with the entry and the network; a direct read through the typed API throws polkadot-api's own error.
 
 Call `getChainAPI()` with no argument to derive the environment from the host instead of
 hard-coding it. The host reports a genesis hash per chain role (`AssetHub`, `Bulletin`,
@@ -154,7 +168,8 @@ and `GenesisMismatchError` when a bundled descriptor's genesis disagrees with th
 
 ## Cleanup
 
-Always destroy clients when done to close WebSocket connections:
+Destroy a client when done. That gives back its hold on each chain, and a chain closes once no
+other client holds it:
 
 ```typescript
 // Single client
@@ -169,13 +184,15 @@ destroyAll();
 
 1. **Forgetting `await`** — `getChainAPI()` and `createChainClient()` return Promises.
 
-2. **Using unavailable environments** — Only `"paseo"` and `"devnet"` work. `"polkadot"` and `"kusama"` throw.
+2. **Calling testnet-only individuality reads on polkadot** — the game, score and airdrop reads need pallets Polkadot People does not run; they do not compile against a `getChainAPI("polkadot")` client or the zero-argument form; pass `getChainAPI("paseo")`.
 
-3. **Not cleaning up** — Call `client.destroy()` when done to close the host provider connections.
+3. **Not cleaning up** — Call `client.destroy()` when done to release the chains it holds; a chain closes once no other client holds it.
 
 4. **Barrel importing descriptors** — Use subpath imports: `@parity/product-sdk-descriptors/paseo-bulletin`, NOT `@parity/product-sdk-descriptors`.
 
 5. **Missing polkadot-api** — It's a peer dependency. Always install it alongside chain-client.
+
+6. **Building an extra client for a chain you already have** — `createClient(await getHostProvider(genesis))` opens another follow on the chain. Use `createChainClient` or `getClient(descriptor)` so the product shares one client per chain.
 
 ## Reference Files
 
