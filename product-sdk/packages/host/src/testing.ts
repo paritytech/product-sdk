@@ -20,7 +20,9 @@
  * selection — the `system` domain's `info`, and the
  * `chat` / `coinPayment` / `contacts` / `entropy` / `expandedCard` /
  * `funding` / `fundingProvider` / `game` / `locale` / `nftPurse` / `notifications` / `payment` / `permissions` / `pocket` /
- * `renderer` / `resourceAllocation` / `scanner` / `theme` / `worker` domains.
+ * `renderer` / `resourceAllocation` / `scanner` / `theme` / `honour` domains, and
+ * signing's `createAndSubmitTransaction` / `submitTransaction` / `queryGroup` /
+ * `observeGroup` / `listGroups`.
  * Touching an unmodeled domain throws a descriptive error
  * rather than failing with `undefined is not a function`.
  *

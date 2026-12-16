@@ -13,8 +13,8 @@ const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
 /**
- * Synchronous container detection — fast heuristic check (iframe, webview
- * marker, or injected host message port). Re-exported from the transport
+ * Synchronous container detection: a WebSocket host from `connectWebSocketHost`, an
+ * injected `__HOST_API_TRANSPORT__`, or an iframe. Re-exported from the transport
  * bootstrap, which owns the detection logic.
  */
 export { isCorrectEnvironment as isInsideContainerSync } from "./transport.js";
