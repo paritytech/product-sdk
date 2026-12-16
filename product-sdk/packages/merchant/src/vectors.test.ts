@@ -15,7 +15,12 @@ import { aeadKey, decryptPayment, PaymentDecryptError } from "./encryption.js";
 import { PaymentCoinLimitError, PaymentInputError } from "./errors.js";
 import { paymentPublicKey } from "./keys.js";
 import { buildPaymentLink, paymentTopic } from "./link.js";
-import { encodePaymentDataV1, encryptPayment, vectorsV1 as vectors } from "./testing.js";
+import {
+    decodePaymentDataV1,
+    encodePaymentDataV1,
+    encryptPayment,
+    vectorsV1 as vectors,
+} from "./testing.js";
 
 const { cheque } = vectors;
 const merchantPrivateKey = hexToBytes(cheque.inputs.merchantPrivKey);
@@ -57,6 +62,18 @@ describe("payer side reproduces the App's bytes", () => {
 });
 
 describe("merchant side opens it", () => {
+    it("decodes the iOS app's committed W3sPaymentPayload golden bytes", () => {
+        // trinity-user-agents e86899f1, W3sPaymentPayloadTests.swift: payloadGoldenBytes.
+        // This checks the native SCALE field layout, not a captured payment.
+        const data = hexToBytes("10392e3030e803000000000000000478");
+        expect(decodePaymentDataV1(data)).toEqual({
+            amount: "9.00",
+            timestamp: 1000n,
+            coins: [],
+            id: "x",
+        });
+    });
+
     it("decrypts the committed statement data", () => {
         const opened = decryptPayment({
             privateKey: merchantPrivateKey,

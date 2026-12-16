@@ -1,12 +1,17 @@
 # @parity/product-sdk-merchant
 
 Create a Polkadot Pay request and show its link as a QR code. The Polkadot App
-sends an encrypted payment to the Statement Store. The SDK opens it, hands it
-back once, and collects its coins through the host.
+sends an encrypted payment to the Statement Store. The SDK opens it and hands
+it back for collection through the host.
 
 ```ts
 import { getPaymentManager, getStatementStore } from "@parity/product-sdk-host";
-import { collectPayment, createPaymentRequest, subscribePayment } from "@parity/product-sdk-merchant";
+import {
+    collectPayment,
+    createPaymentRequest,
+    subscribePayment,
+    type PaymentDataV1,
+} from "@parity/product-sdk-merchant";
 
 const id = crypto.randomUUID().replaceAll("-", "");
 const request = createPaymentRequest({ id, amount: "4.50", name: "Coffee Corner" });
@@ -15,32 +20,33 @@ const request = createPaymentRequest({ id, amount: "4.50", name: "Coffee Corner"
 const [store, manager] = await Promise.all([getStatementStore(), getPaymentManager()]);
 if (!store || !manager) throw new Error("Payments are unavailable in this host");
 
-const subscription = subscribePayment(
-    store,
-    request,
-    (payment) =>
-        collectPayment(manager, payment, {
-            amount: orderUnits,
-            onUpdate: ({ state }) => showSale(state), // "paid" is the only state that marks the sale paid
-            onError: onPaymentError,
-        }),
-    { onError: onPaymentError },
-);
-// On close: subscription.unsubscribe().
+// Queue candidates privately. Start at most one collection at a time for this sale.
+const receipt = subscribePayment(store, request, queueCandidate, { onError: onPaymentError });
+const startCollection = (payment: PaymentDataV1) =>
+    collectPayment(manager, payment, {
+        amount: orderUnits, // From the saved order.
+        onUpdate: ({ state }) => showSale(state), // Only "paid" marks the sale paid.
+        onError: onPaymentError,
+    });
+// On close: receipt.unsubscribe() and unsubscribe from any active collection.
 ```
 
 Use a fresh, opaque id for each sale. Reopen with the same `id`, `amount`, `name`
 and saved `privateKey` to keep the same link. Keep the key in private storage;
 never include it in the QR or logs. `onPaymentError` receives a coin-limit
-error, a subscription interruption, or a collection the host refused.
+error, a host setup error, a subscription interruption, or a collection the
+host refused. The host example uses the APIs in `@parity/product-sdk-host@0.37.2`.
 
 ## Receive
 
-`subscribePayment` hands back each payment whose id and quoted amount match the
-request once. One payment can arrive as several different statements, so
-payments are told apart by their coins: a statement with no coins, a repeated
-coin, or a coin already handed back is skipped. A reopened subscription can hand
-back a payment again; collecting it again is safe (see below).
+`subscribePayment` hands back each distinct candidate whose id and quoted amount
+match the request once per subscription. It identifies a candidate by its
+unordered set of coin accounts, not the encrypted bytes or the order of the
+coins. A candidate with no coins, invalid coin keys, or a repeated coin is
+skipped. Two different candidates can share coins; receiving one does not
+prove or prevent settlement of the other. A reopened subscription can hand
+back a candidate again. Save any candidate you need to retry in private storage
+before starting collection; a previous statement may no longer be available.
 
 ## Collect
 
@@ -57,11 +63,20 @@ and reports how far it got:
 | `short` | Less than the amount was moved; `collected` says how much. | No |
 | `failed` | Nothing was moved. | No |
 
-`paid`, `short` and `failed` are final, and the collection stops by itself.
-Each state is reported once. The host collection id is derived from the sale
-id, the amount and the coins. Collecting the same payment again, for example
-after a restart, follows the first collection instead of starting another, and
-coins already collected for one sale never count towards another.
+`paid`, `short` and `failed` are final, and the status subscription stops by
+itself. An interruption is not a final outcome. If the outcome is unknown or
+the start failed, call `collectPayment` with the saved candidate and the same
+sale id, amount and purse. It follows the existing collection if the host
+already accepted it. Unsubscribing stops updates, not the host's collection.
+Changing the sale, amount, purse or coin set creates a distinct collection; it
+cannot reuse the earlier collection's `paid` outcome. Omit `into` for the main
+purse; not all hosts support custom purses.
+
+Track collection separately from candidate receipt. Do not collect two candidates
+for one order concurrently, start another collection while the outcome is unknown,
+or collect again after the order is paid. If collection ends `short`, some money
+has already moved: reconcile that amount against the order before requesting
+more. Close both subscriptions when leaving the sale or changing accounts.
 
 ## Servers and protocol support
 
@@ -94,13 +109,16 @@ function onStatement(sale: SavedSale, data: Uint8Array) {
 }
 ```
 
-A server that watches one sale at a time can still use `subscribePayment`: any
-object whose `subscribe({ matchAll: [topic] }, callback)` calls back with
-`{ statements: [{ data: "0x…" }] }` will do.
+A server can also pass a compatible adapter to `subscribePayment`: `subscribe`
+receives `{ matchAll: [topic] }`, delivers pages shaped like
+`{ statements: [{ data: "0x…" }] }`, and returns a handle with `unsubscribe`
+and `onInterrupt`. `onInterrupt` registers a listener and returns its cleanup.
 
-The package implements the X25519 v1 format used by the Polkadot App. It is not
-compatible with the older P-256/AES-GCM format still used on the payment
-server's `main` branch at the time of review.
+The current Android and iOS senders use the X25519 v1 format, as does
+[Polkadot Pay Server](https://github.com/paritytech/polkadot-pay-server-community/pull/4)
+since the December 8, 2026 migration. Older P-256/AES-GCM links and statements
+are not supported. Names are display-only; omit literal `%` from payee labels
+for iOS versions that percent-decode them twice.
 
 ## Amounts
 
@@ -126,7 +144,7 @@ request with the same link, pass its saved private key to `createPaymentRequest`
 | Error | Thrown when |
 |---|---|
 | `AmountError` | Amount is not payable. `reason` is `"format"`, `"zero"` or `"too_large"`. |
-| `PaymentInputError` | Local configuration is invalid, for example a bad id, key length or coin limit, or `collectPayment` got a non-positive amount or a payment with no or repeated coins. Fix setup before listening. |
+| `PaymentInputError` | Local configuration is invalid: for example, a bad id, key length or coin limit, an amount or purse outside the host's bounds, or a collection candidate with invalid, missing or repeated coins. |
 | `PaymentFormatError` | The incoming bytes are not in the v1 format. |
 | `PaymentDecryptError` | The incoming bytes cannot be opened with the supplied key. |
 | `PaymentCoinLimitError` | A candidate exceeds the merchant's configured coin cap. |
@@ -144,3 +162,5 @@ merchant key or invalid limit.
 
 The same JSON ships at `@parity/product-sdk-merchant/vectors/v1.json`. These
 vectors pin the wire bytes and are not recordings of payments from a phone.
+The merchant tests also check the iOS app's committed SCALE payload vector
+and a separately framed and encrypted payment from Counter's regression suite.

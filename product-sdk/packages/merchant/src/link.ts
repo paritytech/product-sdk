@@ -65,7 +65,7 @@ export function paymentTopic(id: string): Uint8Array {
     return blake2b256(input);
 }
 
-function assertPaymentId(id: string): void {
+export function assertPaymentId(id: string): void {
     if (id.length === 0 || /[^a-zA-Z0-9]/.test(id)) {
         throw new PaymentInputError("payment id must be nonempty ASCII alphanumeric");
     }

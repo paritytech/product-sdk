@@ -3,9 +3,16 @@
 import { blake2b256, bytesToHex } from "@parity/product-sdk-crypto";
 
 import type { PaymentDataV1 } from "./codec.js";
-import { PaymentInputError, ProductMerchantError } from "./errors.js";
+import { coinSetKey } from "./coins.js";
+import { PaymentInputError } from "./errors.js";
+import { assertPaymentId } from "./link.js";
+import { createWatch, type HostWatch } from "./watch.js";
 
 type HexBytes = `0x${string}`;
+
+const MAIN_PURSE = 0xffff_ffff;
+const MAX_BALANCE = (1n << 128n) - 1n;
+const encoder = new TextEncoder();
 
 /** A top-up's progress as the host reports it. */
 export type PaymentTopUpStatus =
@@ -23,13 +30,7 @@ export interface PaymentCollector {
         source: { tag: "Coins"; value: { sr25519SecretKeys: HexBytes[] } };
         into?: number;
     }): Promise<void>;
-    subscribeTopUpStatus(
-        id: HexBytes,
-        callback: (status: PaymentTopUpStatus) => void,
-    ): {
-        unsubscribe(): void;
-        onInterrupt(callback: (reason?: unknown) => void): () => void;
-    };
+    subscribeTopUpStatus(id: HexBytes, callback: (status: PaymentTopUpStatus) => void): HostWatch;
 }
 
 /**
@@ -51,38 +52,69 @@ export type CollectionUpdate =
 export interface CollectPaymentOptions {
     /** The sale's amount in the purse asset's base units, from the saved order, never from the payment. */
     amount: bigint;
-    /** Purse to credit; omitted credits the main purse. */
+    /** Purse to credit, if the host supports custom purses; omit for the main purse. */
     into?: number;
     onUpdate(update: CollectionUpdate): void;
     /** Called if the host refuses the collection or its status stream ends early. */
     onError(error: unknown): void;
 }
 
-/**
- * The host top-up id for collecting `payment` for `amount`. The same payment always
- * gets the same id, so collecting it again follows the first collection. The sale id
- * and amount are part of it, so coins already collected for one sale never count
- * towards another.
- */
-function collectionId(saleId: string, coins: readonly string[], amount: bigint): HexBytes {
-    const input = `pay-w3s-collect:${saleId}:${amount}:${[...coins].sort().join(",")}`;
-    return `0x${bytesToHex(blake2b256(new TextEncoder().encode(input)))}`;
+/** Isolate host results by sale, amount, destination and candidate, independently of wire bytes. */
+function collectionId(saleId: string, coins: string, amount: bigint, purse: number): HexBytes {
+    const input = `pay-w3s-collect:${saleId}:${amount}:${purse}:${coins}`;
+    return `0x${bytesToHex(blake2b256(encoder.encode(input)))}`;
 }
 
-/** The `{ tag, value }` variant's tag and payload, or `undefined` for anything else. */
-function variant(value: unknown): { tag: unknown; value: unknown } | undefined {
-    if (typeof value !== "object" || value === null || !("tag" in value)) return undefined;
-    return { tag: value.tag, value: "value" in value ? value.value : undefined };
+function tagged(value: unknown, tag: string): value is { tag: string; value?: unknown } {
+    return typeof value === "object" && value !== null && "tag" in value && value.tag === tag;
 }
 
-/**
- * The host answers a top-up id it already knows with the domain error `AlreadyExists`,
- * carried as the thrown error's `cause`: `Domain` → versioned (`V2`) → `AlreadyExists`.
- */
+/** The released SDK host preserves the TrUAPI call error as `Error.cause`. */
 function isAlreadyExists(error: unknown): boolean {
-    const cause = error instanceof Error ? variant(error.cause) : undefined;
-    if (cause?.tag !== "Domain") return false;
-    return variant(variant(cause.value)?.value)?.tag === "AlreadyExists";
+    const cause = error instanceof Error ? error.cause : undefined;
+    return (
+        tagged(cause, "Domain") &&
+        tagged(cause.value, "V2") &&
+        tagged(cause.value.value, "AlreadyExists")
+    );
+}
+
+// A concurrent retry must not follow the status before the original host start
+// has finished. Coalesce only this local start, not the outcome or the listeners.
+const starts = new WeakMap<PaymentCollector, Map<HexBytes, Promise<void>>>();
+
+function startTopUp(
+    manager: PaymentCollector,
+    id: HexBytes,
+    amount: bigint,
+    purse: number,
+    coins: readonly Uint8Array[],
+): Promise<void> {
+    let pending = starts.get(manager);
+    if (!pending) {
+        pending = new Map();
+        starts.set(manager, pending);
+    }
+    const existing = pending.get(id);
+    if (existing) return existing;
+    const topUp = pending;
+    const sr25519SecretKeys = coins.map((coin) => `0x${bytesToHex(coin)}` as const);
+    const started = (async () => {
+        try {
+            await manager.topUp({
+                id,
+                amount,
+                into: purse === MAIN_PURSE ? undefined : purse,
+                source: { tag: "Coins", value: { sr25519SecretKeys } },
+            });
+        } catch (error) {
+            if (!isAlreadyExists(error)) throw error;
+        }
+    })().finally(() => {
+        topUp.delete(id);
+    });
+    topUp.set(id, started);
+    return started;
 }
 
 function toUpdate(status: PaymentTopUpStatus): CollectionUpdate {
@@ -100,70 +132,46 @@ function toUpdate(status: PaymentTopUpStatus): CollectionUpdate {
 }
 
 /**
- * Collect a payment's coins through the host and report each change of state once.
- * Safe to call again for a payment delivered again: it follows the first collection.
- * Stops on its own after a final state.
+ * Collect a payment's coins through the host and report status changes.
+ * Retry with the same payment, amount and purse to follow the collection if the
+ * host already accepted it. Unsubscribing stops updates, not the host's collection.
  *
- * @throws {PaymentInputError} If the amount is not positive, or the payment has no
- * coins or repeats one.
+ * @throws {PaymentInputError} If the id, amount or purse is invalid, or the payment
+ * has no coins or contains an invalid or repeated coin.
  */
 export function collectPayment(
     manager: PaymentCollector,
     payment: PaymentDataV1,
     { amount, into, onUpdate, onError }: CollectPaymentOptions,
 ): { unsubscribe(): void } {
-    if (amount <= 0n) throw new PaymentInputError("amount must be positive");
-    const coins = payment.coins.map((coin) => bytesToHex(coin));
-    if (coins.length === 0) throw new PaymentInputError("payment has no coins");
-    if (new Set(coins).size !== coins.length) throw new PaymentInputError("payment repeats a coin");
-    const id = collectionId(payment.id, coins, amount);
+    assertPaymentId(payment.id);
+    if (typeof amount !== "bigint" || amount <= 0n || amount > MAX_BALANCE) {
+        throw new PaymentInputError("amount must be a positive u128");
+    }
+    const purse = into ?? MAIN_PURSE;
+    if (!Number.isInteger(purse) || purse < 0 || purse > MAIN_PURSE) {
+        throw new PaymentInputError("purse must be a u32");
+    }
+    const coins = coinSetKey(payment.coins);
+    if (coins === undefined) throw new PaymentInputError("payment must have valid, distinct coins");
+    const id = collectionId(payment.id, coins, amount, purse);
 
-    let active = true;
-    let stopStatus = () => {};
-    const stop = () => {
-        active = false;
-        stopStatus();
-    };
-    const fail = (error: unknown) => {
-        if (!active) return;
-        stop();
-        onError(error);
-    };
-
-    manager
-        .topUp({
-            id,
-            amount,
-            into,
-            source: {
-                tag: "Coins",
-                value: { sr25519SecretKeys: coins.map((coin) => `0x${coin}` as const) },
-            },
-        })
-        .catch((error: unknown) => {
-            if (!isAlreadyExists(error)) throw error;
-        })
-        .then(() => {
-            if (!active) return;
-            let last: CollectionUpdate["state"] | undefined;
-            const subscription = manager.subscribeTopUpStatus(id, (status) => {
-                if (!active) return;
+    const watch = createWatch(onError, "Collection status ended");
+    void startTopUp(manager, id, amount, purse, payment.coins).then(() => {
+        let last: CollectionUpdate["state"] | undefined;
+        watch.start<PaymentTopUpStatus>(
+            (next) => manager.subscribeTopUpStatus(id, next),
+            (status) => {
                 const update = toUpdate(status);
                 if (update.state === last) return;
                 last = update.state;
-                const final = update.state !== "collecting" && update.state !== "confirming";
-                if (final) stop();
+                if (update.state !== "collecting" && update.state !== "confirming") {
+                    watch.unsubscribe();
+                }
                 onUpdate(update);
-            });
-            const removeInterrupt = subscription.onInterrupt((reason) =>
-                fail(reason ?? new ProductMerchantError("Collection status ended")),
-            );
-            stopStatus = () => {
-                removeInterrupt();
-                subscription.unsubscribe();
-            };
-            if (!active) stopStatus();
-        }, fail);
+            },
+        );
+    }, watch.fail);
 
-    return { unsubscribe: stop };
+    return { unsubscribe: watch.unsubscribe };
 }

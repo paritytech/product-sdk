@@ -9,22 +9,19 @@ import {
     resolveMaxCoins,
     type PaymentDataV1,
 } from "./codec.js";
+import { coinSetKey } from "./coins.js";
 import { decryptPayment, PaymentDecryptError } from "./encryption.js";
-import { PaymentCoinLimitError, ProductMerchantError } from "./errors.js";
+import { PaymentCoinLimitError } from "./errors.js";
 import { assertPaymentKeyLength, generatePaymentKeypair, paymentPublicKey } from "./keys.js";
 import { buildPaymentLink, type PaymentLinkParams, paymentTopic } from "./link.js";
+import { createWatch, type HostWatch } from "./watch.js";
 
 type HexBytes = `0x${string}`;
+type StatementPage = { statements: readonly { data?: HexBytes }[] };
 
 /** The part of the SDK host's Statement Store needed to receive a payment. */
 export interface PaymentStatementStore {
-    subscribe(
-        filter: { matchAll: HexBytes[] },
-        callback: (page: { statements: readonly { data?: HexBytes }[] }) => void,
-    ): {
-        unsubscribe(): void;
-        onInterrupt(callback: (reason?: unknown) => void): () => void;
-    };
+    subscribe(filter: { matchAll: HexBytes[] }, callback: (page: StatementPage) => void): HostWatch;
 }
 
 export interface CreatePaymentRequestParams extends Omit<PaymentLinkParams, "publicKey"> {
@@ -55,16 +52,16 @@ export function createPaymentRequest({
 }
 
 export interface SubscribePaymentOptions extends DecodePaymentOptions {
-    /** Called if the subscription ends or a candidate exceeds the configured coin limit. */
+    /** Called if the host cannot start or keep the watch open, or a candidate exceeds the coin limit. */
     onError(error: unknown): void;
 }
 
 /**
  * Deliver each decrypted payment that matches the request's id and quoted amount once.
- * One payment can arrive in several encodings, so payments are told apart by their
- * coins: a candidate with no coins, a repeated coin, or a coin already delivered is
- * skipped. A reopened subscription can deliver a payment again; {@link collectPayment}
- * follows the earlier collection in that case. Delivery does not prove settlement.
+ * Deduplication uses the unordered set of coin accounts, not the statement bytes.
+ * Different sets can overlap: a candidate that has not settled must not hide a
+ * later one. Reopening the subscription can deliver a candidate again. Delivery
+ * does not prove settlement.
  */
 export function subscribePayment(
     store: PaymentStatementStore,
@@ -76,40 +73,48 @@ export function subscribePayment(
     assertPaymentKeyLength(privateKey, "private");
     const maxCoins = resolveMaxCoins(options.maxCoins);
     const topic: HexBytes = `0x${bytesToHex(paymentTopic(id))}`;
-    let active = true;
     const delivered = new Set<string>();
-    const subscription = store.subscribe({ matchAll: [topic] }, ({ statements }) => {
-        for (const { data } of statements) {
-            if (!active) return;
-            if (data === undefined) continue;
-            let payment: PaymentDataV1;
-            try {
-                payment = decryptPayment({ data: hexToBytes(data.slice(2)), privateKey, maxCoins });
-            } catch (error) {
-                if (error instanceof PaymentCoinLimitError) options.onError(error);
-                else if (
-                    !(error instanceof PaymentDecryptError || error instanceof PaymentFormatError)
-                )
-                    throw error;
-                continue;
+    const watch = createWatch((error) => {
+        delivered.clear();
+        options.onError(error);
+    }, "Payment subscription ended");
+    watch.start<StatementPage>(
+        (next) => store.subscribe({ matchAll: [topic] }, next),
+        ({ statements }) => {
+            for (const { data } of statements) {
+                if (!watch.isActive()) return;
+                if (!data?.startsWith("0x")) continue;
+                let bytes: Uint8Array;
+                try {
+                    bytes = hexToBytes(data.slice(2));
+                } catch {
+                    continue; // Invalid hexadecimal data from a Statement Store adapter.
+                }
+                let payment: PaymentDataV1;
+                try {
+                    payment = decryptPayment({ data: bytes, privateKey, maxCoins });
+                } catch (error) {
+                    if (error instanceof PaymentCoinLimitError) options.onError(error);
+                    else if (
+                        !(error instanceof PaymentDecryptError) &&
+                        !(error instanceof PaymentFormatError)
+                    ) {
+                        throw error;
+                    }
+                    continue;
+                }
+                if (payment.id !== id || payment.amount !== amount) continue;
+                const coins = coinSetKey(payment.coins);
+                if (coins === undefined || delivered.has(coins)) continue;
+                delivered.add(coins);
+                onPayment(payment);
             }
-            if (payment.id !== id || payment.amount !== amount) continue;
-            const coins = payment.coins.map((coin) => bytesToHex(coin));
-            if (coins.length === 0 || new Set(coins).size !== coins.length) continue;
-            if (coins.some((coin) => delivered.has(coin))) continue;
-            for (const coin of coins) delivered.add(coin);
-            onPayment(payment);
-        }
-    });
-    const removeInterrupt = subscription.onInterrupt((reason) => {
-        active = false;
-        options.onError(reason ?? new ProductMerchantError("Payment subscription ended"));
-    });
+        },
+    );
     return {
         unsubscribe() {
-            active = false;
-            removeInterrupt();
-            subscription.unsubscribe();
+            watch.unsubscribe();
+            delivered.clear();
         },
     };
 }
