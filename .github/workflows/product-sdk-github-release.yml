@@ -1,15 +1,16 @@
 name: "product-sdk: GitHub release"
 
 # Creates the GitHub release for a workspace release once npm has every package
-# it tagged, with notes from the packages' CHANGELOGs. It follows the Release
-# workflow rather than the tag push: GitHub sends no push event for tags pushed
-# more than three at once, and a release pushes one per package. From the
-# Actions tab, it creates the release of an umbrella version that has none.
+# it tagged, with notes from the packages' CHANGELOGs. product-sdk-release.yml
+# calls it after its publish job, with the commit it tagged. From the Actions
+# tab, it creates the release of an umbrella version that has none.
 on:
-    workflow_run:
-        workflows: ["product-sdk: Release"]
-        types: [completed]
-        branches: [main]
+    workflow_call:
+        inputs:
+            sha:
+                description: "The commit the release run tagged"
+                type: string
+                required: true
     workflow_dispatch:
         inputs:
             version:
@@ -22,14 +23,13 @@ permissions:
 jobs:
     release:
         name: Create the GitHub release
-        if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
         runs-on: parity-default
         permissions:
             contents: write
-        # One group per release: a shared group keeps one pending run, so an
-        # unrelated push to main could replace a release still waiting its turn.
+        # One group per release, so a release waiting for npm never holds up or
+        # replaces another.
         concurrency:
-            group: product-sdk-github-release-${{ github.event.workflow_run.head_sha || inputs.version }}
+            group: product-sdk-github-release-${{ inputs.sha || inputs.version }}
             cancel-in-progress: false
         steps:
             - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -44,13 +44,13 @@ jobs:
             - name: Find the release
               id: find
               env:
-                  EVENT: ${{ github.event_name }}
                   VERSION: ${{ inputs.version }}
-                  RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+                  RUN_SHA: ${{ inputs.sha }}
                   GH_TOKEN: ${{ github.token }}
               run: |
                   set -euo pipefail
-                  if [ "$EVENT" = workflow_dispatch ]; then
+                  # A called run has the release run's commit; a dispatched one, a version.
+                  if [ -z "$RUN_SHA" ]; then
                     tag="@parity/product-sdk@$VERSION"
                     if ! sha=$(git rev-list -n 1 "refs/tags/$tag" 2>/dev/null); then
                       echo "::error::There is no tag $tag"
