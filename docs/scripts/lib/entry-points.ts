@@ -15,11 +15,13 @@ type ExportTarget = string | { types?: string };
 // adds is documented without touching the docs. The source is found from the
 // built declaration path: `./dist/profile/index.d.ts` comes from
 // `src/profile/index.ts`, or from `src/profile.ts` when the bundler names it so.
+// The main entry falls back to `src/index.ts`, which every documented package has.
 export function entryPointsFor(packageDir: string): EntryPoint[] {
-  const { exports = {} } = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")) as {
-    exports?: Record<string, ExportTarget>;
+  const { exports } = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")) as {
+    exports?: Record<string, ExportTarget> | string;
   };
-  return Object.entries(exports).flatMap(([subpath, target]) => {
+  const exportMap = typeof exports === "object" && exports !== null ? exports : {};
+  const entryPoints = Object.entries(exportMap).flatMap(([subpath, target]) => {
     const types = typeof target === "string" ? target : target.types;
     const built = types?.match(/^\.\/dist\/(.+)\.d\.ts$/)?.[1];
     if (!built) return [];
@@ -28,4 +30,6 @@ export function entryPointsFor(packageDir: string): EntryPoint[] {
       .find(existsSync);
     return file ? [{ subpath, file }] : [];
   });
+  if (entryPoints.some((entry) => entry.subpath === ".")) return entryPoints;
+  return [{ subpath: ".", file: join(packageDir, "src", "index.ts") }, ...entryPoints];
 }

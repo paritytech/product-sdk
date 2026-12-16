@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { kebab } from "./kebab.js";
 import {
+  firstSourceFile,
   isOwnExport,
   originPackageFolder,
   packageFolderToSlug,
@@ -24,10 +25,10 @@ const SECTION_ORDER: { title: string; groupTitle: string; kind: number }[] = [
 /** Where each symbol is documented: {@link symbolKey} → page path under /api. */
 export type SymbolPages = ReadonlyMap<string, string>;
 
-// Symbols from outside the SDK are keyed by name alone, since several packages
-// re-export the same one.
+// A symbol from outside the SDK is keyed by the file declaring it, since
+// several packages re-export the same one.
 export function symbolKey(d: Declaration, registry: PackageRegistry): string {
-  return `${originPackageFolder(d, registry) ?? "external"}:${d.name}`;
+  return `${originPackageFolder(d, registry) ?? firstSourceFile(d)}:${d.name}`;
 }
 
 export interface OwnExportGroup {
