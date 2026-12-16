@@ -1,34 +1,67 @@
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
 /**
  * @parity/product-sdk/identity
  *
- * Identity utilities including DotNS name resolution,
- * product account derivation, and Ring VRF anonymous aliases.
+ * Identity utilities: dotNS name resolution and registry access.
+ *
+ * For Ring VRF aliases and proofs, use `SignerManager`'s
+ * `getProductAccountAlias` and `createRingVRFProof` from
+ * `@parity/product-sdk-signer`.
  */
 
-// DotNS utilities
+// dotNS utilities (pure helpers + People-chain username path)
 export {
     isValidDotNsName,
+    isResolvableDotNsName,
     normalizeDotNsName,
+    accountIdHexToBytes,
+    accountIdToHex,
+    resolvePeopleUsernameOwner,
+} from "./dotns.js";
+export type { PeopleUsernameChain, PeopleUsernameQueryApi } from "./dotns.js";
+
+// dotNS registry reads + writes (Revive contract)
+export {
     resolveDotNs,
     reverseDotNs,
     isDotNsAvailable,
-} from "./dotns.js";
-
-// Product account utilities
+    setDotNsRecord,
+    prepareDotNsRegistration,
+} from "./dotns-registry.js";
+export type {
+    DotNsClientOptions,
+    RegisterDotNsArgs,
+    SetRecordArgs,
+    DotNsRegistration,
+} from "./dotns-registry.js";
+export { DotNsError } from "./dotns-errors.js";
+export type { DotNsErrorReason } from "./dotns-errors.js";
 export {
-    deriveProductAccount,
-    verifyProductAccount,
-    deriveAnonymousAlias,
-    createRingProof,
-    verifyRingProof,
-} from "./product-account.js";
+    namehash,
+    dotNsTld,
+    isConsistentDotNsTld,
+    stripSuffix,
+    DOT_NODE,
+    DOT_TLD,
+} from "./dotns-namehash.js";
+export type { DotNsTld } from "./dotns-namehash.js";
+export { POP_STATUS, DOTNS_ADDRESSES } from "./dotns-abis.js";
+
+// Where those addresses come from: the pinned table, or the gateway walk.
+export {
+    DOTNS_CONTENT_RESOLVER_KEY,
+    DOTNS_REGISTRY_KEYS,
+    discoverDotNsAddresses,
+    resolveDotNsAddresses,
+    resolveDotNsContentResolver,
+    verifyDotNsAddresses,
+} from "./dotns-addresses.js";
+export type { DotNsAddresses, DotNsGatewayQueryApi } from "./dotns-addresses.js";
 
 // Types
 export type {
     DotNsRecord,
-    ProductAccountInfo,
-    AnonymousAliasInfo,
-    RingLocation,
     VerificationResult,
     OnChainIdentity,
 } from "./types.js";

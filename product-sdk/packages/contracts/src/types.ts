@@ -1,6 +1,19 @@
-import type { HexString, PolkadotSigner, SS58String } from "polkadot-api";
-import type { BatchableCall, SubmitOptions, TxResult, Weight } from "@parity/product-sdk-tx";
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
+import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
+import type { Result } from "@parity/result";
 import type { SignerManager } from "@parity/product-sdk-signer";
+import type {
+    BatchableCall,
+    SubmitOptions,
+    TxError,
+    TxResult,
+    Weight,
+} from "@parity/product-sdk-tx";
+import type { HexString, SS58String } from "polkadot-api";
+
+import type { ContractError } from "./errors.js";
+import type { ContractDryRunAt } from "./runtime.js";
 
 // Re-export from the tx package — single source of truth.
 export type { TxResult, SubmitOptions, BatchableCall } from "@parity/product-sdk-tx";
@@ -9,11 +22,7 @@ export type { TxResult, SubmitOptions, BatchableCall } from "@parity/product-sdk
 // cdm.json schema
 // ---------------------------------------------------------------------------
 
-/** Pins a target to specific asset-hub and Bulletin chain hashes in `cdm.json`. */
-export interface CdmJsonTarget {
-    "asset-hub": string;
-    bulletin: string;
-}
+export type CdmJsonDependencyVersion = number | string;
 
 /**
  * A deployed contract's on-chain address, ABI, and optional metadata CID.
@@ -29,11 +38,11 @@ export interface CdmJsonContract {
     metadataCid?: string;
 }
 
-/** A project's `cdm.json` manifest: declared targets, runtime dependencies, and per-target contract deployments. */
+/** A project's `cdm.json` manifest. */
 export interface CdmJson {
-    targets: Record<string, CdmJsonTarget>;
-    dependencies: Record<string, Record<string, number | string>>;
-    contracts?: Record<string, Record<string, CdmJsonContract>>;
+    dependencies: Record<string, CdmJsonDependencyVersion>;
+    contracts?: Record<string, CdmJsonContract>;
+    registry?: HexString;
 }
 
 // ---------------------------------------------------------------------------
@@ -102,15 +111,32 @@ export type QueryResult<T> =
 export interface QueryOptions {
     origin?: SS58String;
     value?: bigint;
+    /**
+     * Override the block targeted by this dry-run. Accepts `"best"`,
+     * `"finalized"`, or a block hash. Defaults to the runtime's configured
+     * `at` (see `createContractRuntimeFromClient({ at })`), which is `"best"`
+     * unless overridden — chosen so `.query()` observes the same state as
+     * `.tx()` resolved at best-block.
+     */
+    at?: ContractDryRunAt;
 }
 
 /** Options for transaction calls — passed as the last argument after positional args. */
 export interface TxOptions extends SubmitOptions {
-    signer?: PolkadotSigner;
+    signer?: CommonSignerTxCreator;
     origin?: SS58String;
     value?: bigint;
     gasLimit?: Weight;
     storageDepositLimit?: bigint;
+    /**
+     * Override the block targeted by the sizing dry-run that `.tx()` runs
+     * before submission. Accepts `"best"`, `"finalized"`, or a block hash.
+     * Defaults to the runtime's configured `at` (see
+     * `createContractRuntimeFromClient({ at })`), which is `"best"` unless
+     * overridden. No-op when both `gasLimit` and `storageDepositLimit` are
+     * passed — the dry-run is skipped entirely in that case.
+     */
+    at?: ContractDryRunAt;
 }
 
 /**
@@ -125,12 +151,17 @@ export interface PrepareOptions {
     value?: bigint;
     gasLimit?: Weight;
     storageDepositLimit?: bigint;
+    /**
+     * Override the block targeted by the sizing dry-run. See
+     * {@link TxOptions.at}.
+     */
+    at?: ContractDryRunAt;
 }
 
 /** Mutable defaults shared across all contract handles from a manager. */
 export interface ContractDefaults {
     origin?: SS58String;
-    signer?: PolkadotSigner;
+    signer?: CommonSignerTxCreator;
     signerManager?: SignerManager;
 }
 
@@ -153,13 +184,20 @@ export interface ContractOptions {
     /** Static fallback caller address for queries. */
     defaultOrigin?: SS58String;
     /** Static fallback signer for transactions. */
-    defaultSigner?: PolkadotSigner;
+    defaultSigner?: CommonSignerTxCreator;
 }
 
 /** Options for {@link ContractManager} construction. */
-export interface ContractManagerOptions extends ContractOptions {
-    /** Explicit target hash to select from cdm.json. Defaults to the first target. */
-    targetHash?: string;
+export type ContractManagerOptions = ContractOptions;
+
+/** Options for resolving installed CDM contract addresses from the live CDM registry. */
+export interface LiveContractResolutionOptions {
+    /** CDM registry contract address. Defaults to `cdm.json.registry`. */
+    registryAddress?: HexString;
+    /** Subset of installed libraries to resolve. Defaults to every contract in the manifest. */
+    libraries?: readonly string[];
+    /** Origin used for CDM registry dry-run queries. Defaults to `defaultOrigin` in manager helpers. */
+    registryOrigin?: SS58String;
 }
 
 /**
@@ -175,7 +213,7 @@ export type Contract<C extends ContractDef> = {
          * cost gas. Returns the decoded response and estimated gas required.
          *
          * Origin is resolved from: explicit `{ origin }` option → signerManager →
-         * defaultOrigin → dev fallback (Alice).
+         * defaultOrigin → pallet-revive account fallback.
          */
         query: (
             ...args: [...C["methods"][K]["args"], opts?: QueryOptions]
@@ -185,9 +223,15 @@ export type Contract<C extends ContractDef> = {
          * Resolves at best-block by default (configurable via `waitFor`).
          *
          * Signer is resolved from: explicit `{ signer }` option → signerManager →
-         * defaultSigner. Throws {@link ContractSignerMissingError} if none available.
+         * defaultSigner.
+         *
+         * @returns A {@link Result}: `ok(TxResult)` once included/finalized, or `err`
+         *   carrying a `ContractError` (no signer available, pre-submit dry-run failed,
+         *   or the call reverted) or a `TxError` (submission/dispatch failure).
          */
-        tx: (...args: [...C["methods"][K]["args"], opts?: TxOptions]) => Promise<TxResult>;
+        tx: (
+            ...args: [...C["methods"][K]["args"], opts?: TxOptions]
+        ) => Promise<Result<TxResult, ContractError | TxError>>;
         /**
          * Prepare the method as a {@link BatchableCall} — returns the same
          * submittable that `.tx()` would build, but without signing or
@@ -204,16 +248,19 @@ export type Contract<C extends ContractDef> = {
          *
          * Sizing: when either `gasLimit` or `storageDepositLimit` is
          * omitted, `.prepare()` runs a `ReviveApi.call` dry-run (same as
-         * `.tx()`) against the dev fallback origin to fill the missing
+         * `.tx()`) against the fallback origin to fill the missing
          * field(s) — pass both to skip the dry-run entirely. A failing
-         * dry-run throws {@link ContractDryRunFailedError} before the
+         * dry-run yields `err({@link ContractDryRunFailedError})` before the
          * call is constructed.
          *
          * `.prepare()` does not require a signer; the batch's signer
          * replaces the dispatched origin at submission.
+         *
+         * @returns A {@link Result}: `ok(BatchableCall)`, or `err(ContractError)` if the
+         *   pre-build dry-run fails or the call reverts.
          */
         prepare: (
             ...args: [...C["methods"][K]["args"], opts?: PrepareOptions]
-        ) => Promise<BatchableCall>;
+        ) => Promise<Result<BatchableCall, ContractError>>;
     };
 };

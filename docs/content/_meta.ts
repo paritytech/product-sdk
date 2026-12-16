@@ -1,3 +1,5 @@
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
 export default {
   index: {
     title: "Introduction",
@@ -8,4 +10,5 @@ export default {
   },
   "getting-started": "Getting Started",
   api: "API Reference",
+  migrations: "Migrations",
 };

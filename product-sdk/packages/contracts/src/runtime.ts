@@ -1,7 +1,13 @@
-import type { HexString, PolkadotClient, PolkadotSigner, SS58String } from "polkadot-api";
-import type { SubmittableTransaction, Weight, TxResult } from "@parity/product-sdk-tx";
-import { ensureAccountMapped } from "@parity/product-sdk-tx";
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
+import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
 import { ss58ToH160 } from "@parity/product-sdk-address";
+import { type Result, err, ok } from "@parity/result";
+import type { SubmittableTransaction, TxError, TxResult, Weight } from "@parity/product-sdk-tx";
+import { ensureAccountMapped } from "@parity/product-sdk-tx";
+import type { HexString, PolkadotClient, SS58String } from "polkadot-api";
+
+import { ContractError } from "./errors.js";
 
 /**
  * Result of a `Revive.call` extrinsic — present on the typed API as
@@ -23,7 +29,7 @@ export type ReviveCallTx = (args: {
 
 /**
  * Dry-run result returned by `ReviveApi.call`. Mirrors the shape exposed by
- * descriptors (`paseo-asset-hub`, `polkadot-asset-hub`, `kusama-asset-hub`).
+ * descriptors (`paseo-asset-hub`, `polkadot-asset-hub`).
  *
  * `data` is a raw `Uint8Array` because PAPI ≥2.0 dropped the `Binary` class
  * wrapper for `Vec<u8>` codecs.
@@ -41,6 +47,32 @@ export interface ReviveDryRunResult {
     result:
         | { success: true; value: { flags: number; data: Uint8Array } }
         | { success: false; value: unknown };
+}
+
+/**
+ * Block reference used to target `ReviveApi.call` dry-runs. Matches PAPI's
+ * runtime-call `at` option: `"best"`, `"finalized"`, or a block hash.
+ */
+export type ContractDryRunAt = "best" | "finalized" | HexString;
+
+/**
+ * Per-call options accepted by {@link ReviveDryRunCall}.
+ *
+ * Note on the trailing `options` arg: pallet-revive's Rust runtime API
+ * `ReviveApi::call` only takes the 6 positional args (origin, dest, value,
+ * gas_limit, storage_deposit_limit, input_data). This 7th `options` object
+ * is **injected by PAPI** on every `api.apis.X.Y` runtime-API call via its
+ * `WithCallOptions` type wrapper (see
+ * `polkadot-api/packages/client/src/viewFns.ts:9-11` upstream — defined
+ * as `WithCallOptions$2` in the bundled `.d.ts` due to TS bundler suffixing).
+ * It never reaches the Rust side — PAPI's `viewFns.ts:38-41` consumes it in
+ * JS, reads `options.at`, resolves it to a concrete block hash via the
+ * chain-head's runtime context, and uses that hash on the JSON-RPC
+ * `state_call` invocation. The 6-arg payload sent over the wire is
+ * unchanged.
+ */
+export interface ReviveDryRunCallOptions {
+    at?: ContractDryRunAt;
 }
 
 /** Structural shape consumed by `ContractManager` / `createContract`. */
@@ -67,6 +99,7 @@ export interface ReviveTypedApi {
                 gas_limit: Weight | undefined,
                 storage_deposit_limit: bigint | undefined,
                 input_data: Uint8Array,
+                options?: ReviveDryRunCallOptions,
             ): Promise<ReviveDryRunResult>;
         };
     };
@@ -90,6 +123,7 @@ export type ReviveDryRunCall = (
     gas_limit: Weight | undefined,
     storage_deposit_limit: bigint | undefined,
     input_data: Uint8Array,
+    options?: ReviveDryRunCallOptions,
 ) => Promise<ReviveDryRunResult>;
 
 /**
@@ -104,7 +138,6 @@ export type ReviveDryRunCall = (
  *
  * const client = await createChainClient({
  *     chains: { assetHub: paseo_asset_hub },
- *     rpcs: { assetHub: ["wss://sys.ibp.network/asset-hub-paseo"] },
  * });
  * const runtime = createContractRuntimeFromClient(client.raw.assetHub, paseo_asset_hub);
  * ```
@@ -116,8 +149,25 @@ export interface ContractRuntime {
      * *unsafe* API to avoid compatibility-token failures when the descriptor
      * trails a runtime upgrade. The {@link createContractRuntime} test factory
      * delegates to `api.apis.ReviveApi.call`.
+     *
+     * The runtime default `at` (set via {@link ContractRuntimeOptions.at} on
+     * the factory) is applied when the caller does not pass an explicit
+     * `options.at`. `.query()` per-call overrides flow through this argument.
      */
     readonly dryRunCall: ReviveDryRunCall;
+}
+
+/** Options for {@link createContractRuntime} / {@link createContractRuntimeFromClient}. */
+export interface ContractRuntimeOptions {
+    /**
+     * Block to target for `ReviveApi.call` dry-runs. Defaults to `"best"`
+     * so contract `.query()` reads observe the same state as transactions
+     * resolved at best-block (the product-sdk `.tx()` default). Set to
+     * `"finalized"` to read the canonical, lagged state, or to a specific
+     * block hash to pin reads to a historical block. Can be overridden per
+     * call via `QueryOptions.at`.
+     */
+    at?: ContractDryRunAt;
 }
 
 /**
@@ -128,11 +178,17 @@ export interface ContractRuntime {
  * on a live chain whose descriptor lags. Prefer
  * {@link createContractRuntimeFromClient} for production use.
  */
-export function createContractRuntime(api: ReviveTypedApi): ContractRuntime {
+export function createContractRuntime(
+    api: ReviveTypedApi,
+    options?: ContractRuntimeOptions,
+): ContractRuntime {
+    const defaultAt: ContractDryRunAt = options?.at ?? "best";
     return {
         api,
-        dryRunCall: (origin, dest, value, gas, deposit, data) =>
-            api.apis.ReviveApi.call(origin, dest, value, gas, deposit, data),
+        dryRunCall: (origin, dest, value, gas, deposit, data, callOpts) =>
+            api.apis.ReviveApi.call(origin, dest, value, gas, deposit, data, {
+                at: callOpts?.at ?? defaultAt,
+            }),
     };
 }
 
@@ -149,6 +205,13 @@ export function createContractRuntime(api: ReviveTypedApi): ContractRuntime {
  * Use this on every production code path that calls a contract's `.tx()` or
  * `.query()` against a live chain.
  *
+ * @param client - a connected `PolkadotClient`.
+ * @param descriptor - the descriptor for the **same** chain `client` is
+ *   connected to. This pairing is the caller's responsibility: the descriptor
+ *   is only known at a type level, so a descriptor for a different chain cannot
+ *   be caught here and surfaces later as a cryptic call failure. Pass the
+ *   descriptor whose genesis matches the client's chain.
+ *
  * @example
  * ```ts
  * import { paseo_asset_hub } from "@parity/product-sdk-descriptors/paseo-asset-hub";
@@ -160,7 +223,14 @@ export function createContractRuntime(api: ReviveTypedApi): ContractRuntime {
 export function createContractRuntimeFromClient<TDescriptor>(
     client: PolkadotClient,
     descriptor: TDescriptor,
+    options?: ContractRuntimeOptions,
 ): ContractRuntime {
+    const defaultAt: ContractDryRunAt = options?.at ?? "best";
+    // `descriptor` is a caller-supplied type-only token; PAPI gives us no
+    // runtime handle to assert it matches `client`'s chain, so the pairing is a
+    // documented precondition (see @param) rather than something checked here.
+    // The cast is unavoidable: the generic descriptor is narrowed to PAPI's
+    // `getTypedApi` parameter, then to the Revive-shaped API this runtime needs.
     const typed = client.getTypedApi(
         descriptor as Parameters<PolkadotClient["getTypedApi"]>[0],
     ) as unknown as ReviveTypedApi;
@@ -169,8 +239,10 @@ export function createContractRuntimeFromClient<TDescriptor>(
     };
     return {
         api: typed,
-        dryRunCall: (origin, dest, value, gas, deposit, data) =>
-            unsafe.apis.ReviveApi.call(origin, dest, value, gas, deposit, data),
+        dryRunCall: (origin, dest, value, gas, deposit, data, callOpts) =>
+            unsafe.apis.ReviveApi.call(origin, dest, value, gas, deposit, data, {
+                at: callOpts?.at ?? defaultAt,
+            }),
     };
 }
 
@@ -193,7 +265,8 @@ export function createContractRuntimeFromClient<TDescriptor>(
  * @param address - The SS58 address of the account to map.
  * @param signer - A signer matching `address`.
  * @param options - Optional timeout / status callback (forwarded to the underlying tx).
- * @returns The `TxResult` from the mapping extrinsic, or `null` if already mapped.
+ * @returns A `Result`: `ok(TxResult)` from the mapping extrinsic, `ok(null)` if already mapped,
+ *   or `err(TxError)` on failure. Delegates to `@parity/product-sdk-tx`'s `ensureAccountMapped`.
  *
  * @example
  * ```ts
@@ -207,16 +280,50 @@ export function createContractRuntimeFromClient<TDescriptor>(
 export async function ensureContractAccountMapped(
     runtime: ContractRuntime,
     address: SS58String,
-    signer: PolkadotSigner,
+    signer: CommonSignerTxCreator,
     options?: { timeoutMs?: number; onStatus?: (s: string) => void },
-): Promise<TxResult | null> {
+): Promise<Result<TxResult | null, TxError>> {
     const checker = {
         addressIsMapped: async (addr: string): Promise<boolean> => {
-            const h160 = ss58ToH160(addr) as HexString;
-            return (await runtime.api.query.Revive.OriginalAccount.getValue(h160)) !== undefined;
+            const mapped = await isContractAccountMapped(runtime, addr as SS58String);
+            // ensureAccountMapped expects a throwing probe; it catches and
+            // wraps this in a TxAccountMappingError with the cause attached.
+            if (!mapped.ok) throw mapped.error;
+            return mapped.value;
         },
     };
     return ensureAccountMapped(address, signer, checker, runtime.api, options);
+}
+
+/**
+ * Read-only probe: is `address` mapped on `pallet-revive`?
+ *
+ * The read half of {@link ensureContractAccountMapped}: checks
+ * `Revive.OriginalAccount` for the H160 derived from `address` without
+ * needing a signer, so it can never submit a transaction or prompt a wallet.
+ * Use it for readiness checks ("can this account make contract calls right
+ * now?") from paths that must stay side-effect free.
+ *
+ * @param runtime - The contract runtime (typically `createContractRuntime(...)`).
+ * @param address - The SS58 address to check.
+ * @returns A {@link Result}: `ok(true)` when the mapping exists, `ok(false)` when it
+ *   doesn't, or `err(ContractError)` when the address can't be converted or the
+ *   storage query fails (underlying error attached as `cause`).
+ */
+export async function isContractAccountMapped(
+    runtime: ContractRuntime,
+    address: SS58String,
+): Promise<Result<boolean, ContractError>> {
+    try {
+        const h160 = ss58ToH160(address) as HexString;
+        const mapped =
+            (await runtime.api.query.Revive.OriginalAccount.getValue(h160)) !== undefined;
+        return ok(mapped);
+    } catch (cause) {
+        return err(
+            new ContractError(`Failed to check pallet-revive mapping for ${address}`, { cause }),
+        );
+    }
 }
 
 if (import.meta.vitest) {
@@ -226,7 +333,7 @@ if (import.meta.vitest) {
         // Pin the wiring: storage hit ⇒ short-circuit to null without
         // submitting; H160 (not SS58) is what reaches the storage query.
         const aliceSs58 = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY" as SS58String;
-        const fakeSigner = { publicKey: new Uint8Array(32) } as unknown as PolkadotSigner;
+        const fakeSigner = { publicKey: new Uint8Array(32) } as unknown as CommonSignerTxCreator;
 
         function makeRuntime(opts: {
             mapped: boolean;
@@ -273,11 +380,12 @@ if (import.meta.vitest) {
             return { runtime, getValue, mapAccount };
         }
 
-        test("returns null without submitting when storage already has the mapping", async () => {
+        test("returns ok(null) without submitting when storage already has the mapping", async () => {
             const { runtime, getValue, mapAccount } = makeRuntime({ mapped: true });
             const result = await ensureContractAccountMapped(runtime, aliceSs58, fakeSigner);
 
-            expect(result).toBeNull();
+            expect(result.ok).toBe(true);
+            if (result.ok) expect(result.value).toBeNull();
             // The H160 derivation hands a `0x…` hex string to the storage
             // query — not the SS58 address. If the wiring ever forwards the
             // SS58 by accident, this assertion catches it.
@@ -286,6 +394,223 @@ if (import.meta.vitest) {
             expect(passedAddress.startsWith("0x")).toBe(true);
             expect(passedAddress.length).toBe(2 + 40);
             expect(mapAccount).not.toHaveBeenCalled();
+        });
+    });
+
+    describe("isContractAccountMapped", () => {
+        const aliceSs58 = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY" as SS58String;
+
+        function makeReadRuntime(getValue: ReturnType<typeof vi.fn>): ContractRuntime {
+            return {
+                api: {
+                    query: {
+                        Revive: {
+                            OriginalAccount: { getValue },
+                        },
+                    },
+                } as unknown as ReviveTypedApi,
+                dryRunCall: () => {
+                    throw new Error("dryRunCall is unrelated to the mapping read");
+                },
+            };
+        }
+
+        test("returns ok(true) when the mapping exists", async () => {
+            const getValue = vi.fn(async () => "5mappedSs58" as SS58String);
+            const result = await isContractAccountMapped(makeReadRuntime(getValue), aliceSs58);
+
+            expect(result.ok).toBe(true);
+            if (result.ok) expect(result.value).toBe(true);
+        });
+
+        test("returns ok(false) when no mapping exists", async () => {
+            const getValue = vi.fn(async () => undefined);
+            const result = await isContractAccountMapped(makeReadRuntime(getValue), aliceSs58);
+
+            expect(result.ok).toBe(true);
+            if (result.ok) expect(result.value).toBe(false);
+        });
+
+        test("queries by the derived H160, not the SS58 address", async () => {
+            const getValue = vi.fn(async (_h160: string) => undefined);
+            await isContractAccountMapped(makeReadRuntime(getValue), aliceSs58);
+
+            expect(getValue).toHaveBeenCalledTimes(1);
+            const passedAddress = getValue.mock.calls[0][0];
+            expect(passedAddress.startsWith("0x")).toBe(true);
+            expect(passedAddress.length).toBe(2 + 40);
+        });
+
+        test("returns err(ContractError) with cause when the storage query fails", async () => {
+            const underlying = new Error("RPC connection lost");
+            const getValue = vi.fn(async () => {
+                throw underlying;
+            });
+            const result = await isContractAccountMapped(makeReadRuntime(getValue), aliceSs58);
+
+            expect(result.ok).toBe(false);
+            if (!result.ok) {
+                expect(result.error).toBeInstanceOf(ContractError);
+                expect(result.error.cause).toBe(underlying);
+                expect(result.error.message).toContain(aliceSs58);
+            }
+        });
+
+        test("returns err(ContractError) for an address that is not valid SS58", async () => {
+            const getValue = vi.fn(async () => undefined);
+            const result = await isContractAccountMapped(
+                makeReadRuntime(getValue),
+                "not-an-address" as SS58String,
+            );
+
+            expect(result.ok).toBe(false);
+            if (!result.ok) expect(result.error).toBeInstanceOf(ContractError);
+            // The failure happens at H160 derivation — the chain is never hit.
+            expect(getValue).not.toHaveBeenCalled();
+        });
+    });
+
+    describe("createContractRuntime — at-block routing", () => {
+        // The contract is: a `.query()` against the runtime resolves at
+        // best-block by default so it observes the same state as `.tx()` /
+        // `batchSubmitAndWatch()` (which resolve at best-block). Callers can
+        // override per call. These tests pin both behaviours by capturing the
+        // options that arrive at the underlying `ReviveApi.call`.
+        const origin = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY" as SS58String;
+        const dest = "0x0102030405060708090a0b0c0d0e0f1011121314" as HexString;
+
+        function makeApi(): {
+            api: ReviveTypedApi;
+            calls: Array<unknown[]>;
+        } {
+            const calls: Array<unknown[]> = [];
+            const api = {
+                apis: {
+                    ReviveApi: {
+                        call: (...args: unknown[]) => {
+                            calls.push(args);
+                            return Promise.resolve({
+                                weight_consumed: { ref_time: 0n, proof_size: 0n },
+                                weight_required: { ref_time: 1n, proof_size: 1n },
+                                storage_deposit: { type: "Refund", value: 0n },
+                                max_storage_deposit: { type: "Refund", value: 0n },
+                                gas_consumed: 0n,
+                                result: {
+                                    success: true,
+                                    value: { flags: 0, data: new Uint8Array(0) },
+                                },
+                            });
+                        },
+                    },
+                },
+            } as unknown as ReviveTypedApi;
+            return { api, calls };
+        }
+
+        test("defaults to `at: best` when no option is passed to the factory", async () => {
+            const { api, calls } = makeApi();
+            const runtime = createContractRuntime(api);
+            await runtime.dryRunCall(origin, dest, 0n, undefined, undefined, new Uint8Array(0));
+            expect(calls[0]?.[6]).toEqual({ at: "best" });
+        });
+
+        test("respects an explicit factory default", async () => {
+            const { api, calls } = makeApi();
+            const runtime = createContractRuntime(api, { at: "finalized" });
+            await runtime.dryRunCall(origin, dest, 0n, undefined, undefined, new Uint8Array(0));
+            expect(calls[0]?.[6]).toEqual({ at: "finalized" });
+        });
+
+        test("per-call `at` option overrides the factory default", async () => {
+            const { api, calls } = makeApi();
+            const runtime = createContractRuntime(api, { at: "best" });
+            const blockHash = `0x${"ab".repeat(32)}` as HexString;
+            await runtime.dryRunCall(origin, dest, 0n, undefined, undefined, new Uint8Array(0), {
+                at: blockHash,
+            });
+            expect(calls[0]?.[6]).toEqual({ at: blockHash });
+        });
+
+        test("explicit per-call `at: best` is forwarded even when factory default is `finalized`", async () => {
+            const { api, calls } = makeApi();
+            const runtime = createContractRuntime(api, { at: "finalized" });
+            await runtime.dryRunCall(origin, dest, 0n, undefined, undefined, new Uint8Array(0), {
+                at: "best",
+            });
+            expect(calls[0]?.[6]).toEqual({ at: "best" });
+        });
+    });
+
+    describe("createContractRuntimeFromClient — at-block routing", () => {
+        // The production factory has its own (parallel) `at` plumbing
+        // through `getUnsafeApi()`. A regression in this branch would slip
+        // past the typed-API tests above, so we mock the client and pin the
+        // same contract: factory default applied, per-call override wins.
+        const origin = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY" as SS58String;
+        const dest = "0x0102030405060708090a0b0c0d0e0f1011121314" as HexString;
+
+        function makeClient(): {
+            client: PolkadotClient;
+            calls: Array<unknown[]>;
+        } {
+            const calls: Array<unknown[]> = [];
+            const unsafe = {
+                apis: {
+                    ReviveApi: {
+                        call: (...args: unknown[]) => {
+                            calls.push(args);
+                            return Promise.resolve({
+                                weight_consumed: { ref_time: 0n, proof_size: 0n },
+                                weight_required: { ref_time: 1n, proof_size: 1n },
+                                storage_deposit: { type: "Refund", value: 0n },
+                                max_storage_deposit: { type: "Refund", value: 0n },
+                                gas_consumed: 0n,
+                                result: {
+                                    success: true,
+                                    value: { flags: 0, data: new Uint8Array(0) },
+                                },
+                            });
+                        },
+                    },
+                },
+            };
+            const client = {
+                getTypedApi: () => ({}) as never,
+                getUnsafeApi: () => unsafe,
+            } as unknown as PolkadotClient;
+            return { client, calls };
+        }
+
+        test("defaults to `at: best` when no factory option is set", async () => {
+            const { client, calls } = makeClient();
+            const runtime = createContractRuntimeFromClient(client, {});
+            await runtime.dryRunCall(origin, dest, 0n, undefined, undefined, new Uint8Array(0));
+            expect(calls[0]?.[6]).toEqual({ at: "best" });
+        });
+
+        test("respects an explicit factory default", async () => {
+            const { client, calls } = makeClient();
+            const runtime = createContractRuntimeFromClient(client, {}, { at: "finalized" });
+            await runtime.dryRunCall(origin, dest, 0n, undefined, undefined, new Uint8Array(0));
+            expect(calls[0]?.[6]).toEqual({ at: "finalized" });
+        });
+
+        test("per-call `at` overrides factory default through the unsafe-API path", async () => {
+            const { client, calls } = makeClient();
+            const runtime = createContractRuntimeFromClient(client, {}, { at: "best" });
+            await runtime.dryRunCall(origin, dest, 0n, undefined, undefined, new Uint8Array(0), {
+                at: "finalized",
+            });
+            expect(calls[0]?.[6]).toEqual({ at: "finalized" });
+        });
+
+        test("explicit per-call `at: best` is forwarded even when factory default is `finalized`", async () => {
+            const { client, calls } = makeClient();
+            const runtime = createContractRuntimeFromClient(client, {}, { at: "finalized" });
+            await runtime.dryRunCall(origin, dest, 0n, undefined, undefined, new Uint8Array(0), {
+                at: "best",
+            });
+            expect(calls[0]?.[6]).toEqual({ at: "best" });
         });
     });
 }

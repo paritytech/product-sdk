@@ -1,11 +1,18 @@
-import type { PolkadotSigner } from "polkadot-api";
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
 import { createLogger } from "@parity/product-sdk-logger";
+import { type Result, err, normalizeError, ok } from "@parity/result";
+import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
+import { InvalidTxError } from "polkadot-api";
 
 import {
     TxDispatchError,
+    TxError,
     TxSigningRejectedError,
     TxTimeoutError,
+    TxValidityError,
     formatDispatchError,
+    formatValidityError,
     isSigningRejection,
 } from "./errors.js";
 import type { SubmitOptions, SubmittableTransaction, TxEvent, TxResult } from "./types.js";
@@ -42,25 +49,51 @@ function buildTxResult(
 }
 
 /**
+ * Detect polkadot-api's `InvalidTxError` — how a *pre-inclusion* validity
+ * failure (e.g. `InvalidTransaction::Payment`) reaches the subscription's
+ * error channel. Its `.error` carries the decoded `TransactionValidityError`.
+ * `instanceof` can miss across duplicated polkadot-api copies in the module
+ * graph, so also match by the `name` its constructor sets.
+ */
+function isInvalidTxError(error: unknown): error is InvalidTxError {
+    return (
+        error instanceof InvalidTxError ||
+        (error instanceof Error && error.name === "InvalidTxError" && "error" in error)
+    );
+}
+
+function classifyFailure(event: { dispatchError?: unknown }, formatted: string): TxError {
+    // Only called on included events (best-block / finalized). A missing
+    // dispatchError here is an anomalous included failure we couldn't decode —
+    // NOT a pre-inclusion validity error (those arrive via InvalidTxError on the
+    // subscription error channel and are surfaced as TxValidityError).
+    return new TxDispatchError(
+        event.dispatchError,
+        event.dispatchError == null ? "no decodable dispatch error" : formatted,
+    );
+}
+
+/**
  * Submit a transaction and watch its lifecycle through signing, broadcasting,
  * block inclusion, and (optionally) finalization.
  *
- * @param tx - A transaction object with `signSubmitAndWatch`. Works with raw PAPI
+ * @param tx - A transaction object with `createSubmitAndWatch`. Works with raw PAPI
  *   transactions and Ink SDK `AsyncTransaction` wrappers (resolved automatically).
  * @param signer - The signer to use. Can come from the Host API
  *   (`getProductAccountSigner`) or {@link createDevSigner}.
  * @param options - Submission options (waitFor, timeout, mortality, status callback).
- * @returns The transaction result once included/finalized.
- *
- * @throws {TxTimeoutError} If the transaction does not reach the target state within `timeoutMs`.
- * @throws {TxDispatchError} If the on-chain dispatch fails (e.g., insufficient balance, contract revert).
- * @throws {TxSigningRejectedError} If the user rejects signing in their wallet.
+ * @returns A {@link Result}: `ok(TxResult)` once included/finalized, or `err(TxError)` on failure.
+ *   The `err` channel carries a typed `TxError` — a `TxTimeoutError` (target state not reached
+ *   within `timeoutMs`), `TxDispatchError` (on-chain dispatch failed, e.g. insufficient balance or
+ *   contract revert), `TxValidityError` (pre-inclusion validity/submission failure, e.g.
+ *   `InvalidTransaction::Payment` — no dispatch error exists for these), `TxSigningRejectedError`
+ *   (user rejected signing), or a base `TxError` wrapping any other failure.
  */
 export async function submitAndWatch(
     tx: SubmittableTransaction,
-    signer: PolkadotSigner,
+    signer: CommonSignerTxCreator,
     options?: SubmitOptions,
-): Promise<TxResult> {
+): Promise<Result<TxResult, TxError>> {
     const waitFor = options?.waitFor ?? "best-block";
     const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const mortalityPeriod = options?.mortalityPeriod ?? DEFAULT_MORTALITY_PERIOD;
@@ -68,7 +101,7 @@ export async function submitAndWatch(
 
     const resolvedTx = await resolveTransaction(tx);
 
-    return new Promise<TxResult>((resolve, reject) => {
+    return new Promise<Result<TxResult, TxError>>((resolve) => {
         let settled = false;
         let subscription: { unsubscribe: () => void } | null = null;
 
@@ -77,7 +110,7 @@ export async function submitAndWatch(
             if (!settled) {
                 settled = true;
                 onStatus?.("error");
-                reject(new TxTimeoutError(timeoutMs));
+                resolve(err(new TxTimeoutError(timeoutMs)));
             }
         }, timeoutMs);
 
@@ -86,23 +119,24 @@ export async function submitAndWatch(
             subscription?.unsubscribe();
         }
 
-        function settleReject(error: Error): void {
+        /** Settle the outcome on the `err` channel, normalizing to a `TxError`. */
+        function settleErr(error: unknown): void {
             if (settled) return;
             settled = true;
             teardown();
             onStatus?.("error");
-            reject(error);
+            resolve(err(normalizeError(error, TxError)));
         }
 
         try {
-            const observable = resolvedTx.signSubmitAndWatch(signer, {
+            const observable = resolvedTx.createSubmitAndWatch(signer, {
                 mortality: { mortal: true, period: mortalityPeriod },
             });
 
             subscription = observable.subscribe({
                 next: (event: TxEvent) => {
                     switch (event.type) {
-                        case "signed": {
+                        case "created": {
                             log.info("Transaction signed", { txHash: event.txHash });
                             onStatus?.("signing");
                             break;
@@ -112,9 +146,7 @@ export async function submitAndWatch(
                             onStatus?.("broadcasting");
                             break;
                         }
-                        case "txBestBlocksState": {
-                            if (!event.found) break;
-
+                        case "inBestBlock": {
                             if (event.ok === false) {
                                 const formatted = formatDispatchError({
                                     ok: false,
@@ -124,7 +156,7 @@ export async function submitAndWatch(
                                     formatted,
                                     block: event.block,
                                 });
-                                settleReject(new TxDispatchError(event.dispatchError, formatted));
+                                settleErr(classifyFailure(event, formatted));
                                 return;
                             }
 
@@ -143,12 +175,14 @@ export async function submitAndWatch(
                                 settled = true;
                                 clearTimeout(timer);
                                 resolve(
-                                    buildTxResult(
-                                        event as TxEvent & {
-                                            ok: boolean;
-                                            block: TxResult["block"];
-                                            events: unknown[];
-                                        },
+                                    ok(
+                                        buildTxResult(
+                                            event as TxEvent & {
+                                                ok: boolean;
+                                                block: TxResult["block"];
+                                                events: unknown[];
+                                            },
+                                        ),
                                     ),
                                 );
                             }
@@ -173,9 +207,7 @@ export async function submitAndWatch(
                                         { formatted, block: event.block },
                                     );
                                 } else {
-                                    settleReject(
-                                        new TxDispatchError(event.dispatchError, formatted),
-                                    );
+                                    settleErr(classifyFailure(event, formatted));
                                 }
                                 subscription?.unsubscribe();
                                 return;
@@ -186,7 +218,7 @@ export async function submitAndWatch(
                             if (!settled) {
                                 settled = true;
                                 teardown();
-                                resolve(buildTxResult(event));
+                                resolve(ok(buildTxResult(event)));
                             } else {
                                 // Already resolved at best-block, finalization confirmed success.
                                 subscription?.unsubscribe();
@@ -195,24 +227,32 @@ export async function submitAndWatch(
                         }
                     }
                 },
-                error: (err: Error) => {
-                    log.error("Transaction subscription error", { error: err.message });
+                error: (subErr: Error) => {
+                    log.error("Transaction subscription error", { error: subErr.message });
 
-                    if (isSigningRejection(err)) {
-                        settleReject(new TxSigningRejectedError());
+                    if (isInvalidTxError(subErr)) {
+                        // Pre-inclusion validity failure: PAPI rejects the
+                        // subscription with an InvalidTxError whose `.error`
+                        // holds the decoded reason (e.g. Invalid.Payment) —
+                        // surface it typed instead of as an opaque TxError.
+                        settleErr(
+                            new TxValidityError(subErr.error, formatValidityError(subErr.error)),
+                        );
+                    } else if (isSigningRejection(subErr)) {
+                        settleErr(new TxSigningRejectedError());
                     } else {
-                        settleReject(err);
+                        settleErr(subErr);
                     }
                 },
             });
-        } catch (err) {
-            log.error("Failed to start transaction", { error: (err as Error).message });
+        } catch (caughtErr) {
+            log.error("Failed to start transaction", { error: (caughtErr as Error).message });
             teardown();
 
-            if (isSigningRejection(err)) {
-                settleReject(new TxSigningRejectedError());
+            if (isSigningRejection(caughtErr)) {
+                settleErr(new TxSigningRejectedError());
             } else {
-                settleReject(err as Error);
+                settleErr(caughtErr);
             }
         }
     });
@@ -236,7 +276,7 @@ if (import.meta.vitest) {
         emitFn: (handlers: MockSubscribeHandlers) => void,
     ): SubmittableTransaction {
         return {
-            signSubmitAndWatch: (_signer: PolkadotSigner, _options?: unknown) => ({
+            createSubmitAndWatch: (_signer: CommonSignerTxCreator, _options?: unknown) => ({
                 subscribe: (handlers: MockSubscribeHandlers) => {
                     const unsub = vi.fn();
                     // Emit events asynchronously so the subscription is returned first
@@ -247,22 +287,20 @@ if (import.meta.vitest) {
         };
     }
 
-    const mockSigner = {} as PolkadotSigner;
+    const mockSigner = {} as CommonSignerTxCreator;
 
-    const signedEvent: TxEvent = { type: "signed", txHash: "0xabc" };
+    const signedEvent: TxEvent = { type: "created", txHash: "0xabc" };
     const broadcastedEvent: TxEvent = { type: "broadcasted", txHash: "0xabc" };
     const bestBlockOk: TxEvent = {
-        type: "txBestBlocksState",
+        type: "inBestBlock",
         txHash: "0xabc",
-        found: true,
         ok: true,
         events: [{ id: 1 }],
         block: { hash: "0xblock1", number: 100, index: 0 },
     };
     const bestBlockFail: TxEvent = {
-        type: "txBestBlocksState",
+        type: "inBestBlock",
         txHash: "0xabc",
-        found: true,
         ok: false,
         events: [],
         block: { hash: "0xblock1", number: 100, index: 0 },
@@ -288,7 +326,7 @@ if (import.meta.vitest) {
     };
 
     describe("submitAndWatch", () => {
-        test("resolves at best-block by default", async () => {
+        test("resolves ok at best-block by default", async () => {
             const tx = createMockTx((h) => {
                 h.next(signedEvent);
                 h.next(broadcastedEvent);
@@ -297,10 +335,10 @@ if (import.meta.vitest) {
             });
             const result = await submitAndWatch(tx, mockSigner);
             expect(result.ok).toBe(true);
-            expect(result.block.number).toBe(100);
+            if (result.ok) expect(result.value.block.number).toBe(100);
         });
 
-        test("resolves at finalized when configured", async () => {
+        test("resolves ok at finalized when configured", async () => {
             const tx = createMockTx((h) => {
                 h.next(signedEvent);
                 h.next(bestBlockOk);
@@ -308,36 +346,93 @@ if (import.meta.vitest) {
             });
             const result = await submitAndWatch(tx, mockSigner, { waitFor: "finalized" });
             expect(result.ok).toBe(true);
-            expect(result.block.number).toBe(101);
+            if (result.ok) expect(result.value.block.number).toBe(101);
         });
 
-        test("rejects with TxDispatchError on best-block failure", async () => {
+        test("returns err(TxDispatchError) on best-block failure", async () => {
             const tx = createMockTx((h) => {
                 h.next(signedEvent);
                 h.next(bestBlockFail);
             });
-            await expect(submitAndWatch(tx, mockSigner)).rejects.toThrow(TxDispatchError);
+            const result = await submitAndWatch(tx, mockSigner);
+            expect(result.ok).toBe(false);
+            if (!result.ok) expect(result.error).toBeInstanceOf(TxDispatchError);
         });
 
-        test("rejects with TxDispatchError on finalized failure", async () => {
+        test("returns err(TxDispatchError) on finalized failure", async () => {
             const tx = createMockTx((h) => {
                 h.next(signedEvent);
                 h.next(finalizedFail);
             });
-            await expect(submitAndWatch(tx, mockSigner, { waitFor: "finalized" })).rejects.toThrow(
-                TxDispatchError,
-            );
+            const result = await submitAndWatch(tx, mockSigner, { waitFor: "finalized" });
+            expect(result.ok).toBe(false);
+            if (!result.ok) expect(result.error).toBeInstanceOf(TxDispatchError);
         });
 
-        test("rejects with TxTimeoutError after timeout", async () => {
+        test("returns err(TxValidityError) when PAPI rejects with InvalidTxError (pre-inclusion)", async () => {
+            // The real pre-inclusion path: PAPI errors the subscription with
+            // an InvalidTxError carrying the decoded TransactionValidityError.
+            const payload = { type: "Invalid", value: { type: "Payment" } };
+            const tx = createMockTx((h) => {
+                h.error(new InvalidTxError(payload));
+            });
+            const result = await submitAndWatch(tx, mockSigner);
+            expect(result.ok).toBe(false);
+            if (!result.ok) {
+                expect(result.error).toBeInstanceOf(TxValidityError);
+                const validityError = result.error as TxValidityError;
+                expect(validityError.reason).toBe(payload);
+                expect(validityError.formatted).toBe("Invalid.Payment");
+                expect(validityError.message).toBe(
+                    "Transaction failed before inclusion: Invalid.Payment",
+                );
+            }
+        });
+
+        test("returns err(TxDispatchError) on best-block failure without dispatchError", async () => {
+            const failedEvent = { ...bestBlockFail, dispatchError: undefined } as TxEvent;
+            const tx = createMockTx((h) => {
+                h.next(signedEvent);
+                h.next(failedEvent);
+            });
+            const result = await submitAndWatch(tx, mockSigner);
+            expect(result.ok).toBe(false);
+            if (!result.ok) {
+                expect(result.error).toBeInstanceOf(TxDispatchError);
+                // Pin the exact message: a placeholder `formatted` here must
+                // not double up with the class's own prefix.
+                expect(result.error.message).toBe(
+                    "Transaction dispatch failed: no decodable dispatch error",
+                );
+            }
+        });
+
+        test("returns err(TxDispatchError) on finalized failure without dispatchError", async () => {
+            const failedEvent = { ...finalizedFail, dispatchError: undefined } as TxEvent;
+            const tx = createMockTx((h) => {
+                h.next(signedEvent);
+                h.next(failedEvent);
+            });
+            const result = await submitAndWatch(tx, mockSigner, { waitFor: "finalized" });
+            expect(result.ok).toBe(false);
+            if (!result.ok) {
+                expect(result.error).toBeInstanceOf(TxDispatchError);
+                expect(result.error.message).toBe(
+                    "Transaction dispatch failed: no decodable dispatch error",
+                );
+            }
+        });
+
+        test("returns err(TxTimeoutError) after timeout", async () => {
             const tx = createMockTx(() => {
                 // Never emits any events - tx hangs forever
             });
-            const error = await submitAndWatch(tx, mockSigner, { timeoutMs: 50 }).catch(
-                (e: unknown) => e,
-            );
-            expect(error).toBeInstanceOf(TxTimeoutError);
-            expect((error as TxTimeoutError).timeoutMs).toBe(50);
+            const result = await submitAndWatch(tx, mockSigner, { timeoutMs: 50 });
+            expect(result.ok).toBe(false);
+            if (!result.ok) {
+                expect(result.error).toBeInstanceOf(TxTimeoutError);
+                expect((result.error as TxTimeoutError).timeoutMs).toBe(50);
+            }
         });
 
         test("calls onStatus callbacks in order", async () => {
@@ -359,7 +454,7 @@ if (import.meta.vitest) {
                 h.next(bestBlockOk);
             });
             const wrappedTx: SubmittableTransaction = {
-                signSubmitAndWatch: () => {
+                createSubmitAndWatch: () => {
                     throw new Error("Should not be called on outer tx");
                 },
                 waited: Promise.resolve(innerTx),
@@ -371,7 +466,7 @@ if (import.meta.vitest) {
         test("passes mortality options", async () => {
             let capturedOptions: unknown;
             const tx: SubmittableTransaction = {
-                signSubmitAndWatch: (_signer: PolkadotSigner, options?: unknown) => {
+                createSubmitAndWatch: (_signer: CommonSignerTxCreator, options?: unknown) => {
                     capturedOptions = options;
                     return {
                         subscribe: (handlers: MockSubscribeHandlers) => {
@@ -392,16 +487,17 @@ if (import.meta.vitest) {
             const tx = createMockTx((h) => {
                 h.error(new Error("User rejected the request"));
             });
-            await expect(submitAndWatch(tx, mockSigner)).rejects.toThrow(TxSigningRejectedError);
+            const result = await submitAndWatch(tx, mockSigner);
+            expect(result.ok).toBe(false);
+            if (!result.ok) expect(result.error).toBeInstanceOf(TxSigningRejectedError);
         });
 
-        test("skips txBestBlocksState with found=false", async () => {
+        test("skips notInBestBlock", async () => {
             const tx = createMockTx((h) => {
                 h.next(signedEvent);
                 h.next({
-                    type: "txBestBlocksState",
+                    type: "notInBestBlock",
                     txHash: "0xabc",
-                    found: false,
                 });
                 h.next(bestBlockOk);
             });
@@ -409,22 +505,31 @@ if (import.meta.vitest) {
             expect(result.ok).toBe(true);
         });
 
-        test("rejects with original error for non-rejection Observable errors", async () => {
+        test("returns err wrapping the original error for non-rejection Observable errors", async () => {
             const tx = createMockTx((h) => {
                 h.error(new Error("WebSocket disconnected"));
             });
-            const err = await submitAndWatch(tx, mockSigner).catch((e) => e);
-            expect(err.message).toBe("WebSocket disconnected");
-            expect(err).not.toBeInstanceOf(TxSigningRejectedError);
+            const result = await submitAndWatch(tx, mockSigner);
+            expect(result.ok).toBe(false);
+            if (!result.ok) {
+                expect(result.error).toBeInstanceOf(TxError);
+                expect(result.error.message).toBe("WebSocket disconnected");
+                expect(result.error).not.toBeInstanceOf(TxSigningRejectedError);
+            }
         });
 
-        test("handles synchronous throw from signSubmitAndWatch", async () => {
+        test("returns err wrapping a synchronous throw from createSubmitAndWatch", async () => {
             const tx: SubmittableTransaction = {
-                signSubmitAndWatch: () => {
+                createSubmitAndWatch: () => {
                     throw new Error("Signer not available");
                 },
             };
-            await expect(submitAndWatch(tx, mockSigner)).rejects.toThrow("Signer not available");
+            const result = await submitAndWatch(tx, mockSigner);
+            expect(result.ok).toBe(false);
+            if (!result.ok) {
+                expect(result.error).toBeInstanceOf(TxError);
+                expect(result.error.message).toBe("Signer not available");
+            }
         });
 
         test("calls onStatus error on dispatch failure", async () => {
@@ -468,14 +573,13 @@ if (import.meta.vitest) {
             configureLogs({ handler: () => {} });
         });
 
-        test("does not resolve when txBestBlocksState ok is undefined", async () => {
+        test("does not resolve when inBestBlock ok is undefined", async () => {
             const tx = createMockTx((h) => {
                 h.next(signedEvent);
                 // ok is undefined (not explicitly true or false)
                 h.next({
-                    type: "txBestBlocksState",
+                    type: "inBestBlock",
                     txHash: "0xabc",
-                    found: true,
                     events: [{ id: 1 }],
                     block: { hash: "0xblock1", number: 100, index: 0 },
                     // ok intentionally omitted
@@ -486,7 +590,8 @@ if (import.meta.vitest) {
 
             const result = await submitAndWatch(tx, mockSigner);
             // Should resolve from finalized, not best-block (since ok was undefined)
-            expect(result.block.number).toBe(101);
+            expect(result.ok).toBe(true);
+            if (result.ok) expect(result.value.block.number).toBe(101);
         });
     });
 }

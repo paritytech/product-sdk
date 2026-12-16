@@ -1,3 +1,5 @@
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
 import { defineConfig } from "tsup";
 
 export default defineConfig({
@@ -5,6 +7,7 @@ export default defineConfig({
         index: "src/index.ts",
         codegen: "src/codegen.ts",
         pvm: "src/pvm.ts",
+        testing: "src/testing.ts",
     },
     format: ["esm"],
     dts: true,

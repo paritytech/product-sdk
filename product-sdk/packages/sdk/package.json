@@ -1,6 +1,6 @@
 {
     "name": "@parity/product-sdk",
-    "version": "0.5.0",
+    "version": "0.50.0",
     "description": "Unified SDK for building products in the Polkadot ecosystem - umbrella package",
     "type": "module",
     "sideEffects": false,
@@ -16,9 +16,9 @@
             "import": "./dist/address/index.js",
             "types": "./dist/address/index.d.ts"
         },
-        "./bulletin": {
-            "import": "./dist/bulletin/index.js",
-            "types": "./dist/bulletin/index.d.ts"
+        "./cloud-storage": {
+            "import": "./dist/cloud-storage/index.js",
+            "types": "./dist/cloud-storage/index.d.ts"
         },
         "./chain": {
             "import": "./dist/chain/index.js",
@@ -52,38 +52,76 @@
             "import": "./dist/identity/index.js",
             "types": "./dist/identity/index.d.ts"
         },
+        "./individuality": {
+            "import": "./dist/individuality/index.js",
+            "types": "./dist/individuality/index.d.ts"
+        },
+        "./individuality/host": {
+            "import": "./dist/individuality/host.js",
+            "types": "./dist/individuality/host.d.ts"
+        },
+        "./nfts": {
+            "import": "./dist/nfts/index.js",
+            "types": "./dist/nfts/index.d.ts"
+        },
+        "./profile": {
+            "import": "./dist/profile/index.js",
+            "types": "./dist/profile/index.d.ts"
+        },
+        "./reputation": {
+            "import": "./dist/reputation/index.js",
+            "types": "./dist/reputation/index.d.ts"
+        },
         "./react": {
             "import": "./dist/react/index.js",
             "types": "./dist/react/index.d.ts"
         },
-        "./storage": {
-            "import": "./dist/storage/index.js",
-            "types": "./dist/storage/index.d.ts"
+        "./local-storage": {
+            "import": "./dist/local-storage/index.js",
+            "types": "./dist/local-storage/index.d.ts"
+        },
+        "./renderer": {
+            "import": "./dist/renderer/index.js",
+            "types": "./dist/renderer/index.d.ts"
         },
         "./wallet": {
             "import": "./dist/wallet/index.js",
             "types": "./dist/wallet/index.d.ts"
+        },
+        "./testing": {
+            "import": "./dist/testing/index.js",
+            "types": "./dist/testing/index.d.ts"
         }
     },
     "files": ["dist", "src"],
     "scripts": {
         "build": "NODE_OPTIONS=--max-old-space-size=8192 tsup",
-        "clean": "rm -rf dist"
+        "test": "vitest run",
+        "clean": "rm -rf dist",
+        "typecheck": "tsc -p tsconfig.typecheck.json"
     },
     "dependencies": {
         "@parity/product-sdk-address": "workspace:*",
-        "@parity/product-sdk-bulletin": "workspace:*",
+        "@parity/product-sdk-cloud-storage": "workspace:*",
         "@parity/product-sdk-chain-client": "workspace:*",
         "@parity/product-sdk-coin-payment": "workspace:*",
         "@parity/product-sdk-contracts": "workspace:*",
         "@parity/product-sdk-crypto": "workspace:*",
+        "@parity/product-sdk-descriptors": "workspace:*",
         "@parity/product-sdk-host": "workspace:*",
+        "@parity/product-sdk-individuality": "workspace:*",
         "@parity/product-sdk-keys": "workspace:*",
         "@parity/product-sdk-logger": "workspace:*",
         "@parity/product-sdk-merchant-payments": "workspace:*",
+        "@parity/product-sdk-errors": "workspace:*",
+        "@parity/result": "workspace:*",
+        "@parity/product-sdk-nfts": "workspace:*",
+        "@parity/product-sdk-reputation": "workspace:*",
         "@parity/product-sdk-signer": "workspace:*",
-        "@parity/product-sdk-storage": "workspace:*",
+        "@parity/product-sdk-local-storage": "workspace:*",
+        "@parity/product-sdk-renderer": "workspace:*",
         "@parity/product-sdk-tx": "workspace:*",
+        "@polkadot-api/substrate-bindings": "catalog:",
         "polkadot-api": "catalog:"
     },
     "peerDependencies": {
@@ -97,6 +135,7 @@
     "devDependencies": {
         "@types/node": "^22.0.0",
         "@types/react": "^18.0.0",
+        "neverthrow": "^8.2.0",
         "react": "^18.0.0",
         "typescript": "^5.7.0",
         "vitest": "^3.0.0"

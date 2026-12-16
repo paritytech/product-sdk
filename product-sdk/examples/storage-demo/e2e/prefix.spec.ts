@@ -1,3 +1,5 @@
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
 import { test, expect } from "./fixtures";
 import { waitForAppReady } from "./helpers";
 
@@ -5,7 +7,7 @@ import { waitForAppReady } from "./helpers";
  * Prefix namespacing through the Host API path.
  *
  * Exercises:
- *   - createKvStore({ prefix: "demo" }) → keys stored as "demo:key" on the host
+ *   - createLocalKvStore({ prefix: "demo" }) → keys stored as "demo:key" on the host
  *   - Prefixed and unprefixed stores don't collide on the same key name
  *
  * Host API surface tested:
@@ -13,7 +15,7 @@ import { waitForAppReady } from "./helpers";
  *   - hostStorage.readString("demo:key") — prefixed key retrieval
  *   - Key isolation between prefixed and unprefixed stores
  */
-test.describe("@parity/product-sdk-storage via Host API — prefix namespacing", () => {
+test.describe("@parity/product-sdk-local-storage via Host API — prefix namespacing", () => {
     test("prefixed store uses prefix:key format", async ({ testHost }) => {
         const frame = await waitForAppReady(testHost);
 
@@ -35,11 +37,15 @@ test.describe("@parity/product-sdk-storage via Host API — prefix namespacing",
             { timeout: 30_000 },
         );
 
-        // Verify host-side: the key should be stored as "test-host:demo:mykey"
-        const hostValue = await testHost.page.evaluate(() =>
-            localStorage.getItem("test-host:demo:mykey"),
-        );
-        expect(hostValue).toBe("prefixed-val");
+        // Verify host-side: the product's prefixed key reached host storage.
+        // Read through the control surface rather than the host's own
+        // localStorage -- the host's key namespacing is an implementation
+        // detail, and asserting on it is what tied this suite to one host.
+        const stored = await testHost.findProductStorage("demo:mykey");
+        expect(stored).toBeDefined();
+        expect(new TextDecoder().decode(stored!)).toBe("prefixed-val");
+        // The bare key is absent, which is what proves the prefix was applied.
+        expect(await testHost.findProductStorage("mykey")).toBeUndefined();
     });
 
     test("prefixed and unprefixed stores don't collide", async ({ testHost }) => {

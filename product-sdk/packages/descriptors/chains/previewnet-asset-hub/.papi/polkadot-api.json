@@ -5,8 +5,8 @@
         "previewnet_asset_hub": {
             "wsUrl": "wss://previewnet.substrate.dev/asset-hub",
             "metadata": "../../.papi/metadata/previewnet_asset_hub.scale",
-            "genesis": "0x860d75a890388e2ad02c54aa451264d04af89765773a51cd56868b4293c7867c",
-            "codeHash": "0x5f37267200cd24d77729c87d037f6ae97cfea75c7f703442b88cc953e04cc8ba"
+            "genesis": "0xd1b65979ef248fb2a94798ed0c3872976e6055c19e8348068cc095e98cd7dadb",
+            "codeHash": "0xe2a9b37458e6b8e4ec57d9414c8042174e6e0c0fda6c332dd0e30bab389ef676"
         }
     }
 }

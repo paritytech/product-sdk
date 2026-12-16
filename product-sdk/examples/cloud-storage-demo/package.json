@@ -1,0 +1,28 @@
+{
+    "name": "@parity/product-sdk-cloud-storage-demo",
+    "version": "0.0.1",
+    "private": true,
+    "type": "module",
+    "description": "E2E demo app for @parity/product-sdk-cloud-storage — exercises CloudStorageClient upload and query via the Host API preimage path",
+    "scripts": {
+        "dev": "vite",
+        "build": "tsc && vite build",
+        "preview": "vite preview",
+        "test:e2e": "playwright test",
+        "test:e2e:ui": "playwright test --ui",
+        "test:e2e:headed": "playwright test --headed"
+    },
+    "dependencies": {
+        "@parity/product-sdk-cloud-storage": "workspace:*",
+        "@parity/product-sdk-chain-client": "workspace:*",
+        "@parity/product-sdk-descriptors": "workspace:*",
+        "@parity/product-sdk-signer": "workspace:*",
+        "polkadot-api": "catalog:"
+    },
+    "devDependencies": {
+        "@playwright/test": "catalog:",
+        "typescript": "catalog:",
+        "vite": "catalog:",
+        "@parity/truapi-host": "catalog:"
+    }
+}

@@ -17,14 +17,12 @@
         "@parity/product-sdk-contracts": "workspace:*",
         "@parity/product-sdk-descriptors": "workspace:*",
         "@parity/product-sdk-signer": "workspace:*",
-        "@novasamatech/host-api": "catalog:",
-        "@novasamatech/product-sdk": "catalog:",
         "polkadot-api": "catalog:"
     },
     "devDependencies": {
-        "@parity/host-api-test-sdk": "catalog:",
         "@playwright/test": "catalog:",
         "typescript": "catalog:",
-        "vite": "catalog:"
+        "vite": "catalog:",
+        "@parity/truapi-host": "catalog:"
     }
 }

@@ -1,39 +1,27 @@
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
+//
+// TrUAPI-native fixture. Only the source of the fixture changed; the specs and
+// their assertions are untouched.
 import { test as base } from "@playwright/test";
 import {
     createTestHostFixture,
-    PASEO_ASSET_HUB,
-    type ChainConfig,
     type TestHost,
-} from "@parity/host-api-test-sdk/playwright";
+} from "@parity/truapi-host/testing/playwright";
+import { LIVE_CHAINS, liveChain } from "@parity/truapi-host/testing/dev-accounts";
 
-// Paseo Asset Hub uses SS58 prefix 0 -> addresses start with "1".
 export const SS58_PREFIX = 0;
 const PRODUCT_URL = "http://localhost:5260";
 
-/**
- * Paseo Asset Hub config with a configurable RPC endpoint.
- *
- * The test SDK's built-in `PASEO_ASSET_HUB` points at `wss://sys.ibp.network/asset-hub-paseo`,
- * which has been flaky (502s) during development. Override via `PASEO_AH_RPC` in CI/local
- * if you hit outages — the genesis hash is fixed, so any healthy Paseo AH RPC works.
- */
-const PASEO_AH: ChainConfig = {
-    ...PASEO_ASSET_HUB,
-    rpcUrl: process.env.PASEO_AH_RPC ?? "wss://sys.turboflakes.io/asset-hub-paseo",
-};
-
-/**
- * Default fixture: Bob on Paseo Asset Hub.
- *
- * `productAccounts` maps this app's DotNS-derived account (used by `SignerManager`
- * when it asks the host for a non-product account) to the funded dev keypair.
- */
-const bobFixture = createTestHostFixture({
-    productUrl: PRODUCT_URL,
-    accounts: ["bob"],
-    chain: PASEO_AH,
-    productAccounts: { "chain-client-demo.dot/0": "bob" },
-});
-
-export const test = base.extend<{ testHost: TestHost }>(bobFixture);
+export const test = base.extend<{ testHost: TestHost }>(
+    createTestHostFixture({
+        productUrl: PRODUCT_URL,
+        productId: "chain-client-demo.dot",
+        accounts: ["alice", "bob", "charlie", "dave"],
+        // Reads real chain state, so the host proxies to the real Asset Hub.
+        // `liveChain` keeps the proxy, the reported chain set and the runtime
+        // config's genesis in agreement; the product checks the last two.
+        ...liveChain(LIVE_CHAINS.paseoAssetHub),
+    }),
+);
 export { expect } from "@playwright/test";

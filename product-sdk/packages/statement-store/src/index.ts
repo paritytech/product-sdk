@@ -1,3 +1,5 @@
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
 /**
  * @parity/product-sdk-statement-store — Publish/subscribe over the Polkadot Statement Store.
  *
@@ -39,13 +41,12 @@ export {
     StatementDataTooLargeError,
 } from "./errors.js";
 
-// Types — re-exported from @novasamatech/sdk-statement
+// Statement value types — derived from the truapi wire types (see ./statement.ts)
 export type {
     Statement,
     SignedStatement,
     UnsignedStatement,
     Proof,
-    SubmitResult,
     SdkTopicFilter,
 } from "./types.js";
 

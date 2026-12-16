@@ -1,3 +1,5 @@
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -26,12 +28,21 @@ function ownFolderFor(pkg: Declaration, registry: PackageRegistry): string {
   const folder = registry.nameToFolder.get(pkg.name);
   if (folder) return folder;
   if (pkg.name === "@parity/product-sdk") return "sdk";
-  return pkg.name.replace(/^@parity\/product-sdk-/, "");
+  return pkg.name.replace(/^@parity\/(product-sdk-)?/, "");
 }
 
 async function writeFileAtomic(path: string, contents: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, contents, "utf8");
+}
+
+// Sidebar label for a package entry in the root API `_meta.ts`.
+// `@parity/product-sdk` → `product-sdk`, `@parity/product-sdk-foo` → `foo`,
+// anything else (e.g. `@parity/result`) is left untouched.
+function sidebarLabelFor(packageName: string): string {
+  if (packageName === "@parity/product-sdk") return "product-sdk";
+  const prefix = "@parity/product-sdk-";
+  return packageName.startsWith(prefix) ? packageName.slice(prefix.length) : packageName;
 }
 
 function labelFor(item: Declaration): string {
@@ -143,22 +154,22 @@ async function main(): Promise<void> {
     const firstLine = cleaned.split(/\r?\n/)[0]?.trim() ?? "";
     packageInfos.push({ slug, name: pkg.name, summary: firstLine });
   }
-  const slugs = packageInfos.map((p) => p.slug);
-
   // Root api _meta.ts: landing page, umbrella pinned first, then leaves
   // alphabetically. Each package slug maps to its folder; Nextra expands the
   // folder in the sidebar to show the symbol anchors from the nested _meta.ts.
-  slugs.sort((a, b) => {
-    if (a === "sdk") return -1;
-    if (b === "sdk") return 1;
-    return a.localeCompare(b);
+  // Labels drop the shared `@parity/product-sdk-` prefix so the sidebar shows
+  // only the differentiating part (`individuality`, not
+  // `@parity/product-sdk-individuality`). The full name stays in the page
+  // heading and the landing-page table. Packages outside that prefix (e.g.
+  // `@parity/result`) keep their full name so the sidebar isn't misleading.
+  const sortedInfos = [...packageInfos].sort((a, b) => {
+    if (a.slug === "sdk") return -1;
+    if (b.slug === "sdk") return 1;
+    return a.slug.localeCompare(b.slug);
   });
   const rootMeta: MetaEntry[] = [
     { key: "index", label: "Overview" },
-    ...slugs.map((slug) => ({
-      key: slug,
-      label: slug === "sdk" ? "@parity/product-sdk" : `@parity/product-sdk-${slug}`,
-    })),
+    ...sortedInfos.map((pkg) => ({ key: pkg.slug, label: sidebarLabelFor(pkg.name) })),
   ];
   await writeFileAtomic(join(API_CONTENT, "_meta.ts"), renderMeta(rootMeta));
   await writeFileAtomic(
@@ -166,7 +177,7 @@ async function main(): Promise<void> {
     renderApiLandingPage(packageInfos),
   );
 
-  console.log(`Generated API reference for ${slugs.length} package(s).`);
+  console.log(`Generated API reference for ${packageInfos.length} package(s).`);
 }
 
 main().catch((err) => {

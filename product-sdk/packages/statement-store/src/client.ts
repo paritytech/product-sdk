@@ -1,8 +1,11 @@
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
 import { createLogger } from "@parity/product-sdk-logger";
+import { type Result, err, normalizeError, ok } from "@parity/result";
 import { blake2b256 } from "@parity/product-sdk-utils";
 
 import { decodeData, encodeData, toHex } from "./data.js";
-import { StatementConnectionError } from "./errors.js";
+import { StatementConnectionError, StatementStoreError, StatementSubmitError } from "./errors.js";
 import { createChannel, createTopic, serializeTopicFilter, topicToHex } from "./topics.js";
 import { createTransport } from "./transport.js";
 import type {
@@ -16,8 +19,8 @@ import type {
 } from "./types.js";
 import { DEFAULT_TTL_SECONDS } from "./types.js";
 
-import type { Statement } from "@novasamatech/sdk-statement";
-import { createExpiry } from "@novasamatech/sdk-statement";
+import { createExpiry } from "./statement.js";
+import type { Statement } from "./statement.js";
 import type { SdkTopicFilter } from "./types.js";
 
 const log = createLogger("statement-store");
@@ -67,8 +70,9 @@ export class StatementStoreClient {
     private destroyed = false;
 
     /**
-     * Track seen statements by channel hex to avoid re-delivering the same statement.
-     * Maps channel hex (or data hash) to the expiry value.
+     * Track seen statements to avoid re-delivering the same statement.
+     * Maps (signer, channel hex or data hash) to the expiry value: one slot per author, as the
+     * store keeps them.
      */
     private seen = new Map<string, bigint>();
 
@@ -152,16 +156,29 @@ export class StatementStoreClient {
      * @typeParam T - The type of data being published.
      * @param data - The value to publish (must be JSON-serializable, max 512 bytes).
      * @param options - Optional channel, topic2, TTL, and decryption key overrides.
-     * @returns `true` if accepted, `false` if rejected or errored.
-     * @throws {StatementConnectionError} If not connected.
-     * @throws {StatementDataTooLargeError} If the encoded data exceeds 512 bytes.
+     * @returns A {@link Result}: `ok(undefined)` if the statement was accepted, or `err`
+     *   carrying a `StatementStoreError` — a `StatementConnectionError` (not connected), a
+     *   `StatementDataTooLargeError` (encoded data exceeds 512 bytes), or a
+     *   `StatementSubmitError` (the host refused to sign or submit it, with the host's
+     *   reason in its message and the thrown error as its `cause`).
      */
-    async publish<T>(data: T, options?: PublishOptions): Promise<boolean> {
+    async publish<T>(
+        data: T,
+        options?: PublishOptions,
+    ): Promise<Result<void, StatementStoreError>> {
         if (!this.transport || !this.credentials) {
-            throw new StatementConnectionError("Not connected. Call connect() first.");
+            return err(new StatementConnectionError("Not connected. Call connect() first."));
         }
 
-        const dataBytes = encodeData(data);
+        let dataBytes: Uint8Array;
+        try {
+            // encodeData throws StatementDataTooLargeError / StatementEncodingError;
+            // normalizeError passes those through and wraps anything unexpected.
+            dataBytes = encodeData(data);
+        } catch (error) {
+            return err(normalizeError(error, StatementStoreError));
+        }
+
         const ttl = options?.ttlSeconds ?? this.config.defaultTtlSeconds;
         const expirationTimestamp = Math.floor(Date.now() / 1000) + ttl;
         const sequenceNumber = (Date.now() + this.sequenceCounter++) % 0xffffffff;
@@ -187,12 +204,16 @@ export class StatementStoreClient {
         try {
             await this.transport.signAndSubmit(statement, this.credentials);
             log.debug("Published", { channel: options?.channel });
-            return true;
+            return ok(undefined);
         } catch (error) {
             log.error("Publish failed", {
                 error: error instanceof Error ? error.message : String(error),
             });
-            return false;
+            // A StatementStoreError from the transport (a StatementConnectionError for
+            // credentials it can't use) is already typed, so pass it through as is.
+            return err(
+                error instanceof StatementStoreError ? error : new StatementSubmitError(error),
+            );
         }
     }
 
@@ -318,16 +339,30 @@ export class StatementStoreClient {
         this.pruneSeenMap();
 
         const parsed = this.parseStatement<unknown>(stmt);
-        if (!parsed) return false;
+        if (!parsed) {
+            log.debug("Statement dropped: undecodable", { channel: stmt.channel });
+            return false;
+        }
 
-        // Deduplication key: channel hex (if present) or blake2b hash of data
-        const dedupeKey =
+        // Deduplication key: (signer, channel), or (signer, blake2b hash of data) without a
+        // channel. The store's last-write-wins slot is per (account, channel), so two accounts
+        // legitimately hold one statement each on the same channel; keying on the channel alone
+        // collapsed every author into one slot and silently discarded all but the highest-expiry
+        // statement on it.
+        const channelKey =
             parsed.channelHex ?? (parsed.raw.data ? toHex(blake2b256(parsed.raw.data)) : "");
+        const dedupeKey = `${parsed.signerHex ?? ""}|${channelKey}`;
 
         const existingExpiry = this.seen.get(dedupeKey);
         const newExpiry = parsed.expiry ?? 0n;
 
         if (existingExpiry !== undefined && newExpiry <= existingExpiry) {
+            log.debug("Statement deduped", {
+                channelHex: parsed.channelHex,
+                signerHex: parsed.signerHex,
+                existingExpiry,
+                newExpiry,
+            });
             return false;
         }
 
@@ -355,8 +390,15 @@ export class StatementStoreClient {
             // Extract signer from proof if present
             let signerHex: string | undefined;
             if (stmt.proof) {
-                const proofValue = stmt.proof.value as Record<string, unknown>;
-                if ("signer" in proofValue && typeof proofValue.signer === "string") {
+                // Guard object-ness before the `in` check: `"signer" in x`
+                // throws a TypeError if the proof value is ever a primitive.
+                const proofValue: unknown = stmt.proof.value;
+                if (
+                    typeof proofValue === "object" &&
+                    proofValue !== null &&
+                    "signer" in proofValue &&
+                    typeof proofValue.signer === "string"
+                ) {
                     signerHex = proofValue.signer;
                 }
             }
@@ -380,4 +422,108 @@ export class StatementStoreClient {
         if (topic2Name) topics.push(createTopic(topic2Name));
         return serializeTopicFilter({ matchAll: topics });
     }
+}
+
+if (import.meta.vitest) {
+    const { describe, test, expect } = import.meta.vitest;
+    const { createFakeStatementTransport } = await import("./testing.js");
+
+    const APP = "dedupe-app";
+    // Expiries must be in the future: pruneSeenMap() evicts past-dated entries before the
+    // dedupe check, so toy values would show every statement delivered whatever the key.
+    const nowSecs = Math.floor(Date.now() / 1000);
+    const later = createExpiry(nowSecs + 7 * 24 * 3600);
+    const earlier = createExpiry(nowSecs + 7 * 24 * 3600 - 60);
+
+    /** A statement as the wire carries it: one channel, an explicit signer, an explicit expiry. */
+    const wire = (signer: `0x${string}`, expiry: bigint, who: string): Statement => ({
+        topics: [topicToHex(createTopic(APP))],
+        channel: topicToHex(createChannel("shared")),
+        expiry,
+        data: encodeData({ who }),
+        proof: { tag: "Sr25519", value: { signature: "0x00", signer } },
+    });
+
+    async function deliveredFrom(...statements: Statement[]): Promise<string[]> {
+        const transport = createFakeStatementTransport();
+        const client = new StatementStoreClient({ appName: APP, transport });
+        await client.connect({ mode: "host" });
+        const seen: string[] = [];
+        client.subscribe<{ who: string }>((s) => seen.push(s.data.who));
+        for (const statement of statements) transport.inject(statement);
+        client.destroy();
+        return seen;
+    }
+
+    describe("StatementStoreClient dedupe", () => {
+        test("keeps one slot per (signer, channel): two accounts on one channel are both delivered, whatever arrives first", async () => {
+            // The store keeps one statement per (account, channel); the later-published account
+            // holds the higher expiry, and the earlier account's statement arriving after it was
+            // dropped when the key was the channel alone.
+            const seen = await deliveredFrom(
+                wire("0xaaaa", later, "alice"),
+                wire("0xbbbb", earlier, "bob"),
+            );
+            expect(seen).toEqual(["alice", "bob"]);
+        });
+
+        test("still replaces within one account: an older statement on the same channel is not delivered", async () => {
+            const seen = await deliveredFrom(
+                wire("0xaaaa", later, "alice-new"),
+                wire("0xaaaa", earlier, "alice-old"),
+            );
+            expect(seen).toEqual(["alice-new"]);
+        });
+
+        test("two accounts with the same expiry on one channel are both delivered", async () => {
+            const seen = await deliveredFrom(
+                wire("0xaaaa", later, "alice"),
+                wire("0xbbbb", later, "bob"),
+            );
+            expect(seen).toEqual(["alice", "bob"]);
+        });
+    });
+
+    describe("StatementStoreClient publish failures", () => {
+        async function publishThrough(signAndSubmit: () => Promise<void>) {
+            const transport = createFakeStatementTransport();
+            transport.signAndSubmit = signAndSubmit;
+            const client = new StatementStoreClient({ appName: APP, transport });
+            await client.connect({ mode: "host" });
+            const result = await client.publish({ hi: 1 });
+            client.destroy();
+            if (result.ok) throw new Error("expected publish to fail");
+            return result.error;
+        }
+
+        test("a host refusal reads as the host's reason, with the thrown error as cause", async () => {
+            // The shape the host package throws for a refused submit: its label and the
+            // host's reason in the message, the host's payload as `cause`.
+            const payload = {
+                tag: "V1",
+                value: { reason: 'not accepted: {"reason":"accountFull"}' },
+            };
+            const thrown = new Error(
+                'statement submit failed: not accepted: {"reason":"accountFull"}',
+                { cause: payload },
+            );
+            const error = await publishThrough(async () => {
+                throw thrown;
+            });
+            expect(error).toBeInstanceOf(StatementSubmitError);
+            expect(error.message).toBe(
+                'Statement submission rejected: statement submit failed: not accepted: {"reason":"accountFull"}',
+            );
+            expect(error.cause).toBe(thrown);
+            expect((error.cause as Error).cause).toBe(payload);
+        });
+
+        test("a StatementStoreError from the transport is returned as it is", async () => {
+            const thrown = new StatementConnectionError("HostTransport requires host credentials.");
+            const error = await publishThrough(async () => {
+                throw thrown;
+            });
+            expect(error).toBe(thrown);
+        });
+    });
 }

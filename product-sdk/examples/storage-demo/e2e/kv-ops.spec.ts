@@ -1,13 +1,15 @@
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
 import { test, expect } from "./fixtures";
 import { waitForAppReady } from "./helpers";
 
 /**
- * KvStore CRUD operations through the Host API path.
+ * LocalKvStore CRUD operations through the Host API path.
  *
  * Exercises:
- *   - KvStore.set() / .get() — string round-trip via host localStorage bridge
- *   - KvStore.setJSON() / .getJSON() — JSON serialization round-trip
- *   - KvStore.remove() — key deletion
+ *   - LocalKvStore.set() / .get() — string round-trip via host localStorage bridge
+ *   - LocalKvStore.setJSON() / .getJSON() — JSON serialization round-trip
+ *   - LocalKvStore.remove() — key deletion
  *   - Missing key handling — returns null
  *   - Host routing — verifies data lands in the host page's localStorage
  *
@@ -18,7 +20,7 @@ import { waitForAppReady } from "./helpers";
  *   - hostStorage.readJSON(key)
  *   - hostStorage.clear(key)
  */
-test.describe("@parity/product-sdk-storage via Host API — KvStore operations", () => {
+test.describe("@parity/product-sdk-local-storage via Host API — LocalKvStore operations", () => {
     test("set + get round-trip", async ({ testHost }) => {
         const frame = await waitForAppReady(testHost);
 
@@ -114,10 +116,11 @@ test.describe("@parity/product-sdk-storage via Host API — KvStore operations",
             { timeout: 30_000 },
         );
 
-        // Verify the value landed in the host page's localStorage with "test-host:" prefix
-        const hostValue = await testHost.page.evaluate(() =>
-            localStorage.getItem("test-host:e2e-host-check"),
-        );
-        expect(hostValue).toBe("routed");
+        // Verify the value reached host storage, read through the control
+        // surface rather than the host's own localStorage: the key namespacing
+        // is the host's business, not this test's.
+        const stored = await testHost.findProductStorage("e2e-host-check");
+        expect(stored).toBeDefined();
+        expect(new TextDecoder().decode(stored!)).toBe("routed");
     });
 });

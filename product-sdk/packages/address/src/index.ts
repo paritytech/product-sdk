@@ -1,3 +1,5 @@
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
 /**
  * @parity/product-sdk-address — Address handling for accounts that live on both Substrate (SS58) and EVM (H160) chains.
  *
@@ -25,7 +27,7 @@ export {
     isValidH160,
 } from "./h160.js";
 
-export { truncateAddress, addressesEqual } from "./display.js";
+export { truncateAddress, addressesEqual, publicKeysEqual } from "./display.js";
 
 /**
  * An SS58-encoded Substrate address (e.g. `5GrwvaEF...`). The brand marks strings

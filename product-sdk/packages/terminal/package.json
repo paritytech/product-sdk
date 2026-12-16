@@ -1,9 +1,9 @@
 {
     "name": "@parity/product-sdk-terminal",
     "description": "QR code login and signing for CLI/terminal apps via Polkadot mobile wallet pairing",
-    "version": "0.2.1",
+    "version": "0.17.2",
     "type": "module",
-    "sideEffects": ["./dist/register.js"],
+    "sideEffects": false,
     "main": "./dist/index.js",
     "module": "./dist/index.js",
     "types": "./dist/index.d.ts",
@@ -11,49 +11,43 @@
         ".": {
             "types": "./dist/index.d.ts",
             "import": "./dist/index.js"
-        },
-        "./register": {
-            "types": "./dist/register.d.ts",
-            "import": "./dist/register.js"
-        },
-        "./testing": {
-            "types": "./dist/testing.d.ts",
-            "import": "./dist/testing.js"
         }
     },
-    "files": ["dist", "scripts"],
+    "files": ["dist"],
     "publishConfig": {
         "access": "public"
     },
     "scripts": {
-        "postinstall": "bash scripts/patch-wasm.sh",
         "build": "tsup",
         "clean": "rm -rf dist",
         "pretest": "tsup",
-        "test": "vitest run"
+        "test": "vitest run",
+        "typecheck": "tsc -p tsconfig.typecheck.json"
     },
     "dependencies": {
-        "@noble/ciphers": "^2.1.0",
-        "@noble/curves": "^2.0.1",
-        "@noble/hashes": "^2.0.1",
-        "@novasamatech/host-papp": "^0.7.7",
-        "@novasamatech/statement-store": "^0.7.7",
-        "@novasamatech/storage-adapter": "^0.7.7",
+        "@parity/product-sdk-descriptors": "workspace:*",
+        "@parity/product-sdk-host": "workspace:*",
+        "@parity/product-sdk-keys": "workspace:*",
         "@parity/product-sdk-logger": "workspace:*",
+        "@parity/product-sdk-signer": "workspace:*",
+        "@parity/trinity-stack": "catalog:",
+        "@parity/truapi": "catalog:",
+        "@parity/truapi-host": "catalog:",
+        "@polkadot-api/signers-common": "catalog:",
         "@polkadot-api/utils": "^0.4.0",
-        "@polkadot-api/ws-provider": "^0.9.0",
-        "@polkadot-labs/hdkd-helpers": "catalog:",
-        "nanoid": "^5.1.7",
+        "@scure/sr25519": "^2.2.0",
         "neverthrow": "^8.2.0",
-        "polkadot-api": "catalog:",
-        "qrcode": "^1.5.4",
-        "scale-ts": "^1.6.1"
+        "qrcode": "^1.5.4"
     },
     "devDependencies": {
         "@types/qrcode": "^1.5.5",
+        "polkadot-api": "catalog:",
         "tsup": "catalog:",
         "typescript": "catalog:",
         "vitest": "catalog:"
     },
-    "license": "Apache-2.0"
+    "license": "Apache-2.0",
+    "engines": {
+        "node": ">=22.3"
+    }
 }

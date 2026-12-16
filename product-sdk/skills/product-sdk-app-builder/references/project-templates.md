@@ -92,7 +92,8 @@ async function main() {
         onStatus: (status) => console.log("Status:", status),
     });
 
-    console.log("Block hash:", result.blockHash);
+    if (!result.ok) throw result.error;
+    console.log("Block hash:", result.value.block.hash);
 
     client.destroy();
 }
@@ -167,7 +168,8 @@ async function main() {
         remark: "Hello from dApp!",
     });
 
-    await submitAndWatch(tx, signer, { waitFor: "best-block" });
+    const result = await submitAndWatch(tx, signer, { waitFor: "best-block" });
+    if (!result.ok) throw result.error;
 
     signerManager.destroy();
     client.destroy();
@@ -233,14 +235,14 @@ const counterAbi = [
 async function main() {
     const client = await createChainClient({
         chains: { assetHub: paseo_asset_hub },
-        rpcs: { assetHub: ["wss://paseo-asset-hub-next-rpc.polkadot.io"] },
     });
 
     const signerManager = new SignerManager();
     await signerManager.connect();
 
-    const counter = await createContractFromClient(
+    const counter = createContractFromClient(
         client.raw.assetHub,
+        paseo_asset_hub,
         "0xYourContractAddress...",
         counterAbi,
         { signerManager }
@@ -263,15 +265,15 @@ main().catch(console.error);
 
 ---
 
-## Bulletin Storage App
+## Cloud Storage App
 
-Upload and retrieve data from the Bulletin Chain.
+Upload and retrieve data from Cloud Storage.
 
 ### package.json
 
 ```json
 {
-  "name": "my-bulletin-app",
+  "name": "my-cloud-storage-app",
   "version": "1.0.0",
   "type": "module",
   "scripts": {
@@ -280,7 +282,7 @@ Upload and retrieve data from the Bulletin Chain.
   },
   "dependencies": {
     "@parity/product-sdk-chain-client": "latest",
-    "@parity/product-sdk-bulletin": "latest",
+    "@parity/product-sdk-cloud-storage": "latest",
     "@parity/product-sdk-tx": "latest",
     "polkadot-api": "^2.0.2"
   },
@@ -293,10 +295,10 @@ Upload and retrieve data from the Bulletin Chain.
 ### src/index.ts
 
 ```typescript
-import { BulletinClient } from "@parity/product-sdk-bulletin";
+import { CloudStorageClient } from "@parity/product-sdk-cloud-storage";
 
 async function main() {
-    const bulletin = await BulletinClient.create("paseo");
+    const bulletin = await CloudStorageClient.create("paseo");
 
     // Upload data (must be Uint8Array)
     const data = new TextEncoder().encode(
@@ -379,11 +381,12 @@ async function main() {
         console.log("Received:", statement.data.message);
     });
 
-    // Publish a message
-    await client.publish(
+    // Publish a message (returns a Result — branch on .ok)
+    const published = await client.publish(
         { type: "chat", message: "Hello, world!" },
         { channel: "general" }
     );
+    if (!published.ok) console.error("publish failed:", published.error.message);
 
     // Keep running for 30 seconds
     await new Promise((resolve) => setTimeout(resolve, 30_000));

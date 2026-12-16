@@ -1,3 +1,5 @@
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
 const features = [
   {
     title: "Unified entry",
@@ -9,7 +11,7 @@ const features = [
   },
   {
     title: "Typed chains",
-    body: "PAPI-generated descriptors for Polkadot and Kusama Asset Hub, Paseo Asset Hub, Bulletin, and Individuality. Bring your own.",
+    body: "PAPI-generated descriptors for the Asset Hub, Bulletin and Individuality chains of each network. Bring your own.",
   },
   {
     title: "Tx lifecycle",

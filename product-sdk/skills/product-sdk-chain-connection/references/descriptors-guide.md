@@ -38,13 +38,11 @@ live chain instance.
 | Chain | Import Path | Export Name |
 |-------|-------------|-------------|
 | Polkadot Asset Hub | `@parity/product-sdk-descriptors/polkadot-asset-hub` | `polkadot_asset_hub` |
-| Kusama Asset Hub | `@parity/product-sdk-descriptors/kusama-asset-hub` | `kusama_asset_hub` |
+| Polkadot Bulletin | `@parity/product-sdk-descriptors/polkadot-bulletin` | `polkadot_bulletin` |
+| Polkadot Individuality | `@parity/product-sdk-descriptors/polkadot-individuality` | `polkadot_individuality` |
 | Paseo Asset Hub | `@parity/product-sdk-descriptors/paseo-asset-hub` | `paseo_asset_hub` |
-| Previewnet Asset Hub | `@parity/product-sdk-descriptors/previewnet-asset-hub` | `previewnet_asset_hub` |
 | Paseo Bulletin | `@parity/product-sdk-descriptors/paseo-bulletin` | `paseo_bulletin` |
-| Previewnet Bulletin | `@parity/product-sdk-descriptors/previewnet-bulletin` | `previewnet_bulletin` |
 | Paseo Individuality | `@parity/product-sdk-descriptors/paseo-individuality` | `paseo_individuality` |
-| Previewnet Individuality | `@parity/product-sdk-descriptors/previewnet-individuality` | `previewnet_individuality` |
 
 ## Usage with createChainClient
 
@@ -57,10 +55,6 @@ const client = await createChainClient({
     chains: {
         assetHub: paseo_asset_hub,
         bulletin: paseo_bulletin,
-    },
-    rpcs: {
-        assetHub: ["wss://paseo-asset-hub-next-rpc.polkadot.io"],
-        bulletin: ["wss://paseo-bulletin-next-rpc.polkadot.io"],
     },
 });
 
@@ -109,7 +103,6 @@ import { paseo_asset_hub } from "@parity/product-sdk-descriptors/paseo-asset-hub
 
 const client = await createChainClient({
     chains: { assetHub: paseo_asset_hub },
-    rpcs: { assetHub: ["wss://paseo-asset-hub-next-rpc.polkadot.io"] },
 });
 ```
 

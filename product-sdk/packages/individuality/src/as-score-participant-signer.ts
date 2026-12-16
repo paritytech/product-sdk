@@ -1,0 +1,204 @@
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * `withScoreParticipant`: run a call as a score participant, fee-free.
+ *
+ * The third signer on the origin-extension machinery, and the simplest: the
+ * `ScoreAsParticipant` extension turns a `Signed` origin into the participant
+ * origin `Score.register` and `Game.report`'s participant arm accept, and marks
+ * the call for pallet-origin-restriction's allowance metering instead of a fee
+ * — a 0-balance participant account can dispatch. Unlike `AsPerson` and
+ * `PeopleLiteAuth` it carries no proof and hashes nothing: its whole value is
+ * `Some(nonce)`, checked by the chain against `CheckNonce`, so the underlying
+ * account signature still authenticates the caller and the extension only
+ * re-labels the origin.
+ *
+ * That is why this wraps a signer all the same: the nonce is resolved by the
+ * PAPI 3 enhancers when the transaction is created, and read back out of the
+ * `CheckNonce` slot they filled. That is the same rule as the two
+ * sibling signers, and the reason the proposal-stage `withScoreParticipant(
+ * signer, nonce)` shape was dropped: a caller-supplied nonce and the one PAPI
+ * fetches can disagree, and the chain rejects the disagreement with nothing
+ * local to read.
+ *
+ * ```ts
+ * import { submitAndWatch } from "@parity/product-sdk-tx";
+ * import { registerPersonhoodTx, withScoreParticipant } from "@parity/product-sdk-individuality";
+ *
+ * const tx = registerPersonhoodTx(chain, { memberKey, proofOfOwnership });
+ * await submitAndWatch(tx, withScoreParticipant(accounts.getProductAccountSigner(account)));
+ * ```
+ */
+import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
+
+import { type ExtensionPipeline, encodeChecked } from "./as-person-codec.js";
+import { nonceFrom, withOriginExtension } from "./origin-extension.js";
+
+/** Metadata identifier of the extension this signer fills. */
+const SCORE_AS_PARTICIPANT = "ScoreAsParticipant";
+
+/**
+ * Encode `Some(ScoreAsParticipantData { nonce })` for the extension's declared
+ * type.
+ *
+ * The chain's `ScoreAsParticipant` is a newtype over
+ * `Option<ScoreAsParticipantData>`, and `ScoreAsParticipantData` is a newtype
+ * over the nonce, so PAPI's dynamic codec unwraps both and takes the bare
+ * number. Handing it `{ nonce }` instead silently encodes `Some(0)` — measured,
+ * and exactly the class of mistake the round trip in `encodeChecked` turns into
+ * a thrown `AsPersonError`.
+ */
+function encodeScoreAsParticipant(pipeline: ExtensionPipeline, nonce: number): Uint8Array {
+    return encodeChecked(pipeline.codec(pipeline.slot(SCORE_AS_PARTICIPANT).type), nonce);
+}
+
+/**
+ * Wrap a signer so its transactions run as the score participant, fee-free.
+ *
+ * `signBytes` and `publicKey` pass through untouched. PAPI stamps `publicKey`
+ * into the extrinsic and uses it to fetch the nonce, so it has to stay the
+ * inner signer's — which is also what keeps the participant the chain resolves
+ * (`Participants[Account(signer)]`) the account this signer signs as.
+ *
+ * @param signer - the signer to wrap, e.g. from
+ *   `AccountsProvider.getProductAccountSigner`.
+ * @returns a transaction creator usable anywhere the original was.
+ */
+export function withScoreParticipant(signer: CommonSignerTxCreator): CommonSignerTxCreator {
+    return withOriginExtension<number>(signer, {
+        identifier: SCORE_AS_PARTICIPANT,
+        unsigned: false,
+        encode: encodeScoreAsParticipant,
+        buildValue: (pipeline, _callData, extensions) =>
+            Promise.resolve(nonceFrom(pipeline, extensions)),
+    });
+}
+
+if (import.meta.vitest) {
+    const { describe, expect, test, vi } = import.meta.vitest;
+    const { createPipelineHelpers, signTx, spyCreator } = await import("./creator-harness.js");
+    const { readExtensionPipeline } = await import("./as-person-codec.js");
+    const { CHECK_NONCE, VERIFY_SIGNATURE } = await import("./origin-extension.js");
+    const { AsPersonError } = await import("./errors.js");
+    const { OLDER_PEOPLE_RUNTIME, findPeopleRuntimesDeclaring, removeExtension } = await import(
+        "./metadata-harness.js"
+    );
+    type PapiSignedExtensions = import("./as-person-implication.js").PapiSignedExtensions;
+
+    /** Local hex formatter, deliberately not the one the code under test uses. */
+    const hex = (bytes: Uint8Array) =>
+        `0x${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+
+    const PUBLIC_KEY = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
+    const CALL_DATA = Uint8Array.from([0x33, 0x01, 0xaa]);
+
+    /** An inner signer that records exactly what it was handed. */
+    function spySigner() {
+        return spyCreator(
+            PUBLIC_KEY,
+            vi.fn(async () => Uint8Array.from([0xff])),
+        );
+    }
+
+    describe.each(findPeopleRuntimesDeclaring(SCORE_AS_PARTICIPANT))(
+        "withScoreParticipant on $network",
+        ({ metadata }) => {
+            const pipeline = readExtensionPipeline(metadata);
+            const { papiExtensions, decodeSlot, restrictOriginsTrue } =
+                createPipelineHelpers(pipeline);
+
+            const sign = async (extensions = papiExtensions()) => {
+                const { signer, calls } = spySigner();
+                const result = await signTx(
+                    withScoreParticipant(signer),
+                    CALL_DATA,
+                    extensions,
+                    metadata,
+                );
+                return { result, calls, seen: calls[0].extensions };
+            };
+
+            test("nonce copy into ScoreAsParticipant", async () => {
+                // Taking the nonce from the slot PAPI filled is what makes the two
+                // impossible to disagree; the chain checks them against each other.
+                const { seen } = await sign(papiExtensions(7));
+                expect(decodeSlot(seen, SCORE_AS_PARTICIPANT)).toBe(7);
+            });
+
+            test("tracks the nonce rather than assuming one", async () => {
+                const { seen } = await sign(papiExtensions(300));
+                expect(decodeSlot(seen, SCORE_AS_PARTICIPANT)).toBe(300);
+            });
+
+            test("sets RestrictOrigins to true", async () => {
+                // The participant origin is a restricted entity, and PAPI's default
+                // of false is an immediate rejection for it.
+                const { seen } = await sign();
+                expect(seen.RestrictOrigins?.value).toEqual(restrictOriginsTrue);
+            });
+
+            test("leaves VerifyMultiSignature absent so the host signs", async () => {
+                // The extension requires the Signed origin underneath, and PAPI's
+                // default — omit the slot entirely — is what produces it.
+                const { seen } = await sign();
+                expect(VERIFY_SIGNATURE in seen).toBe(false);
+            });
+
+            test("keeps the map in the order the chain declares", async () => {
+                const { seen } = await sign();
+                const declared = pipeline.extensions
+                    .map((slot) => slot.identifier)
+                    .filter((identifier) => identifier in seen);
+                expect(Object.keys(seen)).toEqual(declared);
+            });
+
+            test("fills the nonce before building the value when the payload has none", async () => {
+                // The PAPI 3 nonce enhancer runs inside the wrapper, so the value is
+                // built from the nonce it filled, here the one the caller passed.
+                const extensions = Object.fromEntries(
+                    Object.entries(papiExtensions()).filter(([key]) => key !== CHECK_NONCE),
+                ) as PapiSignedExtensions;
+                const { signer, calls } = spySigner();
+                await signTx(withScoreParticipant(signer), CALL_DATA, extensions, metadata, {
+                    nonce: 9,
+                });
+                expect(decodeSlot(calls[0].extensions, SCORE_AS_PARTICIPANT)).toBe(9);
+            });
+
+            test("passes the call data through and names the pipeline version", async () => {
+                const { calls } = await sign();
+                expect(calls[0].callData).toEqual(CALL_DATA);
+                expect(calls[0].txExtVersion).toBe(pipeline.version);
+            });
+
+            test("returns whatever the inner signer returned", async () => {
+                const { result } = await sign();
+                expect(result).toBe("0xdead");
+            });
+        },
+    );
+
+    describe("withScoreParticipant", () => {
+        test("passes publicKey and signBytes straight through", async () => {
+            const { signer } = spySigner();
+            const wrapped = withScoreParticipant(signer);
+            expect(wrapped.publicKey).toBe(signer.publicKey);
+            expect(hex(await wrapped.signBytes(Uint8Array.from([1])))).toBe("0xff");
+            expect(signer.signBytes).toHaveBeenCalledOnce();
+        });
+
+        test("throws for a chain that does not declare ScoreAsParticipant", async () => {
+            const metadata = removeExtension(OLDER_PEOPLE_RUNTIME, SCORE_AS_PARTICIPANT);
+            const { signer, calls } = spySigner();
+            await expect(
+                signTx(
+                    withScoreParticipant(signer),
+                    CALL_DATA,
+                    createPipelineHelpers(readExtensionPipeline(metadata)).papiExtensions(),
+                    metadata,
+                ),
+            ).rejects.toThrow(AsPersonError);
+            expect(calls).toHaveLength(0);
+        });
+    });
+}

@@ -1,0 +1,148 @@
+name: "product-sdk: Release gate on a PR"
+
+# Runs polkadot-pop-e2e's release gate on a PR's packages without publishing
+# them. On the Version Packages PR it runs on every push and blocks the release.
+# Triggers: product-sdk/RELEASES.md#release-gate-on-a-pr
+
+on:
+    workflow_dispatch:
+        inputs:
+            pr:
+                description: "PR number to gate, for example 312."
+                type: string
+                required: true
+    pull_request:
+        types: [opened, synchronize, reopened, labeled]
+
+permissions:
+    contents: read
+
+# A new push to the Version Packages PR replaces its running gate. Any other
+# run, a label on that PR included, gets a group of its own.
+concurrency:
+    group: product-sdk-pr-gate-${{ github.head_ref == 'changeset-release/main' && github.event.action != 'labeled' && 'version-packages' || github.run_id }}
+    cancel-in-progress: true
+
+jobs:
+    decide:
+        name: Decide the gate
+        # The gate runs the PR's code on Parity's self-hosted runners, so a fork
+        # PR is never gated. Dispatch is checked against the PR below.
+        if: >-
+            github.event_name == 'workflow_dispatch' ||
+            github.event.pull_request.head.repo.full_name == github.repository
+        runs-on: parity-default
+        timeout-minutes: 5
+        outputs:
+            ref: ${{ steps.decide.outputs.ref }}
+            release: ${{ steps.decide.outputs.release }}
+        steps:
+            - name: Resolve the PR
+              id: decide
+              env:
+                  EVENT: ${{ github.event_name }}
+                  ACTION: ${{ github.event.action }}
+                  LABEL: ${{ github.event.label.name }}
+                  INPUT_PR: ${{ inputs.pr }}
+                  HEAD_REF: ${{ github.head_ref }}
+                  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+                  # The PR merged into main at the time of the event.
+                  MERGE_SHA: ${{ github.sha }}
+                  REPOSITORY: ${{ github.repository }}
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  set -euo pipefail
+                  if [ "$EVENT" = "workflow_dispatch" ]; then
+                    [[ "$INPUT_PR" =~ ^[0-9]+$ ]] || { echo "::error::pr must be digits, got '$INPUT_PR'"; exit 1; }
+                    head=$(gh api "repos/$REPOSITORY/pulls/$INPUT_PR" --jq .head.repo.full_name) \
+                      || { echo "::error::PR $INPUT_PR not found"; exit 1; }
+                    if [ "$head" != "$REPOSITORY" ]; then
+                      echo "::error::PR $INPUT_PR comes from a fork, so it is not gated"
+                      exit 1
+                    fi
+                    echo "ref=refs/pull/$INPUT_PR/merge" >> "$GITHUB_OUTPUT"
+                    exit 0
+                  fi
+                  if [ "$ACTION" = labeled ] && [ "$LABEL" != release-gate ]; then
+                    exit 0
+                  fi
+                  # The Version Packages PR is gated on its own commit, the one
+                  # product-sdk-release.yml publishes once it merges.
+                  if [ "$HEAD_REF" = changeset-release/main ]; then
+                    echo "release=true" >> "$GITHUB_OUTPUT"
+                    echo "ref=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+                  elif [ "$ACTION" = labeled ]; then
+                    echo "ref=$MERGE_SHA" >> "$GITHUB_OUTPUT"
+                  fi
+
+    pack:
+        name: Pack the PR
+        needs: decide
+        if: needs.decide.outputs.ref != ''
+        runs-on: parity-default
+        timeout-minutes: 30
+        steps:
+            - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+              with:
+                  ref: ${{ needs.decide.outputs.ref }}
+                  persist-credentials: false
+
+            - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093 # v6
+              with:
+                  version: 10
+
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+              with:
+                  node-version: "22"
+                  cache: "pnpm"
+                  cache-dependency-path: product-sdk/pnpm-lock.yaml
+
+            - run: pnpm install --frozen-lockfile
+              working-directory: product-sdk
+
+            - run: pnpm build
+              working-directory: product-sdk
+
+            - name: Pack packages
+              working-directory: product-sdk
+              run: |
+                  mkdir -p artifacts
+                  for package in packages/*/; do
+                    if [ -f "$package/package.json" ]; then
+                      (cd "$package" && pnpm pack --pack-destination ../../artifacts/)
+                    fi
+                  done
+
+            - name: Upload package artifacts
+              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+              with:
+                  name: pr-packages
+                  path: product-sdk/artifacts/*.tgz
+
+    gate:
+        needs: [decide, pack]
+        permissions:
+            contents: read
+        uses: ./.github/workflows/product-sdk-release-gate.yml
+        with:
+            packages: artifact:pr-packages
+            advisory: ${{ needs.decide.outputs.release != 'true' }}
+
+    # product-sdk-release.yml publishes the Version Packages PR only when this
+    # check passed on its last commit.
+    verdict:
+        name: "product-sdk: Release PR gate"
+        needs: [decide, pack, gate]
+        if: ${{ !cancelled() && needs.decide.outputs.release == 'true' }}
+        runs-on: parity-default
+        timeout-minutes: 5
+        steps:
+            - name: Require the gate to pass
+              env:
+                  PACK: ${{ needs.pack.result }}
+                  GATE: ${{ needs.gate.result }}
+              run: |
+                  if [ "$PACK" != success ] || [ "$GATE" != success ]; then
+                    echo "::error::The release gate didn't pass (pack: $PACK, gate: $GATE), so merging this PR doesn't publish anything"
+                    exit 1
+                  fi

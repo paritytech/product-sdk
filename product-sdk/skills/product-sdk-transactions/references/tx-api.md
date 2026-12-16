@@ -9,20 +9,29 @@ Submit a transaction and watch its lifecycle through signing, broadcasting, bloc
 ```ts
 function submitAndWatch(
   tx: SubmittableTransaction,
-  signer: PolkadotSigner,
+  signer: CommonSignerTxCreator,
   options?: SubmitOptions,
-): Promise<TxResult>
+): Promise<Result<TxResult, TxError>>
 ```
 
 **Parameters:**
-- `tx` - A transaction object with `signSubmitAndWatch`. Works with raw PAPI transactions and Ink SDK `AsyncTransaction` wrappers.
-- `signer` - The `PolkadotSigner` to use.
+- `tx` - A transaction object with `createSubmitAndWatch`. Works with raw PAPI 3 transactions and Ink SDK `AsyncTransaction` wrappers.
+- `signer` - The `CommonSignerTxCreator` to use.
 - `options` - Optional `SubmitOptions`.
 
-**Throws:**
+**Returns:** `ok(TxResult)` on success. On failure, `err(TxError)` where the error is one of:
 - `TxTimeoutError` - If the transaction does not reach the target state within `timeoutMs`.
 - `TxDispatchError` - If the on-chain dispatch fails.
 - `TxSigningRejectedError` - If the user rejects signing.
+
+```ts
+const result = await submitAndWatch(tx, signer);
+if (result.ok) {
+  console.log(result.value.block.hash, result.value.txHash);
+} else {
+  console.error(result.error);
+}
+```
 
 ---
 
@@ -34,25 +43,27 @@ Batch multiple transactions into a single Substrate Utility batch.
 function batchSubmitAndWatch(
   calls: BatchableCall[],
   api: BatchApi,
-  signer: PolkadotSigner,
+  signer: CommonSignerTxCreator,
   options?: BatchSubmitOptions,
-): Promise<TxResult>
+): Promise<Result<TxResult, TxError>>
 ```
 
 **Parameters:**
 - `calls` - Array of transactions or raw decoded calls.
 - `api` - A typed API with `tx.Utility.batch_all/batch/force_batch`.
-- `signer` - The `PolkadotSigner` to use.
+- `signer` - The `CommonSignerTxCreator` to use.
 - `options` - Optional `BatchSubmitOptions`.
+
+**Returns:** `ok(TxResult)` on success; `err(TxError)` on failure (e.g. `TxBatchError`, `TxDispatchError`, `TxTimeoutError`, `TxSigningRejectedError`).
 
 ---
 
 ### createDevSigner
 
-Create a `PolkadotSigner` for a standard Substrate dev account.
+Create a `CommonSignerTxCreator` for a standard Substrate dev account.
 
 ```ts
-function createDevSigner(name: DevAccountName): PolkadotSigner
+function createDevSigner(name: DevAccountName): CommonSignerTxCreator
 ```
 
 **Parameters:**
@@ -71,10 +82,10 @@ function extractTransaction(result: {
   success: boolean;
   value?: unknown;
   error?: unknown;
-}): SubmittableTransaction
+}): Result<SubmittableTransaction, TxDryRunError>
 ```
 
-**Throws:** `TxDryRunError` if the dry run failed.
+Synchronous. **Returns:** `ok(SubmittableTransaction)` if the dry run succeeded; `err(TxDryRunError)` if it failed.
 
 ---
 
@@ -110,14 +121,16 @@ Ensure an account's SS58 address is mapped to its H160 EVM address on-chain.
 ```ts
 function ensureAccountMapped(
   address: string,
-  signer: PolkadotSigner,
+  signer: CommonSignerTxCreator,
   checker: MappingChecker,
   api: ReviveApi,
   options?: EnsureAccountMappedOptions,
-): Promise<TxResult | null>
+): Promise<Result<TxResult | null, TxError>>
 ```
 
 Required before EVM contract interactions on Asset Hub. Idempotent.
+
+**Returns:** `ok(TxResult)` when a mapping transaction was submitted, `ok(null)` when the account was already mapped (no-op), or `err(TxError)` on failure.
 
 ---
 
@@ -171,6 +184,14 @@ class TxBatchError extends TxError
 ---
 
 ## Types
+
+### Result
+
+```ts
+type Result<T, E> = { ok: true; value: T } | { ok: false; error: E };
+```
+
+Discriminate on `.ok` before reading `.value` / `.error`.
 
 ### TxStatus
 

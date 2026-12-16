@@ -1,3 +1,5 @@
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
 /**
  * @parity/product-sdk-signer — Account connection and signing, decoupled from where the keys actually live.
  *
@@ -16,7 +18,9 @@ export { SignerManager } from "./signer-manager.js";
 // Types
 export type {
     AccountPersistence,
+    ConnectContext,
     ConnectionStatus,
+    OnConnect,
     ProviderFactory,
     ProviderType,
     Result,
@@ -25,6 +29,7 @@ export type {
     SignerState,
 } from "./types.js";
 export { err, ok } from "./types.js";
+export { type SdkError, isSdkError } from "@parity/product-sdk-errors";
 
 // Errors
 export {
@@ -33,6 +38,7 @@ export {
     HostRejectedError,
     HostDisconnectedError,
     SigningFailedError,
+    AllowanceExpiredError,
     NoAccountsError,
     TimeoutError,
     AccountNotFoundError,
@@ -53,6 +59,16 @@ export { HostProvider } from "./providers/host.js";
 export type {
     HostProviderOptions,
     ProductAccount,
+    ProductAccountLookup,
     ContextualAlias,
+    DerivationIndex,
+    ProductProofContext,
+    RegisteredRingVrfKey,
+    RingVrfKeyDisclosure,
+    RingVrfKeyHandle,
+    RingVrfPublicKey,
     RingLocation,
+    RingVRFProof,
+    VrfSignature,
+    VrfTranscriptItem,
 } from "./providers/host.js";

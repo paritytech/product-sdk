@@ -1,100 +1,105 @@
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
 /**
- * Persistent string and JSON storage exposed by the host container. Most
- * apps reach it indirectly through the Storage package's `KvStore`; reach for
- * it directly via {@link getHostLocalStorage} when you need raw host storage
- * without the KV abstraction.
+ * Public types for the host wrappers.
+ *
+ * The statement-store types are re-exported from `@parity/truapi` so the Parity
+ * surface stays in lockstep with the in-house protocol codec types. Their fields
+ * are `0x`-prefixed hex strings (`HexString`) and their enums are `{ tag }` unions.
+ */
+
+import type {
+    HexString,
+    ProductAccountId,
+    RemoteStatementStoreSubscribeItem,
+    SignedStatement,
+    Statement,
+    StatementProof,
+} from "@parity/truapi";
+
+// Statement-store types, re-exported verbatim from `@parity/truapi` (imported
+// above for the local signatures): `Statement` / `SignedStatement` /
+// `StatementProof` / `ProductAccountId`. Their fields are
+// `0x`-prefixed `HexString`s and their enums are `{ tag }` unions; the proof
+// variants cover `Sr25519` / `Ed25519` / `Ecdsa` / `OnChain`.
+export type { ProductAccountId, SignedStatement, Statement, StatementProof };
+
+// A statement topic is a 32-byte tag. truapi 0.23 dropped the `Topic` alias for
+// the inline `HexString`; kept here so this package's public surface is unchanged.
+export type Topic = HexString;
+
+/**
+ * Persistent storage exposed by the host container, including string, JSON
+ * and raw byte (`readBytes`/`writeBytes`) accessors. Most apps reach it
+ * indirectly through the Storage package's `KvStore`; reach for it directly
+ * via {@link getHostLocalStorage} when you need raw host storage without the
+ * KV abstraction.
+ *
+ * Backed by `truApi.localStorage.*` (raw `read`/`write`/`clear` over hex bytes);
+ * {@link getHostLocalStorage} adapts that into this richer surface. `readString`
+ * resolves to `""` for a missing key and `readJSON`/`readBytes` to
+ * `null`/`undefined`.
  */
 export interface HostLocalStorage {
-    readString(key: string): Promise<string | null>;
+    /** Read a UTF-8 string value; `""` when the key is absent. */
+    readString(key: string): Promise<string>;
+    /** Write a UTF-8 string value. */
     writeString(key: string, value: string): Promise<void>;
-    readJSON<T>(key: string): Promise<T | null>;
-    writeJSON<T>(key: string, value: T): Promise<void>;
-    /**
-     * Clear a specific key from storage.
-     * @param key - The key to clear
-     */
+    /** Read and JSON-parse a value; `null` when the key is absent. */
+    readJSON(key: string): Promise<unknown>;
+    /** JSON-stringify and write a value. */
+    writeJSON(key: string, value: unknown): Promise<void>;
+    /** Read raw bytes; `undefined` when the key is absent. */
+    readBytes(key: string): Promise<Uint8Array | undefined>;
+    /** Write raw bytes. */
+    writeBytes(key: string, value: Uint8Array): Promise<void>;
+    /** Remove a key. */
     clear(key: string): Promise<void>;
 }
 
 /**
- * Cryptographic proof attached to a statement before submission, returned by
- * {@link HostStatementStore.createProof}. Variants cover the supported
- * signature schemes — `Sr25519`, `Ed25519`, `Ecdsa`, and `OnChain` (chain-
- * attestation-based proofs).
+ * Topic-based subscription filter. The host delivers statements that match
+ * either *all* of the listed topics (`matchAll`) or *any* of them (`matchAny`).
  *
- * Mirrors `@novasamatech/product-sdk@0.7`'s proof shape.
+ * This is a field-discriminated form of truapi's `RemoteStatementStoreSubscribeRequest`,
+ * which is a tagged union (`{ tag: "MatchAll"; value: Topic[] } | { tag: "MatchAny"; value: Topic[] }`).
+ * The transport maps between the two.
  */
-export type StatementProof =
-    | { tag: "Sr25519"; value: { signature: Uint8Array; signer: Uint8Array } }
-    | { tag: "Ed25519"; value: { signature: Uint8Array; signer: Uint8Array } }
-    | { tag: "Ecdsa"; value: { signature: Uint8Array; signer: Uint8Array } }
-    | {
-          tag: "OnChain";
-          value: { who: Uint8Array; blockHash: Uint8Array; event: bigint };
-      };
-
-/**
- * Topic-based subscription filter. Mirrors `StatementTopicFilter` from
- * `@novasamatech/product-sdk` — the host delivers statements that match
- * either *all* of the listed topics (`matchAll`) or *any* of them
- * (`matchAny`).
- */
-export type StatementTopicFilter = { matchAll: Uint8Array[] } | { matchAny: Uint8Array[] };
+export type StatementTopicFilter = { matchAll: Topic[] } | { matchAny: Topic[] };
 
 /**
  * A page of signed statements delivered by {@link HostStatementStore.subscribe}.
  *
- * Pages arrive sequentially. `isComplete` is `true` on the final page of a
- * subscription's initial backfill; subsequent pages contain new statements
- * as they appear on chain.
+ * truapi's `RemoteStatementStoreSubscribeItem`, re-exported under a friendlier
+ * name. Pages arrive sequentially; `isComplete` is `false` while the host
+ * streams the historical backfill and `true` once it's done (and on every
+ * subsequent live-update page).
  */
-export interface StatementsPage {
-    statements: unknown[];
-    isComplete: boolean;
-}
+export type StatementsPage = RemoteStatementStoreSubscribeItem;
 
-/** Subscription handle returned by the host. */
+/**
+ * Subscription handle returned by the host. Exposes `unsubscribe()` plus an
+ * `onInterrupt` hook that fires if the host interrupts the subscription
+ * server-side; `onInterrupt` returns a function that cancels the hook.
+ */
 export interface HostSubscription {
-    unsubscribe: () => void;
+    unsubscribe(): void;
+    onInterrupt(callback: (reason?: unknown) => void): () => void;
 }
 
 /**
- * Statement Store handle exposed by the host container. Provides
- * `subscribe`, `createProof`, and `submit` operations that go through the
- * host's native binary protocol; the `statement-store` package layers a
- * higher-level client on top.
- *
- * Shape matches `@novasamatech/product-sdk@0.7`'s `createStatementStore()`.
+ * Statement Store handle exposed by the host container, backed by
+ * `truApi.statementStore.*`. `subscribe` streams matching statements;
+ * `createProofAuthorized` signs a statement with the product's RFC-10 allowance
+ * account (the sponsored path — no per-call account id); `submit` publishes a
+ * signed statement. The `statement-store` package layers a higher-level client
+ * on top.
  */
 export interface HostStatementStore {
-    /**
-     * Subscribe to statements matching the given topic filter.
-     *
-     * The callback is invoked once per page of statements. After the initial
-     * backfill completes (signaled by `page.isComplete === true`), subsequent
-     * pages contain new statements as they're produced.
-     *
-     * @param filter   - Topic match filter (`matchAll` or `matchAny`).
-     * @param callback - Called with each `StatementsPage` from the host.
-     * @returns Subscription handle with `unsubscribe`.
-     */
     subscribe(
         filter: StatementTopicFilter,
         callback: (page: StatementsPage) => void,
     ): HostSubscription;
-
-    /**
-     * Create a proof for a statement using the given account.
-     *
-     * @param accountId - The account ID tuple `[ss58Address, chainPrefix]` from product-sdk.
-     * @param statement - The unsigned statement.
-     * @returns The proof (signature + signer info, or chain-attestation reference).
-     */
-    createProof(accountId: [string, number], statement: unknown): Promise<StatementProof>;
-
-    /**
-     * Submit a signed statement to the bulletin chain.
-     * @param signedStatement - Statement with attached proof.
-     */
-    submit(signedStatement: unknown): Promise<void>;
+    createProofAuthorized(statement: Statement): Promise<StatementProof>;
+    submit(signedStatement: SignedStatement): Promise<void>;
 }

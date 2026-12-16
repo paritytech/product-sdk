@@ -70,18 +70,18 @@ Export the raw master key bytes for persistence.
 
 ## SessionKeyManager
 
-Manages an sr25519 account derived from a BIP39 mnemonic, with persistence via a `KvStore`.
+Manages an sr25519 account derived from a BIP39 mnemonic, with persistence via a `LocalKvStore`.
 
 ```ts
 import { SessionKeyManager } from "@parity/product-sdk-keys";
-import { createKvStore } from "@parity/product-sdk-storage";
+import { createLocalKvStore } from "@parity/product-sdk-local-storage";
 ```
 
 ### Constructor
 
 ```ts
 new SessionKeyManager(options: {
-  store: KvStore;
+  store: LocalKvStore;
   name?: string;
 })
 ```
@@ -147,6 +147,35 @@ function seedToAccount(
 
 ---
 
+## deriveProductAccountPublicKey
+
+RFC-0022 product-account public-key derivation, matching `host_logic/product_account.rs` in trinity-user-agents and both mobile hosts.
+
+```ts
+import { deriveProductAccountPublicKey } from "@parity/product-sdk-keys";
+
+function deriveProductAccountPublicKey(
+  productSubtreePublicKey: Uint8Array,
+  derivationIndex: DerivationIndex,
+): Uint8Array
+```
+
+A product account sits at `//product//{productId}/{derivationIndex}`. The two `//product//{productId}` junctions are **hard**, so no public key can reach across them: `productSubtreePublicKey` must come from the Account Holder, and a root account public key will not do. Only the final index step is soft, which is what lets a paired host derive accounts locally.
+
+In a CLI, use `deriveProductPublicKey(adapter, { productId, derivationIndex })` from `@parity/product-sdk-terminal` (also exported by `@parity/product-sdk-auth`). It asks the paired wallet for the subtree key through the adapter and derives the account in one step. With an auth `SessionHandle`, pass `handle.adapter`.
+
+`DerivationIndex` comes from `@parity/product-sdk-utils`:
+
+```ts
+type DerivationIndex =
+  | { tag: "Index"; value: number }   // u32 LE ++ blake2b256("product-account-index")[..28]
+  | { tag: "Raw"; value: Uint8Array }; // 32 bytes, verbatim
+```
+
+Cross-checked against the host's own vector in `truapi-server/tests/wasm_crypto_vectors.rs`; `packages/keys/src/product-account.test.ts` pins it.
+
+---
+
 ## Types
 
 ### DerivedAccount
@@ -156,7 +185,7 @@ interface DerivedAccount {
   publicKey: Uint8Array;
   ss58Address: SS58String;
   h160Address: `0x${string}`;
-  signer: PolkadotSigner;
+  signer: CommonSignerTxCreator;
 }
 ```
 

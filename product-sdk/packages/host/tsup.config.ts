@@ -1,7 +1,9 @@
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
 import { defineConfig } from "tsup";
 
 export default defineConfig({
-    entry: ["src/index.ts"],
+    entry: ["src/index.ts", "src/testing.ts", "src/tx-creator.ts"],
     format: ["esm"],
     dts: true,
     sourcemap: true,
@@ -11,7 +13,7 @@ export default defineConfig({
     define: {
         "import.meta.vitest": "undefined",
     },
-    // Mark novasama packages as external since they're optional peer dependencies
-    // that are dynamically imported or re-exported
-    external: ["@novasamatech/product-sdk", "@novasamatech/host-api"],
+    // `@parity/truapi` is a hard runtime dependency, kept external so it's
+    // imported at runtime rather than inlined into the host bundle.
+    external: ["@parity/truapi"],
 });

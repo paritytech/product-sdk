@@ -1,7 +1,9 @@
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
 /**
  * createApp - Main entry point for the Product SDK
  *
- * Creates an App instance with wallet, storage, chain, and bulletin APIs.
+ * Creates an App instance with wallet, storage, chain, and cloud storage APIs.
  */
 
 import type { ChainDefinition } from "polkadot-api";
@@ -9,21 +11,40 @@ import type {
     App,
     AppConfig,
     WalletApi,
-    StorageApi,
     ChainApi,
-    BulletinApi,
     Account,
+    CloudStorageApi,
+    LocalStorageApi,
 } from "./types.js";
+import { createLocalStorageApi } from "./local-storage-api.js";
 import { configure, createLogger } from "@parity/product-sdk-logger";
-import { createKvStore } from "@parity/product-sdk-storage";
+import { createLocalKvStore } from "@parity/product-sdk-local-storage";
 import { SignerManager } from "@parity/product-sdk-signer";
-import { BulletinClient, calculateCid, createLazySigner } from "@parity/product-sdk-bulletin";
+import {
+    CloudStorageClient,
+    ProductCloudStorageError,
+    calculateCid,
+    createLazySigner,
+} from "@parity/product-sdk-cloud-storage";
+import { err, ok } from "@parity/result";
 import {
     createChainClient,
     getClient,
     isConnected,
     destroyAll,
 } from "@parity/product-sdk-chain-client";
+import { accountIdBytes } from "@parity/product-sdk-address";
+import {
+    getAccountsProvider,
+    getTruApi,
+    HostCallFailedError,
+    HostUnavailableError,
+} from "@parity/product-sdk-host";
+import {
+    accountIdBytesToHex,
+    type PeopleUsernameQueryApi,
+    resolvePeopleUsernameOwner,
+} from "../identity/dotns.js";
 
 const log = createLogger("app");
 
@@ -37,86 +58,97 @@ const log = createLogger("app");
  * ```ts
  * import { createApp } from '@parity/product-sdk';
  *
- * // Default: bulletin enabled with paseo environment
+ * // Default: cloud storage enabled with paseo environment
  * const app = await createApp({
- *   name: 'my-app',
  *   logLevel: 'info',
  * });
  *
- * // Custom bulletin environment
+ * // Custom cloud storage environment
  * const prodApp = await createApp({
- *   name: 'my-app',
- *   bulletin: { environment: 'polkadot' },
+ *   cloudStorage: { environment: 'polkadot' },
  * });
  *
- * // Disable bulletin entirely
- * const noBulletinApp = await createApp({
- *   name: 'my-app',
- *   bulletin: false,
+ * // Disable cloud storage entirely
+ * const noCloudStorageApp = await createApp({
+ *   cloudStorage: false,
  * });
  *
  * // Connect wallet
  * const { accounts } = await app.wallet.connect();
  *
  * // Use storage
- * await app.storage.set('key', 'value');
+ * await app.localStorage.set('key', 'value');
  *
- * // Use bulletin (check for null if it might be disabled)
- * if (app.bulletin) {
- *   const cid = await app.bulletin.upload('hello world');
+ * // Use cloud storage (check for null if it might be disabled)
+ * if (app.cloudStorage) {
+ *   const cid = await app.cloudStorage.upload('hello world');
  * }
  * ```
  */
-export async function createApp(config: AppConfig): Promise<App> {
+export async function createApp(config: AppConfig = {}): Promise<App> {
     // Set log level if specified
     if (config.logLevel) {
         configure({ level: config.logLevel });
     }
 
-    log.info("Creating Product SDK app", { name: config.name });
+    if (config.name !== undefined) {
+        log.warn(
+            "createApp: name is deprecated and ignored. Remove the name option. The SDK resolves the app name from system.getProductContext(), dropping the product ID's final domain suffix (my-app.dot -> my-app). Local development IDs stay unchanged.",
+        );
+    }
+
+    const truApi = await getTruApi();
+    if (!truApi) {
+        throw new HostUnavailableError("createApp requires a host product context");
+    }
+    const { productId } = await truApi.system.getProductContext().match(
+        (context) => context,
+        (error) => {
+            throw new HostCallFailedError("system.getProductContext", error);
+        },
+    );
+
+    const isLocalHost = /^(?:localhost|127\.0\.0\.1|[^:]+\.localhost)(?::\d+)?$/i.test(productId);
+    const name = isLocalHost ? productId : productId.replace(/\.[^.]+$/, "");
+
+    log.info("Creating Product SDK app", { name });
 
     // Initialize storage (container-only - will throw if not in container)
-    const kvStore = await createKvStore({ prefix: config.name });
+    const localKvStore = await createLocalKvStore({ prefix: name });
 
     // Initialize signer manager
     const signerManager = new SignerManager({
-        dappName: config.name,
+        dappName: productId,
     });
 
-    // Initialize bulletin client (configurable, defaults to paseo).
+    // Initialize cloud storage client (configurable, defaults to paseo).
     //
-    // The signer is wrapped lazily so the bulletin client can be built before
+    // The signer is wrapped lazily so the cloud storage client can be built before
     // an account is selected. Uploads will throw a clear error if no signer
     // is available at submission time. Reads (fetch / fetchJson) don't need
-    // a signer and work regardless.
-    const bulletinEnabled = config.bulletin !== false;
-    const bulletinEnvironment =
-        typeof config.bulletin === "object" ? config.bulletin.environment : "paseo";
-    const bulletinClient = bulletinEnabled
-        ? await BulletinClient.create({
-              environment: bulletinEnvironment,
+    // a signer, so they work regardless of whether an account is selected --
+    // but they are container-only and throw CloudStorageHostUnavailableError
+    // outside a host container (no IPFS-gateway fallback).
+    const cloudStorageEnabled = config.cloudStorage !== false;
+    const cloudStorageEnvironment =
+        typeof config.cloudStorage === "object" ? config.cloudStorage.environment : "paseo";
+    const cloudStorageClient = cloudStorageEnabled
+        ? await CloudStorageClient.create({
+              environment: cloudStorageEnvironment,
               signer: createLazySigner(() => signerManager.getSigner()),
           })
         : null;
 
-    if (bulletinEnabled) {
-        log.debug("Bulletin client initialized", { environment: bulletinEnvironment });
+    if (cloudStorageEnabled) {
+        log.debug("Cloud Storage client (Bulletin) initialized", {
+            environment: cloudStorageEnvironment,
+        });
     } else {
-        log.debug("Bulletin client disabled");
+        log.debug("Cloud Storage client disabled");
     }
 
-    // Create storage API adapter
-    const storageApi: StorageApi = {
-        get: (key) => kvStore.get(key),
-        set: (key, value) => kvStore.set(key, value),
-        getJSON: <T>(key: string) => kvStore.getJSON<T>(key),
-        setJSON: <T>(key: string, value: T) => kvStore.setJSON(key, value),
-        remove: (key) => kvStore.remove(key),
-        clear: async () => {
-            // KvStore doesn't have clear - this is a no-op
-            log.debug("clear() is not supported in container storage mode");
-        },
-    };
+    // Storage API adapter — shared with `createFakeApp` so the two cannot drift.
+    const localStorageApi: LocalStorageApi = createLocalStorageApi(localKvStore);
 
     // Create wallet API adapter
     const walletApi = createWalletApi(signerManager);
@@ -136,11 +168,7 @@ export async function createApp(config: AppConfig): Promise<App> {
 
         async connect<T extends Record<string, ChainDefinition>>(chains: T) {
             log.debug("connect called", { chains: Object.keys(chains) });
-            // Build empty rpcs object (required by API but unused - host routes connections)
-            const rpcs = Object.fromEntries(
-                Object.keys(chains).map((k) => [k, [] as readonly string[]]),
-            ) as { [K in keyof T]: readonly string[] };
-            return createChainClient({ chains, rpcs });
+            return createChainClient({ chains });
         },
 
         isConnected(descriptor) {
@@ -153,27 +181,35 @@ export async function createApp(config: AppConfig): Promise<App> {
         },
     };
 
-    // Create bulletin API adapter (null if disabled)
-    const bulletinApi: BulletinApi | null = bulletinClient
+    // Create Cloud Storage API adapter (null if disabled)
+    const cloudStorageApi: CloudStorageApi | null = cloudStorageClient
         ? {
               upload: async (data) => {
                   const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
-                  // Explicitly request a DAG-PB manifest so chunked uploads always
-                  // resolve to a single root CID. Without this, AsyncBulletinClient
-                  // can return `result.cid: undefined` for chunked-without-manifest
-                  // uploads — but BulletinApi.upload promises a string return, and
-                  // app consumers expect a CID they can hand to `fetch(cid)`. Keep
-                  // the defensive null-check below as belt-and-braces in case the
-                  // upstream contract shifts.
-                  const result = await bulletinClient.store(bytes).withManifest(true).send();
-                  if (!result.cid) {
-                      throw new Error(
-                          "Bulletin upload returned no CID despite .withManifest(true). Upstream contract may have shifted — file an issue.",
-                      );
+                  try {
+                      // Explicitly request a DAG-PB manifest so chunked uploads always
+                      // resolve to a single root CID. Without this, AsyncBulletinClient
+                      // can return `result.cid: undefined` for chunked-without-manifest
+                      // uploads — but app consumers expect a CID they can hand to
+                      // `fetch(cid)`, so treat a missing CID as an error.
+                      const uploaded = await cloudStorageClient
+                          .store(bytes)
+                          .withManifest(true)
+                          .send();
+                      if (!uploaded.cid) {
+                          return err(
+                              new ProductCloudStorageError(
+                                  "Cloud storage upload returned no CID despite .withManifest(true). Upstream contract may have shifted — file an issue.",
+                              ),
+                          );
+                      }
+                      return ok(uploaded.cid.toString());
+                  } catch (cause) {
+                      const message = cause instanceof Error ? cause.message : String(cause);
+                      return err(new ProductCloudStorageError(message, { cause }));
                   }
-                  return result.cid.toString();
               },
-              fetch: (cid) => bulletinClient.fetchBytes(cid),
+              fetch: (cid) => cloudStorageClient.fetchBytes(cid),
               computeCid: async (data) => {
                   const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
                   const cid = await calculateCid(bytes);
@@ -183,16 +219,16 @@ export async function createApp(config: AppConfig): Promise<App> {
         : null;
 
     log.info("Product SDK app created", {
-        name: config.name,
-        bulletin: bulletinEnabled ? bulletinEnvironment : "disabled",
+        name,
+        cloudStorage: cloudStorageEnabled ? cloudStorageEnvironment : "disabled",
     });
 
     return {
         wallet: walletApi,
-        storage: storageApi,
+        localStorage: localStorageApi,
         chain: chainApi,
-        bulletin: bulletinApi,
-        getAppInfo: () => ({ ...config }),
+        cloudStorage: cloudStorageApi,
+        getAppInfo: () => ({ ...config, name }),
     };
 }
 
@@ -271,6 +307,62 @@ function createWalletApi(signerManager: SignerManager): WalletApi {
             return result.value;
         },
 
+        async signMessageWithDotNsIdentity(args) {
+            const message =
+                typeof args.message === "string"
+                    ? new TextEncoder().encode(args.message)
+                    : args.message;
+            const accountsProvider = await getHostAccountsProvider();
+            const username = args.username ?? (await getPrimaryUsername(accountsProvider));
+
+            // Reuse an already-connected People chain when the caller has
+            // wired one up via `app.chain.connect({ ..., <name>: peopleChain })`.
+            // Fall back to opening a transient connection so first-time users
+            // don't have to think about chain lifecycles. The chain-client
+            // module keeps one client per chain, so subsequent
+            // signMessageWithDotNsIdentity calls share whichever connection
+            // got established first.
+            const peopleClient = isConnected(args.peopleChain)
+                ? getClient(args.peopleChain)
+                : await createChainClient({ chains: { people: args.peopleChain } }).then(
+                      (c) => c.raw.people,
+                  );
+            // PAPI's `TypedApi.query.X.Y.getValue` is variadic
+            // (`...args: [...WithCallOptions<Args>]`) so it's not assignable
+            // to our deliberately-narrow `(key) => Promise<...>` shape. The
+            // resolver only ever passes the storage key; the cast adapts the
+            // wider PAPI surface to the minimum we depend on.
+            const peopleApi = peopleClient.getTypedApi(
+                args.peopleChain,
+            ) as unknown as PeopleUsernameQueryApi;
+            const owner = await resolvePeopleUsernameOwner(username, peopleApi);
+            if (!owner) {
+                throw new Error(`No account owns dotNS username "${username}"`);
+            }
+
+            const publicKey = accountIdBytes(owner);
+            // This field is hex, not the SS58 the resolver now returns. Converted
+            // here and not in the try, so an address failure is not reported as a
+            // signing failure.
+            const accountId = accountIdBytesToHex(publicKey);
+            const signer = accountsProvider.getLegacyAccountSigner({ publicKey, name: username });
+
+            try {
+                return {
+                    username,
+                    accountId,
+                    signature: await signer.signBytes(message),
+                };
+            } catch (cause) {
+                throw new Error(
+                    `Failed to sign with dotNS username "${username}": ${
+                        cause instanceof Error ? cause.message : String(cause)
+                    }`,
+                    { cause },
+                );
+            }
+        },
+
         onAccountChange(callback: (account: Account | null) => void): () => void {
             accountChangeSubscribers.add(callback);
             return () => accountChangeSubscribers.delete(callback);
@@ -302,4 +394,28 @@ function createWalletApi(signerManager: SignerManager): WalletApi {
             );
         },
     };
+}
+
+type HostAccountsProvider = NonNullable<Awaited<ReturnType<typeof getAccountsProvider>>>;
+
+async function getHostAccountsProvider(): Promise<HostAccountsProvider> {
+    const provider = await getAccountsProvider();
+    if (!provider) {
+        throw new Error("Host accounts provider is not available");
+    }
+    return provider;
+}
+
+async function getPrimaryUsername(accountsProvider: HostAccountsProvider): Promise<string> {
+    const result = await accountsProvider.getUserId().match(
+        (value) => value,
+        (err) => {
+            throw err;
+        },
+    );
+    const username = result.primaryUsername.trim();
+    if (!username) {
+        throw new Error("Host identity did not provide a primary dotNS username");
+    }
+    return username;
 }

@@ -1,0 +1,34 @@
+name: "product-sdk: Release gate"
+
+# Runs polkadot-pop-e2e's release gate on product-sdk packages, against the
+# live previewnet and paseo-next-v2 runtimes. With `advisory`, the default, a
+# failed gate does not fail the caller.
+#
+# Follows polkadot-pop-e2e's main, so the gate runs their current tests and
+# network manifests. A broken main there fails the gate, which blocks release
+# PRs until it is fixed.
+
+on:
+    workflow_call:
+        inputs:
+            packages:
+                description: "The packages to test: `name@version` specs, space-separated, or `artifact:<name>` for package tarballs uploaded earlier in the calling run."
+                type: string
+                required: true
+            advisory:
+                description: When true, a failed gate doesn't fail the caller.
+                type: boolean
+                default: true
+
+permissions:
+    contents: read
+
+jobs:
+    gate:
+        permissions:
+            contents: read
+        uses: paritytech/polkadot-pop-e2e/.github/workflows/release-gate.yml@main
+        with:
+            environment: previewnet,paseo-next-v2
+            product_sdk: ${{ inputs.packages }}
+            advisory: ${{ inputs.advisory }}

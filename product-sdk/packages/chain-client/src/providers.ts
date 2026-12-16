@@ -1,3 +1,5 @@
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
 import { getHostProvider } from "@parity/product-sdk-host";
 import type { JsonRpcProvider } from "polkadot-api";
 
@@ -27,20 +29,34 @@ if (import.meta.vitest) {
         fakeProvider: (() => {}) as unknown as JsonRpcProvider,
         hostProviderCalls: [] as unknown[][],
         hostProviderAvailable: true,
+        hostProviderError: null as Error | null,
+        /**
+         * Set while this file's own tests run. vitest hoists the mock below into
+         * every test file that imports this module, so outside these tests the
+         * mock hands the call to the real host package.
+         */
+        driving: false,
     }));
 
-    vi.mock("@parity/product-sdk-host", async (importOriginal) => ({
-        ...(await importOriginal<typeof import("@parity/product-sdk-host")>()),
-        getHostProvider: async (...args: unknown[]) => {
-            state.hostProviderCalls.push(args);
-            if (!state.hostProviderAvailable) return null;
-            return state.fakeProvider;
-        },
-    }));
+    vi.mock("@parity/product-sdk-host", async (importOriginal) => {
+        const actual = await importOriginal<typeof import("@parity/product-sdk-host")>();
+        return {
+            ...actual,
+            getHostProvider: async (...args: [`0x${string}`]) => {
+                if (!state.driving) return actual.getHostProvider(...args);
+                state.hostProviderCalls.push(args);
+                if (state.hostProviderError) throw state.hostProviderError;
+                if (!state.hostProviderAvailable) return null;
+                return state.fakeProvider;
+            },
+        };
+    });
 
     beforeEach(() => {
+        state.driving = true;
         state.hostProviderCalls = [];
         state.hostProviderAvailable = true;
+        state.hostProviderError = null;
     });
 
     test("returns host provider when available", async () => {
@@ -53,5 +69,13 @@ if (import.meta.vitest) {
     test("throws when host provider unavailable", async () => {
         state.hostProviderAvailable = false;
         await expect(createProvider("0xabc")).rejects.toThrow(/Host provider unavailable/);
+    });
+
+    test("propagates ChainNotSupportedError from the host provider", async () => {
+        const { ChainNotSupportedError } = await import("@parity/product-sdk-host");
+        state.hostProviderError = new ChainNotSupportedError("0xabc");
+        // The unsupported-chain error must surface to the caller rather than being
+        // collapsed into the generic "unavailable" path or swallowed.
+        await expect(createProvider("0xabc")).rejects.toBeInstanceOf(ChainNotSupportedError);
     });
 }

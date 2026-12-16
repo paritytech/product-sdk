@@ -1,3 +1,5 @@
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
 import { test, expect, SS58_PREFIX } from "./fixtures";
 import { waitForAppReady } from "./helpers";
 
@@ -20,8 +22,9 @@ test.describe("@parity/product-sdk-tx via Host API", () => {
     }) => {
         const frame = await waitForAppReady(testHost);
 
-        // Clear signing log so only this test's activity is counted.
+        // Clear the logs so only this test's activity is counted.
         await testHost.clearSigningLog();
+        await testHost.clearSentRpc();
 
         const btn = frame.locator('[data-testid="btn-submit-remark"]');
         await btn.click();
@@ -37,15 +40,21 @@ test.describe("@parity/product-sdk-tx via Host API", () => {
         // Button re-enables.
         await expect(btn).toBeEnabled({ timeout: 10_000 });
 
-        // The signer was invoked exactly once through the host.
-        const signingLog = await testHost.getSigningLog();
-        expect(signingLog).toHaveLength(1);
-        expect(signingLog[0].type).toBe("payload");
+        // The product signs with its own account without a prompt (truapi 0.34),
+        // and exactly one extrinsic is broadcast.
+        expect(await testHost.getSigningLog()).toEqual([]);
+        const broadcasts = (await testHost.getSentRpc()).filter(
+            (request) => JSON.parse(request).method === "transaction_v1_broadcast",
+        );
+        expect(broadcasts).toHaveLength(1);
     });
 
-    test("batchSubmitAndWatch: three remarks land in a single extrinsic", async ({ testHost }) => {
+    test("batchSubmitAndWatch: three remarks land in a single extrinsic", async ({
+        testHost,
+    }) => {
         const frame = await waitForAppReady(testHost);
         await testHost.clearSigningLog();
+        await testHost.clearSentRpc();
 
         const btn = frame.locator('[data-testid="btn-submit-batch"]');
         await btn.click();
@@ -57,9 +66,12 @@ test.describe("@parity/product-sdk-tx via Host API", () => {
         );
         await expect(btn).toBeEnabled({ timeout: 10_000 });
 
-        // Utility.batch_all wraps 3 inner calls into one extrinsic → one signature.
-        const signingLog = await testHost.getSigningLog();
-        expect(signingLog).toHaveLength(1);
-        expect(signingLog[0].type).toBe("payload");
+        // Utility.batch_all wraps 3 inner calls into one extrinsic: one broadcast,
+        // signed with the product's own account without a prompt (truapi 0.34).
+        expect(await testHost.getSigningLog()).toEqual([]);
+        const broadcasts = (await testHost.getSentRpc()).filter(
+            (request) => JSON.parse(request).method === "transaction_v1_broadcast",
+        );
+        expect(broadcasts).toHaveLength(1);
     });
 });

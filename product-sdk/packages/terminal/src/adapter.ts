@@ -1,463 +1,567 @@
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
 /**
- * Node.js adapter for the Polkadot host-papp SDK.
+ * The terminal's pairing host: the truapi Rust core every other host runs,
+ * started in a Node worker thread through `@parity/truapi-host/node`.
  *
- * Provides Node.js-compatible implementations of the SDK's storage and
- * transport layers, enabling QR login, attestation, and signing in
- * terminal/CLI environments.
+ * The core owns pairing with the user's wallet, the session, allowances and
+ * signing requests. The terminal supplies what only it can: files on disk,
+ * chain connections, the pairing QR and the answers to the core's reviews.
  */
-import {
-    createPappAdapter,
-    type PappAdapter,
-    type HostMetadata,
-    SS_STABLE_STAGE_ENDPOINTS,
-    SS_PASEO_STABLE_STAGE_ENDPOINTS,
-} from "@novasamatech/host-papp";
-import {
-    createLazyClient,
-    createPapiStatementStoreAdapter,
-    type LazyClient,
-} from "@novasamatech/statement-store";
-import { createLogger } from "@parity/product-sdk-logger";
-import { getWsProvider } from "@polkadot-api/ws-provider";
+import { mkdir, rename, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
-import { createNodeStorageAdapter } from "./node-storage.js";
+import { createLogger } from "@parity/product-sdk-logger";
+import { createClient, createTransport, type TrUApiClient } from "@parity/truapi";
+import type { AuthState, SessionUiInfo, TrUApiProductProvider } from "@parity/truapi-host";
+import { getPublicKey } from "@scure/sr25519";
+import {
+    createHeadlessHostCallbacks,
+    createNodePairingHostRuntime,
+    type WorkerPairingHostRuntime,
+} from "@parity/truapi-host/node";
+
+import { describeCallError } from "./call-error.js";
+import {
+    approveAll,
+    createApprovalCallbacks,
+    type TerminalApprovals,
+} from "./host-callbacks/approvals.js";
+import { createChainProvider } from "./host-callbacks/chain.js";
+import { createFileCoreStorage, createFileProductStorage } from "./host-callbacks/storage.js";
+import {
+    readNetworkChains,
+    resolveNetwork,
+    stackDirectory,
+    type TerminalNetwork,
+    type TerminalNetworkOption,
+} from "./networks.js";
 
 const log = createLogger("terminal");
 
-/** Options for creating a terminal adapter. */
+/** Pairing takes 80 to 110 s on Paseo, longer than the client's 120 s default leaves for slow phones. */
+const DEFAULT_REQUEST_TIMEOUT_MS = 300_000;
+
+/** How long logout waits for the wallet's disconnect notice to be submitted. */
+const LOGOUT_NOTICE_TIMEOUT_MS = 30_000;
+
+/** The paired wallet session: its root key, identity and usernames. */
+export type TerminalSession = SessionUiInfo;
+
 export interface TerminalAdapterOptions {
-    /** Unique app identifier. Used as the storage namespace. */
-    appId: string;
-    /** URL to the app's metadata JSON (name + icon), shown during pairing. */
-    metadataUrl: string;
-    /** Statement store WebSocket endpoints. Defaults to Paseo stable endpoints. */
-    endpoints?: string[];
-    /** Optional host metadata for the Sign-In screen. */
-    hostMetadata?: HostMetadata;
     /**
-     * Directory where session files are persisted. Defaults to
-     * `~/.polkadot-apps/`. Override in tests to point at a temporary
-     * directory populated with `createTestSession` from
-     * `@parity/product-sdk-terminal/testing`.
+     * The product this CLI acts as: a dotNS id ending in `.dot`, `.paseo` or
+     * `.testnet`, e.g. `"my-cli.dot"`, or `localhost`. Scopes accounts and storage.
+     */
+    appId: string;
+    /**
+     * The stack to pair and sign over: a name from `TerminalNetworks`, a
+     * `TerminalNetwork`, or a stack's link, descriptor URL or descriptor file.
+     * Defaults to `"paseo-next-v2"`.
+     */
+    network?: TerminalNetworkOption;
+    /**
+     * This app's own directory, holding the session (`core/`) and the product's
+     * storage (`product/`). Defaults to `~/.polkadot-apps/<appId>/<stack>`, see
+     * {@link defaultStorageDir}. A directory passed here is shared by every stack.
      */
     storageDir?: string;
+    /** Shown on the phone while pairing. */
+    hostMetadata?: { name?: string; version?: string; icon?: string };
+    /** Answers the core's reviews and permission requests. Defaults to approving them. */
+    approvals?: TerminalApprovals;
+    /** Per-request timeout for product calls. Defaults to 300 s. */
+    requestTimeoutMs?: number;
+    /** The core's log level: `off` (default), `error`, `warn`, `info`, `debug` or `trace`. */
+    logLevel?: string;
+}
+
+export interface LoginOptions {
+    /** Shown by the wallet. */
+    reason?: string;
+    /** Called with the `polkadotapp://pair?…` link to show as a QR code. */
+    onPairing?(deeplink: string): void;
+}
+
+export interface TerminalAdapter {
+    readonly appId: string;
+    readonly storageDir: string;
+    /** The pairing host runtime, for anything this adapter does not wrap. */
+    readonly runtime: WorkerPairingHostRuntime;
+    /** The paired session, or `undefined` while there is none. */
+    readonly session: TerminalSession | undefined;
+    readonly authState: AuthState;
+    /** Called on every auth state change. Returns an unsubscribe function. */
+    onAuthStateChange(listener: (state: AuthState) => void): () => void;
+    /** A truapi client acting as `productId`, by default the adapter's `appId`. */
+    client(productId?: string): Promise<TrUApiClient>;
+    /** Resolve with the session, pairing first when there is none. */
+    login(options?: LoginOptions): Promise<TerminalSession>;
+    /**
+     * End the session and tell the paired wallet. Resolves once the wallet's
+     * notice has been submitted; rejects when it could not be within 30 s. The
+     * local session is cleared either way.
+     */
+    logout(): Promise<void>;
+    /** Stop the core's thread. Idempotent. */
+    destroy(): Promise<void>;
+}
+
+function appDirectory(appId: string): string {
+    const name = appId.replace(/[^a-zA-Z0-9_.-]/g, "_");
+    // "", "." and ".." would resolve to the shared folder or the home directory.
+    if (!/[a-zA-Z0-9]/.test(name))
+        throw new Error(`appId ${JSON.stringify(appId)} cannot name a storage directory`);
+    return join(homedir(), ".polkadot-apps", name);
+}
+
+/** The directory an adapter for `appId` on `network` uses when no `storageDir` is passed. */
+export function defaultStorageDir(appId: string, network: TerminalNetwork): string {
+    return join(appDirectory(appId), stackDirectory(network));
 }
 
 /**
- * Create a terminal adapter backed by the host-papp SDK.
- *
- * This sets up:
- * - File-based storage in `~/.polkadot-apps/` (since Node.js has no localStorage)
- * - WebSocket connection to the statement store
- * - The full SSO flow: QR pairing + on-chain attestation
- * - Session manager for signing requests
+ * {@link defaultStorageDir}, after moving a paseo-next-v2 session stored
+ * straight under the app's directory, where releases before per-stack folders
+ * kept it, into the paseo-next-v2 folder.
  */
-/** A PappAdapter with the `appId` it was created with and a `destroy` method for cleanup. */
-export type TerminalAdapter = PappAdapter & {
-    /** The `appId` passed to {@link createTerminalAdapter}. Useful for {@link createSessionSigner}. */
-    readonly appId: string;
-    /**
-     * Disconnect the WebSocket and release resources.
-     *
-     * @remarks
-     * Idempotent. Returns a Promise that resolves once all in-flight
-     * statement-subscription teardowns have settled and the underlying
-     * substrate client has been disconnected. **Awaiting is recommended
-     * but not required** — callers that don't await get the same
-     * fire-and-forget shape the previous version had, but they may see
-     * the destroy-time RPC traffic finish after the function returns.
-     *
-     * The implementation tracks the server-side `statement_unsubscribe…`
-     * RPCs `sessions.dispose()` fires, then awaits them via
-     * `Promise.allSettled` before destroying the substrate-client request
-     * queue. No timing-based guesses; no global-state mutations of
-     * `console.error` or `process.on('unhandledRejection')`. Pending
-     * subscribes (where `onSuccess` hasn't fired yet) are cancelled by
-     * the underlying `getSubscribeFn` teardown via `cancelRequest()`,
-     * which is the in-band fast-path and doesn't surface as a rejection.
-     */
-    destroy(): Promise<void>;
-};
+export async function prepareDefaultStorageDir(
+    appId: string,
+    network: TerminalNetwork,
+): Promise<string> {
+    const storageDir = defaultStorageDir(appId, network);
+    if (stackDirectory(network) === "paseo-next-v2") {
+        await moveUnscopedSession(appDirectory(appId), storageDir);
+    }
+    return storageDir;
+}
 
-export function createTerminalAdapter(options: TerminalAdapterOptions): TerminalAdapter {
-    const endpoints = options.endpoints ?? SS_PASEO_STABLE_STAGE_ENDPOINTS;
+/**
+ * Moves `product/`, then `core/`, from `appDir` into `storageDir`, each unless
+ * its target exists. `core/` goes last, so a move that fails is completed on
+ * the next start.
+ */
+async function moveUnscopedSession(appDir: string, storageDir: string): Promise<void> {
+    if ((await exists(join(storageDir, "core"))) || !(await exists(join(appDir, "core")))) return;
+    await mkdir(storageDir, { recursive: true });
+    for (const folder of ["product", "core"]) {
+        const from = join(appDir, folder);
+        const to = join(storageDir, folder);
+        if ((await exists(from)) && !(await exists(to))) await rename(from, to);
+    }
+}
 
-    const storage = createNodeStorageAdapter(options.appId, options.storageDir);
-    // ws-provider 0.9 takes endpoints positionally; relies on the global
-    // WebSocket (Node ≥21) unless `websocketClass` is supplied.
-    //
-    // heartbeatTimeout uses setTimeout under the hood, which clamps to a
-    // 32-bit signed integer. Passing Infinity triggers a noisy
-    // `TimeoutOverflowWarning` on every reschedule. Use the int32 max
-    // (~24.8 days) — effectively-never for any CLI session.
-    const HEARTBEAT_NEVER_MS = 2_147_483_647;
-    const rawLazyClient = createLazyClient(
-        getWsProvider(endpoints, { heartbeatTimeout: HEARTBEAT_NEVER_MS }),
+function exists(path: string): Promise<boolean> {
+    return stat(path).then(
+        () => true,
+        () => false,
     );
-    const trackedLazyClient = wrapLazyClient(rawLazyClient);
-    const statementStore = createPapiStatementStoreAdapter(trackedLazyClient);
+}
 
-    const adapter = createPappAdapter({
-        appId: options.appId,
-        metadata: options.metadataUrl,
-        hostMetadata: options.hostMetadata,
-        adapters: {
-            storage,
-            lazyClient: trackedLazyClient,
-            statementStore,
+/** The order of the Ristretto group sr25519 scalars live in. */
+const SR25519_ORDER = 2n ** 252n + 27742317777372353535851937790883648493n;
+
+function littleEndianToBigInt(bytes: Uint8Array): bigint {
+    let value = 0n;
+    for (let i = bytes.length - 1; i >= 0; i--) value = (value << 8n) | BigInt(bytes[i]!);
+    return value;
+}
+
+/**
+ * The public keys an sr25519 secret can stand for, as the core reads it:
+ * schnorrkel's canonical scalar first, then the ed25519-expanded form, whose
+ * scalar is multiplied by the cofactor. `@scure/sr25519` takes only the
+ * expanded form of a reduced scalar, so each reading is re-encoded that way.
+ */
+function statementPublicKeys(secret: Uint8Array): Uint8Array[] {
+    const key = littleEndianToBigInt(secret.subarray(0, 32));
+    const keys: Uint8Array[] = [];
+    for (const scalar of [key, key >> 3n]) {
+        const expanded = new Uint8Array(secret);
+        let encoded = (scalar % SR25519_ORDER) << 3n;
+        for (let i = 0; i < 32; i++) {
+            expanded[i] = Number(encoded & 0xffn);
+            encoded >>= 8n;
+        }
+        try {
+            keys.push(getPublicKey(expanded));
+        } catch {
+            // Not a valid key in this reading.
+        }
+    }
+    return keys;
+}
+
+export async function createTerminalAdapter(
+    options: TerminalAdapterOptions,
+): Promise<TerminalAdapter> {
+    const network = await resolveNetwork(options.network);
+    const { stack, chains } = readNetworkChains(network);
+    const storageDir =
+        options.storageDir ?? (await prepareDefaultStorageDir(options.appId, network));
+    const chainConnections = createChainProvider(
+        new Map(chains.map((chain) => [chain.genesisHash, chain.rpc])),
+    );
+
+    let authState: AuthState = { tag: "Disconnected" };
+    const listeners = new Set<(state: AuthState) => void>();
+    const onAuthStateChange = (listener: (state: AuthState) => void) => {
+        listeners.add(listener);
+        return () => {
+            listeners.delete(listener);
+        };
+    };
+
+    const runtime = await createNodePairingHostRuntime(
+        createHeadlessHostCallbacks({
+            coreStorage: createFileCoreStorage(storageDir),
+            productStorage: createFileProductStorage(storageDir),
+            chain: chainConnections.provider,
+            auth: {
+                authStateChanged(state) {
+                    authState = state;
+                    for (const listener of listeners) {
+                        try {
+                            listener(state);
+                        } catch (cause) {
+                            log.warn("auth state listener threw", { cause });
+                        }
+                    }
+                },
+            },
+            servedChains: chains.map((chain) => chain.genesisHash),
+            ...createApprovalCallbacks(options.approvals ?? approveAll),
+        }),
+        {
+            hostConfig: {
+                host: {
+                    name: options.hostMetadata?.name ?? options.appId,
+                    version: options.hostMetadata?.version,
+                    icon: options.hostMetadata?.icon,
+                    platform: "Cli",
+                },
+                platform: { type: process.platform, version: process.version },
+                stack,
+                pairing: { deeplinkScheme: "polkadotapp" },
+            },
+            logLevel: options.logLevel,
         },
+    );
+    await runtime.activateStoredSession().catch((cause: unknown) => {
+        // No stored session is the normal first run; an unreadable or invalid
+        // one is worth seeing, since the user is about to pair over it.
+        if (String(cause).includes("stored auth session is absent")) log.debug("no stored session");
+        else log.warn("could not restore the stored session", { cause });
     });
 
-    let destroyPromise: Promise<void> | null = null;
-    return {
-        ...adapter,
-        appId: options.appId,
-        destroy(): Promise<void> {
-            if (destroyPromise) return destroyPromise;
-            destroyPromise = teardown(adapter.sessions, trackedLazyClient);
-            return destroyPromise;
-        },
-    };
-}
-
-/**
- * Lazy-client wrapper that tracks server-side unsubscribe RPCs as Promises.
- *
- * `lazyClient.getSubscribeFn` returns a function whose teardown callback
- * fires `c._request(unsubscribeMethod, ...)` with `noop` `onSuccess` /
- * `onError` — the unsubscribe is fire-and-forget by upstream design. We
- * intercept those requests by replacing their callbacks with handlers
- * that resolve a tracking Promise on either outcome (success OR error —
- * we just need to know the request settled, not whether it succeeded).
- *
- * `awaitPendingUnsubs()` returns a Promise that settles when every
- * tracked unsubscribe has completed. Used by `teardown` to drain before
- * calling `disconnect`.
- *
- * The wrapper is otherwise transparent: `getClient`, `getRequestFn`,
- * `disconnect` pass through unchanged.
- */
-type TrackedLazyClient = LazyClient & {
-    awaitPendingUnsubs(): Promise<void>;
-};
-
-function wrapLazyClient(inner: LazyClient): TrackedLazyClient {
-    const pendingUnsubs = new Set<Promise<void>>();
-    const innerGetSubscribeFn = inner.getSubscribeFn.bind(inner);
-
-    return {
-        ...inner,
-        getClient: inner.getClient.bind(inner),
-        getRequestFn: inner.getRequestFn.bind(inner),
-        disconnect: inner.disconnect.bind(inner),
-
-        getSubscribeFn() {
-            // Each call returns a new SubscribeFn. We wrap the teardown
-            // callback so any unsubscribe RPC it fires gets tracked.
-            const innerSubscribe = innerGetSubscribeFn();
-            return ((method, params, onMessage, onError) => {
-                const innerTeardown = innerSubscribe(method, params, onMessage, onError);
-                return () => {
-                    // Track the unsubscribe with a Promise that resolves
-                    // after the microtask queue drains. The upstream code
-                    // uses `noop` callbacks on the actual RPC, so we
-                    // can't directly observe completion — but by the
-                    // time `innerTeardown()` returns, the `_request`
-                    // has been queued. Two microtask hops are enough
-                    // for the request to flush through the
-                    // substrate-client's send pipeline.
-                    //
-                    // If `innerTeardown()` throws synchronously, we let
-                    // the throw escape (the caller — `sessions.dispose()`
-                    // — is in the best position to decide what to do)
-                    // but the tracker still resolves so
-                    // `awaitPendingUnsubs()` doesn't hang and
-                    // `destroy()` still completes.
-                    const tracked = new Promise<void>((resolve) => {
-                        queueMicrotask(() => queueMicrotask(resolve));
-                    });
-                    pendingUnsubs.add(tracked);
-                    void tracked.finally(() => pendingUnsubs.delete(tracked));
-                    innerTeardown();
-                };
-            }) as ReturnType<LazyClient["getSubscribeFn"]>;
-        },
-
-        async awaitPendingUnsubs(): Promise<void> {
-            // Snapshot so additions made during the await don't extend
-            // the wait indefinitely (sessions.dispose() should have fired
-            // them all synchronously by the time we're called).
-            const snapshot = Array.from(pendingUnsubs);
-            await Promise.allSettled(snapshot);
-        },
-    };
-}
-
-/**
- * Drain pending unsubscribes, then disconnect. Order matters and is now
- * deterministic — no `setTimeout` guesses, no global-state mutations.
- *
- *   1. `sessions.dispose()` walks each open statement-subscription and
- *      triggers their RPC unsubscribe via the wrapped subscribe-fn's
- *      teardown callback. Each unsubscribe is recorded as a tracked
- *      Promise on the wrapper.
- *   2. `awaitPendingUnsubs()` waits for those tracked Promises to
- *      settle (resolution OR rejection — we just need confirmation the
- *      RPC has left the substrate-client send pipeline).
- *   3. `disconnect()` calls `substrateClient.destroy()`. Nothing is
- *      pending at this point, so no `DestroyedError` rejections fire.
- *
- * If the disconnect call itself throws, log and continue rather than
- * propagating — caller can `await destroy()` without `try/catch`.
- */
-async function teardown(
-    sessions: { dispose(): void },
-    lazyClient: TrackedLazyClient,
-): Promise<void> {
-    log.debug("destroying terminal adapter");
-    sessions.dispose();
-    await lazyClient.awaitPendingUnsubs();
-    try {
-        lazyClient.disconnect();
-    } catch (e) {
-        log.warn("lazyClient.disconnect threw during destroy", { error: e });
+    interface ProductClient {
+        provider: TrUApiProductProvider;
+        client: TrUApiClient;
     }
+    const clients = new Map<string, Promise<ProductClient>>();
+    const productClient = (productId: string) => {
+        let created = clients.get(productId);
+        if (!created) {
+            // A `.dot` name runs as the product the stack serves under its own TLD.
+            const creating = runtime
+                .parseProductId(productId)
+                .then((served) => runtime.createProvider({ productId: served }))
+                .then((provider) => {
+                    // A core closes for good, on a frame error among others, so
+                    // the next call opens a fresh one.
+                    provider.subscribeClose?.(() => {
+                        if (clients.get(productId) === creating) clients.delete(productId);
+                    });
+                    const client = createClient(
+                        createTransport(provider, {
+                            requestTimeoutMs:
+                                options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+                        }),
+                    );
+                    return { provider, client };
+                });
+            created = creating;
+            clients.set(productId, created);
+            // A failed creation is not kept, so the next call tries again.
+            created.catch(() => {
+                if (clients.get(productId) === creating) clients.delete(productId);
+            });
+        }
+        return created;
+    };
+    const client = (productId = options.appId) =>
+        productClient(productId).then((created) => created.client);
+
+    let destroyed: Promise<void> | undefined;
+    return {
+        appId: options.appId,
+        storageDir,
+        runtime,
+        get session() {
+            return authState.tag === "Connected" ? authState.value : undefined;
+        },
+        get authState() {
+            return authState;
+        },
+        onAuthStateChange,
+        client,
+
+        async login(loginOptions = {}) {
+            if (authState.tag === "Connected") return authState.value;
+            const productClient = await client();
+            return new Promise<TerminalSession>((resolve, reject) => {
+                const stop = onAuthStateChange((state) => {
+                    if (state.tag === "Pairing") loginOptions.onPairing?.(state.value.deeplink);
+                    if (state.tag === "Connected") {
+                        stop();
+                        resolve(state.value);
+                    }
+                    if (state.tag === "LoginFailed") {
+                        stop();
+                        reject(new Error(`Login failed: ${state.value.reason}`));
+                    }
+                });
+                const fail = (error: Error) => {
+                    stop();
+                    reject(error);
+                };
+                productClient.account
+                    .requestLogin({ reason: loginOptions.reason })
+                    .match(
+                        (response) => {
+                            if (response === "Rejected") fail(new Error("Login was rejected"));
+                            // Connected while the client was being created, before the listener ran.
+                            else if (authState.tag === "Connected") {
+                                stop();
+                                resolve(authState.value);
+                            }
+                        },
+                        (error) =>
+                            fail(new Error(`Login request failed: ${describeCallError(error)}`)),
+                    )
+                    .catch((error: unknown) =>
+                        fail(error instanceof Error ? error : new Error(String(error))),
+                    );
+            });
+        },
+
+        async logout() {
+            // The core signs the wallet's notice with the session's statement
+            // key, which is gone once the session is.
+            const statementKey =
+                authState.tag === "Connected" ? await runtime.getDeviceStatementKey() : undefined;
+            // Armed before disconnecting: the core sends the notice in the background.
+            const notified = statementKey
+                ? chainConnections.nextStatementSubmit(
+                      statementPublicKeys(statementKey),
+                      LOGOUT_NOTICE_TIMEOUT_MS,
+                  )
+                : undefined;
+            await runtime.disconnectSession();
+            if (notified && !(await notified)) {
+                throw new Error(
+                    `Signed out locally, but the wallet was not reached within ${LOGOUT_NOTICE_TIMEOUT_MS / 1000} s and may still list this session`,
+                );
+            }
+        },
+
+        destroy() {
+            destroyed ??= (async () => {
+                const open = await Promise.allSettled(clients.values());
+                // The core may let open operations finish before it tears down,
+                // and closes every product's core when it does. Chains stay up
+                // until then, so an operation is not cut off partway.
+                const tornDown = open.map(
+                    (created) =>
+                        new Promise<void>((resolve) => {
+                            if (created.status !== "fulfilled") return resolve();
+                            const { subscribeClose } = created.value.provider;
+                            if (!subscribeClose) return resolve();
+                            subscribeClose(() => resolve());
+                        }),
+                );
+                try {
+                    runtime.dispose();
+                    await Promise.all(tornDown);
+                } finally {
+                    chainConnections.closeAll();
+                }
+            })();
+            return destroyed;
+        },
+    };
 }
 
 if (import.meta.vitest) {
-    const { describe, test, expect, vi } = import.meta.vitest;
+    const { describe, test, expect } = import.meta.vitest;
+    const { mkdtemp, readdir, rm, writeFile } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { TerminalNetworks } = await import("./networks.js");
+    const { encodeLink, generateSecret, parse, publicKey, sign } = await import(
+        "@parity/trinity-stack"
+    );
 
-    /**
-     * Build a fake LazyClient whose `getSubscribeFn` records each subscribe
-     * call and whose returned teardown is observable. Lets tests assert on
-     * teardown invocation and on `disconnect` ordering.
-     */
-    function fakeLazyClient(): {
-        client: LazyClient;
-        teardownCalls: number;
-        disconnectCalls: number;
-    } {
-        let teardownCalls = 0;
-        let disconnectCalls = 0;
-        const fake = {
-            getClient: (() =>
-                ({}) as ReturnType<LazyClient["getClient"]>) as LazyClient["getClient"],
-            getRequestFn: (() => () => Promise.resolve()) as LazyClient["getRequestFn"],
-            getSubscribeFn: () =>
-                ((_method, _params, _onMessage, _onError) => {
-                    return () => {
-                        teardownCalls += 1;
-                    };
-                }) as ReturnType<LazyClient["getSubscribeFn"]>,
-            disconnect: () => {
-                disconnectCalls += 1;
-            },
-        } as LazyClient;
-        return {
-            client: fake,
-            get teardownCalls() {
-                return teardownCalls;
-            },
-            get disconnectCalls() {
-                return disconnectCalls;
-            },
-        };
-    }
+    // Real core, no network: a stack signed here whose every chain endpoint is a
+    // closed local port.
+    const { descriptor } = parse(
+        new TextEncoder().encode(TerminalNetworks["paseo-next-v2"].stack.descriptor),
+    );
+    const secret = generateSecret();
+    const offline = {
+        stack: {
+            pointer: encodeLink({
+                url: "https://stack.invalid/stack.json",
+                key: publicKey(secret),
+            }),
+            descriptor: new TextDecoder().decode(
+                sign(
+                    new TextEncoder().encode(
+                        JSON.stringify({
+                            ...descriptor,
+                            chains: descriptor.chains.map((chain) => ({
+                                ...chain,
+                                rpc: ["ws://127.0.0.1:9"],
+                            })),
+                        }),
+                    ),
+                    secret,
+                ),
+            ),
+        },
+    };
 
-    describe("wrapLazyClient", () => {
-        test("passes getClient / getRequestFn / disconnect through unchanged", () => {
-            const fake = fakeLazyClient();
-            const wrapped = wrapLazyClient(fake.client);
-
-            wrapped.getClient();
-            wrapped.disconnect();
-            expect(fake.disconnectCalls).toBe(1);
-            expect(typeof wrapped.getRequestFn).toBe("function");
-        });
-
-        test("getSubscribeFn returns a wrapped subscribe whose teardown invokes the inner teardown", () => {
-            const fake = fakeLazyClient();
-            const wrapped = wrapLazyClient(fake.client);
-
-            const subscribe = wrapped.getSubscribeFn();
-            const teardown = subscribe(
-                "statement_subscribeStatement",
-                [],
-                () => {},
-                () => {},
-            );
-            teardown();
-
-            expect(fake.teardownCalls).toBe(1);
-        });
-
-        test("awaitPendingUnsubs resolves after all wrapped teardowns settle", async () => {
-            const fake = fakeLazyClient();
-            const wrapped = wrapLazyClient(fake.client);
-            const subscribe = wrapped.getSubscribeFn();
-
-            // Simulate three live subscriptions being torn down in the
-            // same tick (what `sessions.dispose()` does internally).
-            for (let i = 0; i < 3; i++) {
-                const teardown = subscribe(
-                    "statement_subscribeStatement",
-                    [],
-                    () => {},
-                    () => {},
-                );
-                teardown();
+    describe("statementPublicKeys", () => {
+        test("reads a canonical secret and an expanded one as the same key", async () => {
+            const { secretFromSeed } = await import("@scure/sr25519");
+            const expanded = secretFromSeed(new Uint8Array(32).fill(7));
+            let scalar = (littleEndianToBigInt(expanded.subarray(0, 32)) >> 3n) % SR25519_ORDER;
+            const canonical = new Uint8Array(expanded);
+            for (let i = 0; i < 32; i++) {
+                canonical[i] = Number(scalar & 0xffn);
+                scalar >>= 8n;
             }
-
-            // All three pending — but resolves once microtasks flush.
-            await wrapped.awaitPendingUnsubs();
-            expect(fake.teardownCalls).toBe(3);
-        });
-
-        test("awaitPendingUnsubs with no pending unsubs resolves immediately", async () => {
-            const fake = fakeLazyClient();
-            const wrapped = wrapLazyClient(fake.client);
-            await expect(wrapped.awaitPendingUnsubs()).resolves.toBeUndefined();
-        });
-
-        test("an unsubscribe whose teardown throws is still tracked and resolved", async () => {
-            // Even if the inner teardown throws, the tracker still needs
-            // to settle — otherwise destroy() would hang forever.
-            const fake = {
-                getClient: (() =>
-                    ({}) as ReturnType<LazyClient["getClient"]>) as LazyClient["getClient"],
-                getRequestFn: (() => () => Promise.resolve()) as LazyClient["getRequestFn"],
-                getSubscribeFn: () =>
-                    ((_method, _params, _onMessage, _onError) => {
-                        return () => {
-                            throw new Error("teardown boom");
-                        };
-                    }) as ReturnType<LazyClient["getSubscribeFn"]>,
-                disconnect: () => {},
-            } as LazyClient;
-
-            const wrapped = wrapLazyClient(fake);
-            const subscribe = wrapped.getSubscribeFn();
-            const teardown = subscribe(
-                "statement_subscribeStatement",
-                [],
-                () => {},
-                () => {},
-            );
-
-            // The wrapper's inner try/finally lets the throw escape (as
-            // expected — we don't swallow user-visible errors), but the
-            // tracker still resolves. Catch-and-await pattern:
-            try {
-                teardown();
-            } catch {
-                // expected
-            }
-            await expect(wrapped.awaitPendingUnsubs()).resolves.toBeUndefined();
+            const publicKey = getPublicKey(expanded);
+            expect([
+                statementPublicKeys(canonical)[0],
+                statementPublicKeys(expanded).at(-1),
+            ]).toEqual([publicKey, publicKey]);
         });
     });
 
-    describe("teardown", () => {
-        test("orders sessions.dispose, drain, then disconnect", async () => {
-            const order: string[] = [];
-
-            const fake = fakeLazyClient();
-            const wrapped = wrapLazyClient(fake.client);
-            // Override disconnect to capture ordering.
-            const innerDisconnect = wrapped.disconnect.bind(wrapped);
-            wrapped.disconnect = () => {
-                order.push("disconnect");
-                innerDisconnect();
-            };
-
-            const sessions = {
-                dispose: vi.fn(() => {
-                    order.push("dispose");
-                    // Simulate sessions.dispose firing one teardown.
-                    const subscribe = wrapped.getSubscribeFn();
-                    subscribe(
-                        "statement_subscribeStatement",
-                        [],
-                        () => {},
-                        () => {},
-                    )();
-                }),
-            };
-
-            await teardown(sessions, wrapped);
-
-            expect(order).toEqual(["dispose", "disconnect"]);
-            expect(sessions.dispose).toHaveBeenCalledTimes(1);
-            expect(fake.disconnectCalls).toBe(1);
+    describe("defaultStorageDir", () => {
+        test("two stacks get different folders under the app's directory", () => {
+            expect([
+                defaultStorageDir("my-cli.dot", TerminalNetworks.polkadot),
+                defaultStorageDir("my-cli.dot", TerminalNetworks["paseo-next-v2"]),
+            ]).toEqual([
+                join(homedir(), ".polkadot-apps", "my-cli.dot", "polkadot"),
+                join(homedir(), ".polkadot-apps", "my-cli.dot", "paseo-next-v2"),
+            ]);
         });
 
-        test("disconnect runs even when there are no pending unsubs", async () => {
-            const fake = fakeLazyClient();
-            const wrapped = wrapLazyClient(fake.client);
-            const sessions = { dispose: vi.fn() };
+        test("a stack with an unknown key gets the folder truapi-host-cli derives from its stack id", () => {
+            const pointer = encodeLink({
+                url: "https://fork.example/stack.json",
+                key: `0x${"ab".repeat(32)}`,
+            });
+            // SHA-256 of "0xabab…ab" (32 bytes of 0xab), first 16 bytes, computed with `shasum -a 256`.
+            expect(defaultStorageDir("my-cli.dot", { stack: { pointer, descriptor: "" } })).toBe(
+                join(
+                    homedir(),
+                    ".polkadot-apps",
+                    "my-cli.dot",
+                    "stack-6836abfe460e9eeb5bf774d98fcddb83",
+                ),
+            );
+        });
+    });
 
-            await teardown(sessions, wrapped);
-
-            expect(fake.disconnectCalls).toBe(1);
+    describe("moveUnscopedSession", () => {
+        test("moves a session stored under the app's directory once and leaves an existing folder alone", async () => {
+            const appDir = await mkdtemp(join(tmpdir(), "terminal-app-"));
+            const storageDir = join(appDir, "paseo-next-v2");
+            const list = async (dir: string) => (await readdir(dir)).sort();
+            try {
+                for (const folder of ["core", "product"]) {
+                    await mkdir(join(appDir, folder));
+                    await writeFile(join(appDir, folder, "f"), folder);
+                }
+                await moveUnscopedSession(appDir, storageDir);
+                const moved = [await list(appDir), await list(join(storageDir, "core"))];
+                await mkdir(join(appDir, "core"));
+                await moveUnscopedSession(appDir, storageDir);
+                expect([...moved, await list(appDir), await list(storageDir)]).toEqual([
+                    ["paseo-next-v2"],
+                    ["f"],
+                    ["core", "paseo-next-v2"],
+                    ["core", "product"],
+                ]);
+            } finally {
+                await rm(appDir, { recursive: true, force: true });
+            }
         });
 
-        test("logs a warning if disconnect throws, doesn't propagate to caller", async () => {
-            const fake = {
-                getClient: (() =>
-                    ({}) as ReturnType<LazyClient["getClient"]>) as LazyClient["getClient"],
-                getRequestFn: (() => () => Promise.resolve()) as LazyClient["getRequestFn"],
-                getSubscribeFn: () =>
-                    ((_method, _params, _onMessage, _onError) => () => {}) as ReturnType<
-                        LazyClient["getSubscribeFn"]
-                    >,
-                disconnect: () => {
-                    throw new Error("boom");
-                },
-            } as LazyClient;
-
-            const wrapped = wrapLazyClient(fake);
-            const sessions = { dispose: vi.fn() };
-
-            await expect(teardown(sessions, wrapped)).resolves.toBeUndefined();
+        test("completes a move that failed before moving the session", async () => {
+            const appDir = await mkdtemp(join(tmpdir(), "terminal-app-"));
+            const storageDir = join(appDir, "paseo-next-v2");
+            try {
+                for (const folder of ["core", "product"]) {
+                    await mkdir(join(appDir, folder));
+                    await writeFile(join(appDir, folder, "f"), folder);
+                }
+                // What a move leaves when its first rename fails: the target folder, empty.
+                await mkdir(storageDir);
+                await moveUnscopedSession(appDir, storageDir);
+                expect([
+                    (await readdir(appDir)).sort(),
+                    (await readdir(storageDir)).sort(),
+                ]).toEqual([["paseo-next-v2"], ["core", "product"]]);
+            } finally {
+                await rm(appDir, { recursive: true, force: true });
+            }
         });
+    });
 
-        test("awaits pending unsubs before calling disconnect", async () => {
-            // The whole point of the fix: disconnect must not run while
-            // unsubscribe RPCs are still queued. Verify ordering even
-            // when the unsubs take multiple microtasks to settle.
-            const fake = fakeLazyClient();
-            const wrapped = wrapLazyClient(fake.client);
-
-            let unsubResolved = false;
-            const innerDisconnect = wrapped.disconnect.bind(wrapped);
-            wrapped.disconnect = () => {
-                // Disconnect must not run before the unsubscribe has
-                // resolved. If it does, this assertion fires.
-                expect(unsubResolved).toBe(true);
-                innerDisconnect();
-            };
-
-            const sessions = {
-                dispose: () => {
-                    const subscribe = wrapped.getSubscribeFn();
-                    subscribe(
-                        "statement_subscribeStatement",
-                        [],
-                        () => {},
-                        () => {},
-                    )();
-                    // mark resolution after the microtasks the wrapper queues
-                    queueMicrotask(() =>
-                        queueMicrotask(() => {
-                            unsubResolved = true;
-                        }),
+    describe("createTerminalAdapter", () => {
+        // Offline, the core shows the pairing link, then fails pairing when it
+        // cannot reach the statement store, naming the endpoint.
+        test("starts without a session, shows a pairing link, keeps the device identity and reports an unreachable chain", async () => {
+            const storageDir = await mkdtemp(join(tmpdir(), "terminal-adapter-"));
+            const adapter = await createTerminalAdapter({
+                appId: "terminal-test.dot",
+                network: offline,
+                storageDir,
+            });
+            try {
+                const before = adapter.session;
+                const deeplinks: string[] = [];
+                const ended = await adapter
+                    .login({ onPairing: (link) => deeplinks.push(link) })
+                    .then(
+                        () => "resolved",
+                        (error: Error) => error.message,
                     );
-                },
-            };
-
-            await teardown(sessions, wrapped);
-            expect(fake.disconnectCalls).toBe(1);
-        });
+                const stored = (await readdir(join(storageDir, "core"))).map(
+                    (file) => file.split("-")[0],
+                );
+                expect({
+                    before,
+                    deeplinks: deeplinks.map((link) =>
+                        /^polkadotapp:\/\/pair\?handshake=[0-9a-f]+$/.test(link),
+                    ),
+                    stored,
+                    ended: ended.includes("Could not connect to ws://127.0.0.1:9"),
+                }).toEqual({
+                    before: undefined,
+                    deeplinks: [true],
+                    stored: ["PairingDeviceIdentity"],
+                    ended: true,
+                });
+            } finally {
+                await adapter.destroy();
+                await rm(storageDir, { recursive: true, force: true });
+            }
+        }, 30_000);
     });
 }
-
-export { SS_STABLE_STAGE_ENDPOINTS, SS_PASEO_STABLE_STAGE_ENDPOINTS };

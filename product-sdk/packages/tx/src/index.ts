@@ -1,3 +1,5 @@
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
 /**
  * @parity/product-sdk-tx — Submit Polkadot transactions and follow them to finality.
  *
@@ -27,9 +29,11 @@ export {
     TxDispatchError,
     TxDryRunError,
     TxSigningRejectedError,
+    TxValidityError,
     TxBatchError,
     formatDispatchError,
     formatDryRunError,
+    formatValidityError,
     isSigningRejection,
 } from "./errors.js";
 export type {

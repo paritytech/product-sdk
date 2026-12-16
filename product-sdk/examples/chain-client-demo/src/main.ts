@@ -1,3 +1,5 @@
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
 /**
  * Entry point for the @parity/product-sdk-chain-client E2E demo.
  *
@@ -7,7 +9,7 @@
  * Flow inside the host-api-test-sdk test host:
  *   1. SignerManager.connect() auto-detects -> HostProvider (product-sdk)
  *   2. Host responds with Bob's non-product account
- *   3. BYOD: createChainClient({ chains: { assetHub }, rpcs: {...} }) connects via host
+ *   3. BYOD: createChainClient({ chains: { assetHub } }) connects via host
  *   4. isConnected(descriptor) verifies connection state
  *   5. Controls allow refresh and destroy operations
  *
@@ -15,10 +17,12 @@
  * chain connections via the host API - no fallback to direct WebSocket.
  */
 
-import { createChainClient, isConnected, destroyAll } from "@parity/product-sdk-chain-client";
+import { createChainClient, isConnected, destroyAll, getClient } from "@parity/product-sdk-chain-client";
 import type { ChainClient } from "@parity/product-sdk-chain-client";
 import { paseo_asset_hub } from "@parity/product-sdk-descriptors/paseo-asset-hub";
+import { getHostProvider } from "@parity/product-sdk-host";
 import { SignerManager } from "@parity/product-sdk-signer";
+import { createClient } from "polkadot-api";
 
 import { appendLog, getEl } from "./ui.js";
 
@@ -124,7 +128,6 @@ async function init() {
     try {
         byodClient = await createChainClient({
             chains: { assetHub: paseo_asset_hub },
-            rpcs: { assetHub: ["wss://paseo-asset-hub-next-rpc.polkadot.io"] },
         });
         log("BYOD connected", "ok");
 
@@ -153,6 +156,12 @@ declare global {
     interface Window {
         __CHAIN_CLIENT__: {
             isConnected: typeof isConnected;
+            getClient: typeof getClient;
+            createChainClient: typeof createChainClient;
+            destroyAll: typeof destroyAll;
+            /** For a client built outside `createChainClient`, which the one-follow spec needs. */
+            getHostProvider: typeof getHostProvider;
+            createClient: typeof createClient;
             byodClient: typeof byodClient;
             paseo_asset_hub: typeof paseo_asset_hub;
         };
@@ -161,6 +170,11 @@ declare global {
 
 window.__CHAIN_CLIENT__ = {
     isConnected,
+    getClient,
+    createChainClient,
+    destroyAll,
+    getHostProvider,
+    createClient,
     get byodClient() {
         return byodClient;
     },

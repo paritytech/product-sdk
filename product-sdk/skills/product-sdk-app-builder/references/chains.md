@@ -2,16 +2,18 @@
 
 ## Environments
 
-The SDK supports four environments, each with its own set of chains:
+The SDK supports four environments, each with its own set of chains, read from that network's signed Trinity stack:
 
-| Environment | Status | Asset Hub | Bulletin | Individuality |
-|-------------|--------|-----------|----------|---------------|
-| **paseo** (testnet) | Available | Yes | Yes | Yes |
-| **previewnet** (dev) | Available | Yes | Yes | Yes |
-| polkadot (mainnet) | Planned | Planned | Planned | Planned |
-| kusama (canary) | Planned | Planned | Planned | Planned |
+| Environment | Asset Hub | Bulletin | Individuality |
+|-------------|-----------|----------|---------------|
+| **polkadot** (mainnet) | Yes | Yes | Yes, without the testnet-only pallets |
+| **paseo** (Paseo Next v2) | Yes | Yes | Yes |
+| **previewnet** (a step ahead of paseo) | Yes | Yes | Yes |
+| **devnet** (public Paseo testnet) | Yes | Yes | Yes |
 
-> **WARNING:** Only the `"paseo"` and `"previewnet"` environments are currently available. Using `"polkadot"` or `"kusama"` will throw an error.
+> **Polkadot People runs no `Game`, `Score`, `Airdrop`, `PeopleAirdrops` or `ProofOfInk` pallet.** `getChainAPI("polkadot")` is typed from Polkadot's own descriptors and `getChainAPI()` as any environment's client, so an individuality read that uses one of them does not compile against either. A read from `@parity/product-sdk-individuality` that still reaches such a chain at runtime fails with `IndividualityChainEntryError`, with the entry and the network; a direct read through the typed API throws polkadot-api's own error.
+
+Each environment's genesis hashes, Bulletin RPC endpoints, dotNS TLD and dotNS addresses come from its signed stack, exported by `@parity/product-sdk-descriptors/stacks` (`STACK_GENESIS`, `STACK_BULLETIN_RPCS`, `STACK_TLDS`, `STACK_DOTNS`). `BULLETIN_RPCS` from `@parity/product-sdk-host` lists the Bulletin endpoints per environment.
 
 ## Chain Properties
 
@@ -37,28 +39,6 @@ The SDK supports four environments, each with its own set of chains:
 - **RPC**: `wss://paseo-people-next-system-rpc.polkadot.io`
 - **Features**: Identity, personhood verification
 
-### Previewnet Asset Hub
-
-- **Chain ID**: `previewnet_asset_hub`
-- **Token**: PAS (zombienet dev token, Paseo runtime)
-- **Decimals**: 10
-- **RPC**: `wss://previewnet.substrate.dev/asset-hub`
-- **Features**: Same surface as Paseo Asset Hub (Paseo runtime); short-lived dev deployment.
-
-### Previewnet Bulletin
-
-- **Chain ID**: `previewnet_bulletin`
-- **Token**: None
-- **RPC**: `wss://previewnet.substrate.dev/bulletin`
-- **Features**: Decentralized data storage, CID-based content addressing.
-
-### Previewnet Individuality (People)
-
-- **Chain ID**: `previewnet_individuality`
-- **Token**: None
-- **RPC**: `wss://previewnet.substrate.dev/people`
-- **Features**: Identity, personhood verification. Also hosts the `statement_*` RPC for the statement store on previewnet.
-
 ## Descriptor Imports
 
 ### Preset Path (via getChainAPI)
@@ -81,10 +61,6 @@ import { paseo_bulletin } from "@parity/product-sdk-descriptors/paseo-bulletin";
 // Only import what you need
 const client = await createChainClient({
     chains: { assetHub: paseo_asset_hub, bulletin: paseo_bulletin },
-    rpcs: {
-        assetHub: ["wss://paseo-asset-hub-next-rpc.polkadot.io"],
-        bulletin: ["wss://paseo-bulletin-next-rpc.polkadot.io"],
-    },
 });
 ```
 
@@ -93,18 +69,14 @@ const client = await createChainClient({
 | Chain | Import Path | Bundle Size |
 |-------|-------------|-------------|
 | Paseo Asset Hub | `@parity/product-sdk-descriptors/paseo-asset-hub` | ~1.2 MB |
-| Previewnet Asset Hub | `@parity/product-sdk-descriptors/previewnet-asset-hub` | ~1.2 MB |
 | Polkadot Asset Hub | `@parity/product-sdk-descriptors/polkadot-asset-hub` | ~1.2 MB |
-| Kusama Asset Hub | `@parity/product-sdk-descriptors/kusama-asset-hub` | ~1.2 MB |
+| Polkadot Bulletin | `@parity/product-sdk-descriptors/polkadot-bulletin` | |
+| Polkadot Individuality | `@parity/product-sdk-descriptors/polkadot-individuality` | |
 | Paseo Bulletin | `@parity/product-sdk-descriptors/paseo-bulletin` | ~912 KB |
-| Previewnet Bulletin | `@parity/product-sdk-descriptors/previewnet-bulletin` | ~912 KB |
 | Paseo Individuality | `@parity/product-sdk-descriptors/paseo-individuality` | ~800 KB |
-| Previewnet Individuality | `@parity/product-sdk-descriptors/previewnet-individuality` | ~800 KB |
 
-Bulletin and individuality ship a separate descriptor per environment so that
-`descriptor.genesis` matches the live chain instance. The runtime is the same
-across environments today (all Paseo runtime), but each is a distinct
-deployment with its own genesis block.
+Each descriptor pins `descriptor.genesis` to the live chain instance it
+targets.
 
 ## SS58 Prefixes
 
@@ -112,7 +84,6 @@ deployment with its own genesis block.
 |---------|--------|---------|
 | Generic Substrate | 42 | `5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY` |
 | Polkadot | 0 | `15oF4uVJwmo4TdGW7VfQxNLavjCXviqxT9S1MgbjMNHr6Sp5` |
-| Kusama | 2 | `HNZata7iMYWmk5RvZRTiAsSDhV8366zq2YGb3tLH5Upf74F` |
 
 Use `@parity/product-sdk-address` to convert between formats:
 

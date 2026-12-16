@@ -1,0 +1,206 @@
+# Opens a PR that re-pins @parity/product-sdk-descriptors when a chain it
+# bundles runs a new runtime (codeHash) or was reset (genesis), or when one of
+# its signed stack copies changed. Stale bindings either fail with "Incompatible
+# runtime entry" or silently mis-decode a subscription.
+name: "product-sdk: Descriptors drift"
+
+on:
+    schedule:
+        - cron: "0 8 * * *"
+    workflow_dispatch:
+
+concurrency:
+    group: descriptors-drift
+    cancel-in-progress: false
+
+defaults:
+    run:
+        working-directory: product-sdk
+
+permissions:
+    contents: read
+
+env:
+    BRANCH: auto/descriptors-refresh
+
+jobs:
+    detect:
+        name: "Check descriptor drift"
+        runs-on: parity-default
+        timeout-minutes: 15
+        permissions:
+            contents: read
+            pull-requests: read
+        outputs:
+            refresh: ${{ steps.decide.outputs.refresh }}
+            stale_pr: ${{ steps.decide.outputs.stale_pr }}
+            outage: ${{ steps.decide.outputs.outage }}
+        steps:
+            - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+              with:
+                  persist-credentials: false
+
+            - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093 # v6
+              with:
+                  version: 10
+
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+              with:
+                  node-version: "22"
+                  cache: "pnpm"
+                  cache-dependency-path: product-sdk/pnpm-lock.yaml
+
+            - run: pnpm install --frozen-lockfile
+
+            - name: Probe every chain
+              id: probe
+              working-directory: product-sdk/packages/descriptors
+              run: bash "$GITHUB_WORKSPACE/.github/scripts/descriptors-probe.sh" "$RUNNER_TEMP/drift-report.jsonl"
+
+            # A scheduled run must not rewrite the branch of an open refresh PR:
+            # a person may have pushed a fix to it. Merging or closing the PR
+            # resumes the schedule; a manual run rebuilds the branch.
+            - name: Decide whether to refresh
+              id: decide
+              env:
+                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                  GH_REPO: ${{ github.repository }}
+                  DRIFT: ${{ steps.probe.outputs.drift }}
+                  UNREACHABLE: ${{ steps.probe.outputs.unreachable }}
+                  TOTAL: ${{ steps.probe.outputs.total }}
+              run: |
+                  set -euo pipefail
+                  if [[ "$UNREACHABLE" == "$TOTAL" ]]; then
+                    echo "::warning::Probing failed for all $TOTAL chains and stacks, so this run doesn't change anything."
+                    exit 0
+                  fi
+                  pr_url=$(gh pr list --head "$BRANCH" --state open --json url,isCrossRepository \
+                    --jq 'map(select(.isCrossRepository | not)) | .[0].url // empty')
+                  if [[ "$DRIFT" == 0 ]]; then
+                    # An open PR is stale unless it changes a chain or stack copy that
+                    # could not be probed: a one-day RPC failure must not close a PR
+                    # someone pushed fixes to.
+                    stale_pr=$pr_url
+                    if [[ -n "$pr_url" && "$UNREACHABLE" != 0 ]]; then
+                      pr_files=$(gh pr diff "$pr_url" --name-only)
+                      unprobed=$(jq -rs --arg files "$pr_files" '
+                        ($files | split("\n")) as $files
+                        | map(select(.status == "unreachable")
+                            | {name: (.chain // .stack), path: (if .stack
+                                then "product-sdk/packages/descriptors/.trinity/\(.stack).json"
+                                else "product-sdk/packages/descriptors/chains/\(.chain)/" end)}
+                            | select(.path as $path | any($files[]; startswith($path))) | .name)
+                        | join(", ")
+                      ' "$RUNNER_TEMP/drift-report.jsonl")
+                      if [[ -n "$unprobed" ]]; then
+                        echo "::notice::$pr_url changes $unprobed, which could not be probed, so it stays open."
+                        stale_pr=""
+                      fi
+                    fi
+                    echo "stale_pr=$stale_pr" >> "$GITHUB_OUTPUT"
+                    if [[ "$UNREACHABLE" != 0 ]]; then
+                      echo "outage=$UNREACHABLE of $TOTAL" >> "$GITHUB_OUTPUT"
+                    else
+                      echo "Every chain matches its pinned runtime and every stack copy is current."
+                    fi
+                    exit 0
+                  fi
+                  if [[ "$GITHUB_EVENT_NAME" == schedule && -n "$pr_url" ]]; then
+                    echo "::notice::$pr_url is open, so this scheduled run leaves its branch alone."
+                    exit 0
+                  fi
+                  echo "refresh=true" >> "$GITHUB_OUTPUT"
+
+    # Fails the run when some chains or stacks could not be probed and nothing
+    # drifted, so a dead RPC stays visible.
+    outage:
+        name: "Report unreachable chains"
+        needs: detect
+        if: needs.detect.outputs.outage != ''
+        runs-on: parity-default
+        timeout-minutes: 5
+        steps:
+            - name: Fail on unreachable chains
+              # This job doesn't check out the repo, so the default working directory doesn't exist.
+              working-directory: .
+              env:
+                  OUTAGE: ${{ needs.detect.outputs.outage }}
+              run: |
+                  echo "::error::$OUTAGE chains and stacks could not be probed, see the run summary."
+                  exit 1
+
+    # A refresh PR left open after main was re-pinned some other way would
+    # block every later scheduled refresh.
+    close-stale:
+        name: "Close stale descriptors refresh PR"
+        needs: detect
+        if: github.ref == 'refs/heads/main' && needs.detect.outputs.stale_pr != ''
+        runs-on: parity-default
+        timeout-minutes: 5
+        permissions:
+            pull-requests: write
+        steps:
+            - name: Close open refresh PR
+              # This job doesn't check out the repo, so the default working directory doesn't exist.
+              working-directory: .
+              env:
+                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                  GH_REPO: ${{ github.repository }}
+                  STALE_PR: ${{ needs.detect.outputs.stale_pr }}
+              run: gh pr close "$STALE_PR" --comment "Every chain and stack copy this PR changes matches \`main\` now, so this refresh is no longer needed."
+
+    refresh:
+        name: "Open descriptors refresh PR"
+        needs: detect
+        if: github.ref == 'refs/heads/main' && needs.detect.outputs.refresh == 'true'
+        runs-on: parity-default
+        timeout-minutes: 30
+        environment: main
+        permissions:
+            contents: read
+        steps:
+            - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+              with:
+                  persist-credentials: false
+
+            - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093 # v6
+              with:
+                  version: 10
+
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+              with:
+                  node-version: "22"
+                  cache: "pnpm"
+                  cache-dependency-path: product-sdk/pnpm-lock.yaml
+
+            - run: pnpm install --frozen-lockfile
+
+            # Probed again because the PR contains the files this probe rewrites.
+            - name: Probe every chain
+              id: probe
+              working-directory: product-sdk/packages/descriptors
+              run: bash "$GITHUB_WORKSPACE/.github/scripts/descriptors-probe.sh" "$RUNNER_TEMP/drift-report.jsonl"
+
+            - name: Regenerate bindings and write changeset
+              if: steps.probe.outputs.drift != '0'
+              run: bash "$GITHUB_WORKSPACE/.github/scripts/descriptors-refresh.sh" "$RUNNER_TEMP/drift-report.jsonl" "$RUNNER_TEMP/pr-body.md"
+
+            # A PR opened with GITHUB_TOKEN doesn't trigger workflows, so its CI
+            # would never run. The App token does trigger them.
+            - name: Generate GitHub App token
+              if: steps.probe.outputs.drift != '0'
+              id: app-token
+              uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1
+              with:
+                  app-id: ${{ secrets.APP_ID }}
+                  private-key: ${{ secrets.APP_PRIVATE_KEY }}
+                  permission-contents: write
+                  permission-pull-requests: write
+
+            - name: Push and open PR
+              if: steps.probe.outputs.drift != '0'
+              env:
+                  GH_TOKEN: ${{ steps.app-token.outputs.token }}
+                  GH_REPO: ${{ github.repository }}
+                  APP_ID: ${{ secrets.APP_ID }}
+              run: bash "$GITHUB_WORKSPACE/.github/scripts/descriptors-open-pr.sh" "$RUNNER_TEMP/pr-body.md"

@@ -1,4 +1,6 @@
-import type { PolkadotSigner } from "polkadot-api";
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
+import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
 
 import { createLogger } from "@parity/product-sdk-logger";
 
@@ -10,15 +12,30 @@ import {
     SigningFailedError,
     type SignerError,
 } from "./errors.js";
-import { getHostLocalStorage } from "@parity/product-sdk-host";
+import { getHostLocalStorage, requestResourceAllocation } from "@parity/product-sdk-host";
 import { DevProvider } from "./providers/dev.js";
 import { HostProvider } from "./providers/host.js";
-import type { ContextualAlias, ProductAccount, RingLocation } from "./providers/host.js";
+import type {
+    ContextualAlias,
+    ProductAccount,
+    ProductAccountLookup,
+    ProductProofContext,
+    RegisteredRingVrfKey,
+    RingVrfKeyDisclosure,
+    RingVrfKeyHandle,
+    RingVrfPublicKey,
+    RingLocation,
+    RingVRFProof,
+    VrfSignature,
+    VrfTranscriptItem,
+} from "./providers/host.js";
 import type { SignerProvider } from "./providers/types.js";
 import { withRetry } from "./retry.js";
 import type {
     AccountPersistence,
+    ConnectContext,
     ConnectionStatus,
+    OnConnect,
     ProviderType,
     Result,
     SignerAccount,
@@ -76,26 +93,92 @@ function initialState(): SignerState {
     };
 }
 
+function resolveSelectedAccount(
+    accounts: readonly SignerAccount[],
+    preferredAddress: string | null | undefined,
+): SignerAccount | null {
+    if (preferredAddress) {
+        const found = accounts.find((a) => a.address === preferredAddress);
+        if (found) return found;
+    }
+    return accounts[0] ?? null;
+}
+
 /**
  * Core orchestrator for signer management.
  *
  * Manages account discovery and signer creation via the Host API.
- * Framework-agnostic — use the subscribe() pattern to integrate with
+ * Framework-agnostic — use the `subscribe()` pattern to integrate with
  * React, Vue, or any framework.
+ *
+ * ## Lifecycle
+ *
+ * ```
+ *   disconnected → connecting → connected ──── selectAccount / signRaw / …
+ *        ▲             │           │
+ *        │             ▼           ▼
+ *        └── disconnect()  provider drops → auto-reconnect → connected
+ *                                                    (onConnect re-fires)
+ *
+ *                              ┌─ destroy() ──► (terminal — manager unusable)
+ *                              ▼
+ * ```
+ *
+ * ## Callbacks
+ *
+ * - **`subscribe(cb)`** fires synchronously on every state mutation, in
+ *   registration order, inside the call stack that mutated state. It does
+ *   **not** fire with the initial state — call `getState()` if you need a
+ *   priming read. Multiple mutations during the same operation produce
+ *   multiple notifications.
+ *
+ * - **`onConnect(account, ctx)`** (from `SignerManagerOptions`) fires
+ *   exactly when the manager transitions from non-connected to
+ *   `"connected"` with a selected account. It fires on a microtask
+ *   *after* the `subscribe` notification, so subscribers always observe
+ *   `state.status === "connected"` before `onConnect`'s side effects run.
+ *   It re-fires after auto-reconnect (the SDK reconnects automatically
+ *   when the provider drops), and re-fires after a fresh `connect()`.
+ *
+ * - **Internal `onAccountsChange` wiring** is worth a behavioral note:
+ *   when the provider reports an updated account list, the manager
+ *   preserves the current selection if its address is still present, or
+ *   sets `selectedAccount` to `null` if it isn't — it does **not** fall
+ *   back to `accounts[0]`. The fallback-to-first only applies on
+ *   connect-success, and when accounts arrive while the manager has none
+ *   (a sign-in), where there is no prior selection to preserve.
+ *
+ * - **A host sign-out** is not a dropped connection. The accounts are
+ *   cleared (`accounts: []`, `selectedAccount: null`), a running `onConnect`
+ *   is aborted, and the state stays `"connected"`, as when the app opens
+ *   signed out. When the user signs in again, the provider reports the
+ *   accounts: an account list that arrives while the manager has none is
+ *   selected as on connect, and `onConnect` fires for it.
+ *
+ * ## `disconnect()` vs `destroy()`
+ *
+ * - `disconnect()` resets state to initial. Subsequent `connect()` calls
+ *   work normally. Reversible.
+ * - `destroy()` is **terminal**: the instance is marked unusable, all
+ *   subscribers are cleared, and any further call returns `DestroyedError`.
+ *   Use in framework teardown (React `useEffect` cleanup, HMR dispose).
+ *
+ * Both methods cancel any in-flight `connect`, reconnect attempt, and
+ * `onConnect` callback (the `ctx.signal` becomes aborted).
  *
  * @example
  * ```ts
- * const manager = new SignerManager();
+ * const manager = new SignerManager({
+ *   onConnect: async (_account, { requestResourceAllocation }) => {
+ *     await requestResourceAllocation([{ tag: "AutoSigning", value: undefined }]);
+ *   },
+ * });
  * manager.subscribe(state => console.log(state.status));
  *
- * // Connect to the host provider
- * await manager.connect();
+ * await manager.connect();        // host provider (default)
+ * await manager.connect("dev");   // Alice / Bob / … for testing
  *
- * // Or use dev accounts for testing
- * await manager.connect("dev");
- *
- * // Select account and get signer
- * manager.selectAccount("5GrwvaEF...");
+ * manager.selectAccount("5GrwvaEF…");
  * const signer = manager.getSigner();
  * ```
  */
@@ -115,6 +198,8 @@ export class SignerManager {
     private readonly dappName: string;
     private readonly persistenceOption: AccountPersistence | null | undefined;
     private resolvedPersistence: AccountPersistence | null | undefined;
+    private readonly onConnectCallback: OnConnect | undefined;
+    private onConnectController: AbortController | null = null;
 
     constructor(options?: SignerManagerOptions) {
         this.ss58Prefix = options?.ss58Prefix ?? DEFAULT_SS58_PREFIX;
@@ -125,6 +210,7 @@ export class SignerManager {
         // null = disabled, undefined = auto-detect, AccountPersistence = explicit
         this.persistenceOption = options?.persistence;
         this.resolvedPersistence = options?.persistence;
+        this.onConnectCallback = options?.onConnect;
         this.state = initialState();
     }
 
@@ -144,8 +230,19 @@ export class SignerManager {
     }
 
     /**
-     * Subscribe to state changes. The callback fires on every state mutation.
-     * Returns an unsubscribe function.
+     * Subscribe to state changes.
+     *
+     * The callback fires synchronously on every state mutation, in
+     * registration order, inside the call stack that mutated state. It
+     * does **not** fire with the current state at subscription time —
+     * call {@link getState} if you need a priming read.
+     *
+     * For "fired once when the user connects" semantics, prefer the
+     * {@link SignerManagerOptions.onConnect} option instead of gating on
+     * `state.status` inside this callback — `subscribe` will fire many
+     * times while connected (`selectAccount`, account swaps, etc.).
+     *
+     * @returns an unsubscribe function.
      */
     subscribe(callback: (state: SignerState) => void): () => void {
         this.subscribers.add(callback);
@@ -172,6 +269,7 @@ export class SignerManager {
         // Cancel any in-flight connection or reconnect attempt
         this.cancelConnect();
         this.cancelReconnect();
+        this.cancelOnConnect();
         this.connectController = new AbortController();
         const signal = this.connectController.signal;
 
@@ -185,10 +283,17 @@ export class SignerManager {
         return this.connectToProvider(targetProvider, signal);
     }
 
-    /** Disconnect from the current provider and reset state. */
+    /**
+     * Disconnect from the current provider and reset state to initial.
+     *
+     * Reversible — subsequent `connect()` calls work normally. Cancels
+     * any in-flight `connect`, reconnect attempt, or `onConnect` callback
+     * (`ctx.signal` becomes aborted).
+     */
     disconnect(): void {
         this.cancelConnect();
         this.cancelReconnect();
+        this.cancelOnConnect();
         this.disconnectInternal();
         this.setState(initialState());
         log.info("disconnected");
@@ -216,17 +321,17 @@ export class SignerManager {
     }
 
     /**
-     * Get the PolkadotSigner for the currently selected account.
+     * Get the PAPI 3 transaction creator for the currently selected account.
      * Returns null if no account is selected or manager is disconnected.
      */
-    getSigner(): PolkadotSigner | null {
+    getSigner(): CommonSignerTxCreator | null {
         return this.state.selectedAccount?.getSigner() ?? null;
     }
 
     /**
      * Sign arbitrary bytes with the currently selected account.
      *
-     * Convenience wrapper around `PolkadotSigner.signBytes` — useful for
+     * Convenience wrapper around the signer `signBytes`, useful for
      * master key derivation, message signing, and proof generation without
      * constructing a full transaction.
      *
@@ -252,6 +357,26 @@ export class SignerManager {
     }
 
     // ── Host-only: Product Account API ─────────────────────────────
+
+    /**
+     * Fetch the connected user's host identity.
+     *
+     * This uses the Host API identity permission path and is only available
+     * when connected through the host provider. The primary username can be
+     * used by higher-level helpers that need to bind an action to the user's
+     * DotNS / people username.
+     */
+    async getUserId(): Promise<Result<{ primaryUsername: string }, SignerError>> {
+        if (this.isDestroyed) return err(new DestroyedError());
+
+        const host = this.getHostProvider();
+        if (!host) {
+            return err(
+                new HostUnavailableError("User identity requires a host provider connection"),
+            );
+        }
+        return host.getUserId();
+    }
 
     /**
      * Get an app-scoped product account from the host.
@@ -284,15 +409,62 @@ export class SignerManager {
     }
 
     /**
-     * Get a contextual alias for a product account via Ring VRF.
+     * Register a ring-VRF key owned by this product.
+     *
+     * Use {@link listRingVrfKeys} afterward to obtain the opaque handle needed
+     * by alias and proof requests.
+     */
+    async registerRingVrfKey(
+        index: number,
+        ring: RingLocation,
+    ): Promise<Result<RingVrfPublicKey, SignerError>> {
+        if (this.isDestroyed) return err(new DestroyedError());
+
+        const host = this.getHostProvider();
+        if (!host) {
+            return err(
+                new HostUnavailableError(
+                    "Ring VRF key registration requires a host provider connection",
+                ),
+            );
+        }
+        return host.registerRingVrfKey(index, ring);
+    }
+
+    /**
+     * List ring-VRF keys registered by a product.
+     *
+     * Use the returned key handles, rather than hard-coding a derivation index,
+     * when requesting aliases or proofs.
+     */
+    async listRingVrfKeys(
+        owner: string,
+        disclosure: RingVrfKeyDisclosure = "Anonymized",
+    ): Promise<Result<RegisteredRingVrfKey[], SignerError>> {
+        if (this.isDestroyed) return err(new DestroyedError());
+
+        const host = this.getHostProvider();
+        if (!host) {
+            return err(
+                new HostUnavailableError(
+                    "Ring VRF key listing requires a host provider connection",
+                ),
+            );
+        }
+        return host.listRingVrfKeys(owner, disclosure);
+    }
+
+    /**
+     * Get a contextual alias for an explicitly selected ring-VRF key.
      *
      * Aliases prove account membership in a ring without revealing which
      * account produced the alias. Only available when connected via the host
      * provider — returns HOST_UNAVAILABLE otherwise.
      */
     async getProductAccountAlias(
-        dotNsIdentifier: string,
-        derivationIndex = 0,
+        keyHandle: RingVrfKeyHandle,
+        context: ProductProofContext,
+        location: RingLocation,
     ): Promise<Result<ContextualAlias, SignerError>> {
         if (this.isDestroyed) return err(new DestroyedError());
 
@@ -304,22 +476,24 @@ export class SignerManager {
                 ),
             );
         }
-        return host.getProductAccountAlias(dotNsIdentifier, derivationIndex);
+        return host.getProductAccountAlias(keyHandle, context, location);
     }
 
     /**
      * Create a Ring VRF proof for anonymous operations.
      *
-     * Proves that the signer is a member of the ring at the given location
-     * without revealing which member. Only available when connected via the
-     * host provider — returns HOST_UNAVAILABLE otherwise.
+     * Proves that the explicitly selected registered key belongs to the ring
+     * at the given location without revealing which member produced the proof.
+     * The result carries the proof plus its verification values. Only
+     * available when connected via the host provider — returns
+     * HOST_UNAVAILABLE otherwise.
      */
     async createRingVRFProof(
-        dotNsIdentifier: string,
-        derivationIndex: number,
+        keyHandle: RingVrfKeyHandle,
+        context: ProductProofContext,
         location: RingLocation,
         message: Uint8Array,
-    ): Promise<Result<Uint8Array, SignerError>> {
+    ): Promise<Result<RingVRFProof, SignerError>> {
         if (this.isDestroyed) return err(new DestroyedError());
 
         const host = this.getHostProvider();
@@ -328,18 +502,48 @@ export class SignerManager {
                 new HostUnavailableError("Ring VRF proofs require a host provider connection"),
             );
         }
-        return host.createRingVRFProof(dotNsIdentifier, derivationIndex, location, message);
+        return host.createRingVRFProof(keyHandle, context, location, message);
+    }
+
+    /**
+     * Produce an sr25519 VRF signature from a product account (RFC-0023).
+     *
+     * The host replays `transcriptLabel` and `items` into a Merlin transcript
+     * and signs it with the account's key. Only available when connected via
+     * the host provider; returns HOST_UNAVAILABLE otherwise.
+     *
+     * See `AccountsProvider.signVrf` for what the caller owns: domain
+     * separation, freshness, transcript size, and the `AutoSigning` trade-off.
+     */
+    async signVrf(
+        account: ProductAccountLookup,
+        transcriptLabel: Uint8Array,
+        items: VrfTranscriptItem[],
+    ): Promise<Result<VrfSignature, SignerError>> {
+        if (this.isDestroyed) return err(new DestroyedError());
+
+        const host = this.getHostProvider();
+        if (!host) {
+            return err(new HostUnavailableError("VRF signing requires a host provider connection"));
+        }
+        return host.signVrf(account, transcriptLabel, items);
     }
 
     /**
      * Destroy the manager and release all resources.
-     * After calling destroy(), the manager is unusable.
+     *
+     * **Terminal** — clears all subscribers, cancels in-flight work, and
+     * marks the instance unusable. Any subsequent method returns
+     * `DestroyedError`. Idempotent. Use in framework teardown (React
+     * `useEffect` cleanup, HMR dispose). For a reversible reset, use
+     * {@link disconnect} instead.
      */
     destroy(): void {
         if (this.isDestroyed) return;
         this.isDestroyed = true;
         this.cancelConnect();
         this.cancelReconnect();
+        this.cancelOnConnect();
         this.disconnectInternal();
         this.subscribers.clear();
         this.state = initialState();
@@ -370,23 +574,17 @@ export class SignerManager {
         });
         this.cleanups.push(statusUnsub);
 
-        // Wire account change listener
-        const accountUnsub = provider.onAccountsChange((accounts) => {
-            this.setState({
-                accounts,
-                // Clear selected if no longer in list
-                selectedAccount:
-                    accounts.find((a) => a.address === this.state.selectedAccount?.address) ?? null,
-            });
+        // Wire account change listener. A change that lands while the persisted
+        // selection loads below replaces the accounts connect() resolved with.
+        let accounts = result.value;
+        const accountUnsub = provider.onAccountsChange((next) => {
+            accounts = next;
+            this.handleProviderAccounts(next);
         });
         this.cleanups.push(accountUnsub);
 
-        const accounts = result.value;
-
-        // Try to restore persisted account selection
         const persisted = await this.loadPersistedAccount();
-        const restoredAccount = persisted ? accounts.find((a) => a.address === persisted) : null;
-        const selectedAccount = restoredAccount ?? (accounts.length > 0 ? accounts[0] : null);
+        const selectedAccount = resolveSelectedAccount(accounts, persisted);
 
         this.setState({
             status: "connected",
@@ -398,6 +596,7 @@ export class SignerManager {
 
         if (selectedAccount) {
             this.persistAccount(selectedAccount.address);
+            this.fireOnConnect(selectedAccount);
         }
 
         log.info("connected", { provider: type, accounts: accounts.length });
@@ -415,6 +614,7 @@ export class SignerManager {
                     ss58Prefix: this.ss58Prefix,
                     maxRetries: this.maxRetries,
                     retryDelay: 500,
+                    dappName: this.dappName,
                 });
             case "dev":
                 return new DevProvider({
@@ -429,9 +629,40 @@ export class SignerManager {
 
     /* @integration */
     private handleProviderStatusChange(status: ConnectionStatus): void {
+        // A host provider's status is whether the user is signed in, not whether
+        // the host is reachable, and the accounts follow through
+        // onAccountsChange. Connecting again on a sign-out would connect while
+        // signed out and be told so again, without end.
+        if (this.provider?.type === "host") {
+            log.debug("host sign-in status changed", { status });
+            return;
+        }
         if (status === "disconnected" && this.state.status === "connected") {
             log.warn("provider disconnected, attempting reconnect");
             this.attemptReconnect();
+        }
+    }
+
+    /**
+     * Apply an account list the provider reports. The selection is kept if its
+     * account is still listed, and cleared otherwise. A list that arrives while
+     * the manager has none (a sign-in) is selected as on connect, and fires
+     * `onConnect`. An empty list (a sign-out) aborts a running `onConnect`.
+     */
+    private handleProviderAccounts(accounts: SignerAccount[]): void {
+        const hadNone = this.state.accounts.length === 0;
+        let selectedAccount =
+            accounts.find((a) => a.address === this.state.selectedAccount?.address) ?? null;
+        const signedIn = selectedAccount === null && hadNone && this.state.status === "connected";
+        if (signedIn) selectedAccount = resolveSelectedAccount(accounts, null);
+        if (accounts.length === 0) this.cancelOnConnect();
+
+        this.setState({ accounts, selectedAccount });
+
+        if (signedIn && selectedAccount) {
+            log.info("accounts arrived after sign-in", { accounts: accounts.length });
+            this.persistAccount(selectedAccount.address);
+            this.fireOnConnect(selectedAccount);
         }
     }
 
@@ -472,27 +703,27 @@ export class SignerManager {
                 );
                 this.cleanups.push(statusUnsub);
 
-                const accountUnsub = provider.onAccountsChange((accounts) => {
-                    this.setState({
-                        accounts,
-                        selectedAccount:
-                            accounts.find(
-                                (a) => a.address === this.state.selectedAccount?.address,
-                            ) ?? null,
-                    });
-                });
+                const accountUnsub = provider.onAccountsChange((next) =>
+                    this.handleProviderAccounts(next),
+                );
                 this.cleanups.push(accountUnsub);
 
                 const accounts = result.value;
+                const selectedAccount = resolveSelectedAccount(
+                    accounts,
+                    this.state.selectedAccount?.address,
+                );
                 this.setState({
                     status: "connected",
                     accounts,
                     activeProvider: providerType,
-                    selectedAccount:
-                        accounts.find((a) => a.address === this.state.selectedAccount?.address) ??
-                        (accounts.length > 0 ? accounts[0] : null),
+                    selectedAccount,
                     error: null,
                 });
+
+                if (selectedAccount) {
+                    this.fireOnConnect(selectedAccount);
+                }
 
                 log.info("reconnected", { provider: providerType });
                 return result;
@@ -531,17 +762,55 @@ export class SignerManager {
     }
 
     private cancelConnect(): void {
-        if (this.connectController) {
-            this.connectController.abort();
-            this.connectController = null;
-        }
+        this.connectController?.abort();
+        this.connectController = null;
     }
 
     private cancelReconnect(): void {
-        if (this.reconnectController) {
-            this.reconnectController.abort();
-            this.reconnectController = null;
-        }
+        this.reconnectController?.abort();
+        this.reconnectController = null;
+    }
+
+    private cancelOnConnect(): void {
+        this.onConnectController?.abort();
+        this.onConnectController = null;
+    }
+
+    private fireOnConnect(account: SignerAccount): void {
+        const callback = this.onConnectCallback;
+        if (!callback) return;
+
+        this.cancelOnConnect();
+        const controller = new AbortController();
+        this.onConnectController = controller;
+
+        const ctx: ConnectContext = {
+            signal: controller.signal,
+            // Bridge host's `Result`-returning `requestResourceAllocation` back to
+            // the `ConnectContext` contract (`Promise<AllocationOutcome[]>`, throws
+            // on failure) by unwrapping the typed error on the `err` channel.
+            requestResourceAllocation: async (resources) => {
+                const result = await requestResourceAllocation(resources);
+                if (!result.ok) throw result.error;
+                return result.value;
+            },
+        };
+
+        // Defer so connect()/attemptReconnect() return before the callback fires —
+        // subscribers see "connected" before any onConnect side-effects land.
+        queueMicrotask(async () => {
+            try {
+                await callback(account, ctx);
+            } catch (cause) {
+                log.warn("onConnect callback threw", { cause });
+            } finally {
+                // Only clear if this controller is still the active one; a
+                // subsequent re-connect may have already swapped in a new one.
+                if (this.onConnectController === controller) {
+                    this.onConnectController = null;
+                }
+            }
+        });
     }
 
     private disconnectInternal(): void {
@@ -589,4 +858,372 @@ export class SignerManager {
             subscriber(this.state);
         }
     }
+}
+
+if (import.meta.vitest) {
+    const { test, expect, describe, vi } = import.meta.vitest;
+
+    function mockAccount(
+        address = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY",
+    ): SignerAccount {
+        return {
+            address,
+            h160Address: "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            publicKey: new Uint8Array(32),
+            name: "MockAccount",
+            source: "dev",
+            getSigner: () => ({ publicKey: new Uint8Array(32) }) as never,
+        };
+    }
+
+    function mockProvider(accounts: SignerAccount[] = [mockAccount()]) {
+        return {
+            type: "dev" as const,
+            connect: vi.fn().mockResolvedValue(ok(accounts)),
+            disconnect: vi.fn(),
+            onStatusChange: vi.fn().mockReturnValue(() => {}),
+            onAccountsChange: vi.fn().mockReturnValue(() => {}),
+        } satisfies SignerProvider;
+    }
+
+    /** Wait for the `onConnect` microtask chain to drain. */
+    async function flush(): Promise<void> {
+        await Promise.resolve();
+        await Promise.resolve();
+    }
+
+    describe("SignerManager.onConnect", () => {
+        test("fires once on initial connect with the selected account", async () => {
+            const onConnect = vi.fn();
+            const manager = new SignerManager({
+                createProvider: () => mockProvider(),
+                onConnect,
+            });
+            const result = await manager.connect("dev");
+            await flush();
+            expect(result.ok).toBe(true);
+            expect(onConnect).toHaveBeenCalledTimes(1);
+            expect(onConnect.mock.calls[0][0].address).toBe(
+                "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY",
+            );
+            manager.destroy();
+        });
+
+        test("does not fire on subsequent state mutations while connected", async () => {
+            const onConnect = vi.fn();
+            const manager = new SignerManager({
+                createProvider: () => mockProvider(),
+                onConnect,
+            });
+            await manager.connect("dev");
+            await flush();
+            // Mutate state — selecting the same account again.
+            manager.selectAccount("5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY");
+            await flush();
+            expect(onConnect).toHaveBeenCalledTimes(1);
+            manager.destroy();
+        });
+
+        test("fires again after disconnect + reconnect", async () => {
+            const onConnect = vi.fn();
+            const manager = new SignerManager({
+                createProvider: () => mockProvider(),
+                onConnect,
+            });
+            await manager.connect("dev");
+            await flush();
+            manager.disconnect();
+            await manager.connect("dev");
+            await flush();
+            expect(onConnect).toHaveBeenCalledTimes(2);
+            manager.destroy();
+        });
+
+        test("does not fire when no account is selected (empty accounts list)", async () => {
+            const onConnect = vi.fn();
+            const manager = new SignerManager({
+                createProvider: () => mockProvider([]),
+                onConnect,
+            });
+            await manager.connect("dev");
+            await flush();
+            expect(onConnect).not.toHaveBeenCalled();
+            manager.destroy();
+        });
+
+        test("errors thrown from onConnect are caught and don't break connected state", async () => {
+            const onConnect = vi.fn().mockRejectedValue(new Error("boom"));
+            const manager = new SignerManager({
+                createProvider: () => mockProvider(),
+                onConnect,
+            });
+            const result = await manager.connect("dev");
+            await flush();
+            expect(result.ok).toBe(true);
+            expect(manager.getState().status).toBe("connected");
+            manager.destroy();
+        });
+
+        test("ctx.signal aborts when disconnect() runs mid-callback", async () => {
+            const signals: AbortSignal[] = [];
+            const onConnect = vi.fn().mockImplementation((_, ctx) => {
+                signals.push(ctx.signal);
+                return new Promise<void>(() => {});
+            });
+            const manager = new SignerManager({
+                createProvider: () => mockProvider(),
+                onConnect,
+            });
+            await manager.connect("dev");
+            await flush();
+            expect(signals[0]?.aborted).toBe(false);
+            manager.disconnect();
+            expect(signals[0]?.aborted).toBe(true);
+            manager.destroy();
+        });
+
+        test("ctx.signal aborts when destroy() runs mid-callback", async () => {
+            const signals: AbortSignal[] = [];
+            const onConnect = vi.fn().mockImplementation((_, ctx) => {
+                signals.push(ctx.signal);
+                return new Promise<void>(() => {});
+            });
+            const manager = new SignerManager({
+                createProvider: () => mockProvider(),
+                onConnect,
+            });
+            await manager.connect("dev");
+            await flush();
+            manager.destroy();
+            expect(signals[0]?.aborted).toBe(true);
+        });
+
+        test("ctx exposes requestResourceAllocation function", async () => {
+            const onConnect = vi.fn().mockImplementation((_, ctx) => {
+                expect(typeof ctx.requestResourceAllocation).toBe("function");
+            });
+            const manager = new SignerManager({
+                createProvider: () => mockProvider(),
+                onConnect,
+            });
+            await manager.connect("dev");
+            await flush();
+            expect(onConnect).toHaveBeenCalledTimes(1);
+            manager.destroy();
+        });
+
+        test("ctx.requestResourceAllocation unwraps host errors by throwing", async () => {
+            // The ctx helper adapts host's `Result`-returning
+            // `requestResourceAllocation` to the throwing `ConnectContext`
+            // contract. Outside a container the host call returns `err`, so the
+            // adapter must throw (not return a `Result` object).
+            let captured: ConnectContext | undefined;
+            const onConnect = vi.fn().mockImplementation((_account, ctx: ConnectContext) => {
+                captured = ctx;
+            });
+            const manager = new SignerManager({
+                createProvider: () => mockProvider(),
+                onConnect,
+            });
+            await manager.connect("dev");
+            await flush();
+            expect(captured).toBeDefined();
+            await expect(
+                captured?.requestResourceAllocation([{ tag: "AutoSigning", value: undefined }]),
+            ).rejects.toThrow();
+            manager.destroy();
+        });
+
+        test("re-connecting cancels in-flight onConnect from the prior session", async () => {
+            const signals: AbortSignal[] = [];
+            const onConnect = vi.fn().mockImplementation((_, ctx) => {
+                signals.push(ctx.signal);
+                return new Promise<void>(() => {});
+            });
+            const manager = new SignerManager({
+                createProvider: () => mockProvider(),
+                onConnect,
+            });
+            await manager.connect("dev");
+            await flush();
+            await manager.connect("dev");
+            await flush();
+            expect(signals).toHaveLength(2);
+            expect(signals[0].aborted).toBe(true);
+            expect(signals[1].aborted).toBe(false);
+            manager.destroy();
+        });
+    });
+
+    describe("SignerManager.getUserId", () => {
+        test("returns HostUnavailableError when not connected via host (dev provider)", async () => {
+            const manager = new SignerManager({
+                createProvider: () => mockProvider(),
+            });
+            await manager.connect("dev");
+            await flush();
+
+            // Dev provider is active, not host — getUserId() should refuse
+            // rather than attempt a host RPC.
+            const result = await manager.getUserId();
+            expect(result.ok).toBe(false);
+            if (!result.ok) {
+                expect(result.error).toBeInstanceOf(HostUnavailableError);
+                expect(result.error.message).toMatch(/host provider/i);
+            }
+            manager.destroy();
+        });
+
+        test("returns DestroyedError after destroy()", async () => {
+            const manager = new SignerManager({
+                createProvider: () => mockProvider(),
+            });
+            await manager.connect("dev");
+            await flush();
+            manager.destroy();
+
+            const result = await manager.getUserId();
+            expect(result.ok).toBe(false);
+            if (!result.ok) {
+                expect(result.error).toBeInstanceOf(DestroyedError);
+            }
+        });
+
+        test("delegates to HostProvider.getUserId when connected via host", async () => {
+            // Build a host-shaped fake provider that satisfies the SignerManager's
+            // `activeProvider === "host"` check and exposes a getUserId that
+            // resolves to a known username.
+            const fakeHostProvider = {
+                type: "host" as const,
+                connect: vi.fn().mockResolvedValue(ok([mockAccount()])),
+                disconnect: vi.fn(),
+                onStatusChange: vi.fn().mockReturnValue(() => {}),
+                onAccountsChange: vi.fn().mockReturnValue(() => {}),
+                getUserId: vi.fn().mockResolvedValue(ok({ primaryUsername: "alice.dot" })),
+            };
+
+            const manager = new SignerManager({
+                createProvider: (type) =>
+                    type === "host"
+                        ? (fakeHostProvider as unknown as SignerProvider)
+                        : mockProvider(),
+            });
+            await manager.connect("host");
+            await flush();
+
+            const result = await manager.getUserId();
+            expect(result.ok).toBe(true);
+            if (result.ok) {
+                expect(result.value.primaryUsername).toBe("alice.dot");
+            }
+            expect(fakeHostProvider.getUserId).toHaveBeenCalledTimes(1);
+            manager.destroy();
+        });
+    });
+
+    describe("SignerManager ring VRF", () => {
+        test("passes a host error through with its cause intact", async () => {
+            // Looks like it tests a pass-through, and that is the point: a
+            // catch added here later would flatten the error again and undo
+            // the whole change, silently, at the layer consumers use.
+            const { HostRejectedError } = await import("./errors.js");
+            const raw = { tag: "Domain", value: { tag: "V1", value: { tag: "NotAllowlisted" } } };
+            const fakeHostProvider = {
+                type: "host" as const,
+                connect: vi.fn().mockResolvedValue(ok([mockAccount()])),
+                disconnect: vi.fn(),
+                onStatusChange: vi.fn().mockReturnValue(() => {}),
+                onAccountsChange: vi.fn().mockReturnValue(() => {}),
+                createRingVRFProof: vi
+                    .fn()
+                    .mockResolvedValue(
+                        err(new HostRejectedError("rejected", false, { cause: raw })),
+                    ),
+            };
+
+            const manager = new SignerManager({
+                createProvider: (type) =>
+                    type === "host"
+                        ? (fakeHostProvider as unknown as SignerProvider)
+                        : mockProvider(),
+            });
+            await manager.connect("host");
+            await flush();
+
+            const result = await manager.createRingVRFProof(
+                {} as never,
+                {} as never,
+                {} as never,
+                new Uint8Array([1, 2, 3]),
+            );
+
+            expect(result.ok).toBe(false);
+            if (!result.ok) {
+                expect(result.error).toBeInstanceOf(HostRejectedError);
+                expect(result.error.cause).toBe(raw);
+            }
+            manager.destroy();
+        });
+    });
+
+    describe("SignerManager.signVrf", () => {
+        const account = { dotNsIdentifier: "myapp.dot", derivationIndex: 0 };
+        const label = new Uint8Array([1, 2, 3]);
+        const items = [{ label: new Uint8Array([4]), value: new Uint8Array([5]) }];
+
+        test("returns HostUnavailableError when not connected via host (dev provider)", async () => {
+            const manager = new SignerManager({ createProvider: () => mockProvider() });
+            await manager.connect("dev");
+            await flush();
+
+            const result = await manager.signVrf(account, label, items);
+            expect(result.ok).toBe(false);
+            if (!result.ok) {
+                expect(result.error).toBeInstanceOf(HostUnavailableError);
+                expect(result.error.message).toMatch(/host provider/i);
+            }
+            manager.destroy();
+        });
+
+        test("returns DestroyedError after destroy()", async () => {
+            const manager = new SignerManager({ createProvider: () => mockProvider() });
+            await manager.connect("dev");
+            await flush();
+            manager.destroy();
+
+            const result = await manager.signVrf(account, label, items);
+            expect(result.ok).toBe(false);
+            if (!result.ok) expect(result.error).toBeInstanceOf(DestroyedError);
+        });
+
+        test("delegates to HostProvider.signVrf when connected via host", async () => {
+            const signature = {
+                preOutput: new Uint8Array(32).fill(0x04),
+                proof: new Uint8Array(64).fill(0x05),
+            };
+            const fakeHostProvider = {
+                type: "host" as const,
+                connect: vi.fn().mockResolvedValue(ok([mockAccount()])),
+                disconnect: vi.fn(),
+                onStatusChange: vi.fn().mockReturnValue(() => {}),
+                onAccountsChange: vi.fn().mockReturnValue(() => {}),
+                signVrf: vi.fn().mockResolvedValue(ok(signature)),
+            };
+
+            const manager = new SignerManager({
+                createProvider: (type) =>
+                    type === "host"
+                        ? (fakeHostProvider as unknown as SignerProvider)
+                        : mockProvider(),
+            });
+            await manager.connect("host");
+            await flush();
+
+            const result = await manager.signVrf(account, label, items);
+            expect(result.ok).toBe(true);
+            if (result.ok) expect(result.value).toEqual(signature);
+            expect(fakeHostProvider.signVrf).toHaveBeenCalledWith(account, label, items);
+            manager.destroy();
+        });
+    });
 }

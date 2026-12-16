@@ -1,12 +1,35 @@
-import type { HexString, PolkadotSigner, SS58String } from "polkadot-api";
-import { encodeFunctionData, decodeFunctionResult, type Abi as ViemAbi } from "viem";
-import { submitAndWatch } from "@parity/product-sdk-tx";
-import { seedToAccount } from "@parity/product-sdk-keys";
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
+import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
+import { isValidSs58 } from "@parity/product-sdk-address";
 import { createLogger } from "@parity/product-sdk-logger";
-import { DEV_PHRASE, ss58Address } from "@polkadot-labs/hdkd-helpers";
-import { ContractSignerMissingError, ContractDryRunFailedError } from "./errors.js";
-import type { ContractRuntime } from "./runtime.js";
-import type { BatchableCall, SubmittableTransaction } from "@parity/product-sdk-tx";
+import { type Result, err, ok, unwrapErr, unwrapOk } from "@parity/result";
+import { submitAndWatch } from "@parity/product-sdk-tx";
+import type {
+    BatchableCall,
+    SubmittableTransaction,
+    TxError,
+    TxResult,
+} from "@parity/product-sdk-tx";
+import { ss58Address } from "@polkadot-labs/hdkd-helpers";
+import type { HexString, SS58String } from "polkadot-api";
+import {
+    bytesToHex,
+    decodeErrorResult,
+    decodeFunctionResult,
+    encodeFunctionData,
+    type Abi as ViemAbi,
+} from "viem";
+
+import {
+    type ContractError,
+    ContractDryRunFailedError,
+    ContractInvalidOriginError,
+    ContractRevertedError,
+    ContractSignerMissingError,
+    type ContractRevertInfo,
+} from "./errors.js";
+import type { ContractRuntime, ReviveDryRunResult } from "./runtime.js";
 import type {
     AbiEntry,
     Contract,
@@ -49,11 +72,23 @@ function extractOverrides<T>(
 }
 
 /**
- * Dev address (Alice) used as fallback origin for read-only queries when no
- * wallet is connected. Queries are dry-run simulations — the origin only
- * affects gas estimation and is safe to stub.
+ * pallet-revive's own account, used as the fallback origin for read-only
+ * queries when no wallet is connected. The runtime API requires an origin, so
+ * we pass this account when there is no connected one.
+ *
+ * Exported so other products can reuse the exact same read origin instead of
+ * re-deriving it: pass it as an explicit `defaultOrigin` / `registryOrigin`,
+ * or compare against it. Its SS58 (substrate generic, prefix 42) value is
+ * `5EYCAe5ijiYfhaAUBd6H9WGRTsvwFFc7GnhQkiHvBYxdvpbV`.
+ *
+ * This mirrors `Pallet::<T>::account_id()` in pallet-revive, which is
+ * `PalletId(*b"py/reviv").into_account_truncating()`. The 32-byte AccountId is
+ * the PalletId `TYPE_ID` (`b"modl"`) followed by the id (`b"py/reviv"`), zero
+ * padded, i.e. `"modlpy/reviv"` + 20 trailing zero bytes.
  */
-const QUERY_FALLBACK_ORIGIN = seedToAccount(DEV_PHRASE, "//Alice").ss58Address as SS58String;
+const REVIVE_PALLET_ACCOUNT = new Uint8Array(32);
+REVIVE_PALLET_ACCOUNT.set(new TextEncoder().encode("modlpy/reviv"));
+export const QUERY_FALLBACK_ORIGIN = ss58Address(REVIVE_PALLET_ACCOUNT) as SS58String;
 
 function resolveOrigin(
     defaults: ContractDefaults,
@@ -65,7 +100,7 @@ function resolveOrigin(
     if (sourceAddr) return sourceAddr as SS58String;
     if (defaults.origin) return defaults.origin;
     if (forQuery) {
-        log.warn("No origin configured — using dev fallback (Alice) for query dry-run");
+        log.warn("No origin configured — using pallet-revive account fallback for query dry-run");
         return QUERY_FALLBACK_ORIGIN;
     }
     return undefined;
@@ -73,9 +108,22 @@ function resolveOrigin(
 
 function resolveSigner(
     defaults: ContractDefaults,
-    override?: PolkadotSigner,
-): PolkadotSigner | undefined {
+    override?: CommonSignerTxCreator,
+): CommonSignerTxCreator | undefined {
     return override ?? defaults.signerManager?.getSigner() ?? defaults.signer;
+}
+
+/**
+ * Validate a resolved origin *before* it reaches PAPI's `AccountId` codec,
+ * which otherwise fails deep inside the encode stack with a bare
+ * `Invalid checksum` and no hint that the origin was the wrong format.
+ * Returns the typed error (with an H160-specific hint — the recurring
+ * consumer mistake is passing the account's `0x…` H160) or `null` when the
+ * origin is a well-formed SS58 address. Validation only, no auto-conversion —
+ * see {@link ContractInvalidOriginError}.
+ */
+function validateOrigin(origin: SS58String): ContractInvalidOriginError | null {
+    return isValidSs58(origin) ? null : new ContractInvalidOriginError(origin);
 }
 
 /**
@@ -99,6 +147,69 @@ function hexToBytes(hex: HexString): Uint8Array {
         out[i] = Number.parseInt(stripped.slice(i * 2, i * 2 + 2), 16);
     }
     return out;
+}
+
+// Bit 0 of `pallet-revive`'s `ReturnFlags`. Other bits are reserved, so we
+// mask explicitly rather than checking `flags !== 0`.
+const REVERT_FLAG = 1;
+
+// Solidity panic codes that `Panic(uint256)` can carry. Stable across compiler
+// versions; mapping them to a human-readable name beats showing the raw hex.
+const PANIC_REASONS: Record<string, string> = {
+    "0x01": "assertion failed",
+    "0x11": "arithmetic overflow",
+    "0x12": "division by zero",
+    "0x21": "invalid enum value",
+    "0x22": "improperly encoded storage byte array",
+    "0x31": "pop on empty array",
+    "0x32": "array index out of bounds",
+    "0x41": "memory allocation overflow",
+    "0x51": "call to uninitialized internal function",
+};
+
+/**
+ * Adapt viem's `decodeErrorResult` output into our tagged `ContractRevertInfo`.
+ * The core decode is viem's; this wrapper layers in a UTF-8 fallback for raw
+ * `revert(bytes)` payloads and the panic-code-to-string mapping. viem's own
+ * `panicReasons` and `ContractFunctionRevertedError` are unsuitable here:
+ * `panicReasons` sits at `viem/constants/solidity` and isn't surfaced by
+ * viem's `exports` map, and `ContractFunctionRevertedError` is shaped for
+ * viem's call pipeline and would need adapting back into this shape anyway.
+ */
+function decodeRevert(abi: AbiEntry[], data: Uint8Array): ContractRevertInfo {
+    const hex = bytesToHex(data);
+    const info: ContractRevertInfo = {
+        type: "ContractRevertedWithPayload",
+        data: hex as HexString,
+    };
+    if (data.byteLength === 0) return info;
+    try {
+        // The ABI path wins even if a raw `revert(bytes)` payload happens to
+        // start with `0x08c379a0` / `0x4e487b71` - astronomically rare on real
+        // chains, but worth flagging for anyone debugging an oddly-decoded revert.
+        const decoded = decodeErrorResult({
+            abi: abi as unknown as ViemAbi,
+            data: hex,
+        });
+        info.decoded = {
+            errorName: decoded.errorName,
+            args: decoded.args as readonly unknown[] | undefined,
+        };
+        if (decoded.errorName === "Error" && typeof decoded.args?.[0] === "string") {
+            info.reason = decoded.args[0];
+        } else if (decoded.errorName === "Panic" && typeof decoded.args?.[0] === "bigint") {
+            const code = `0x${decoded.args[0].toString(16).padStart(2, "0")}`;
+            info.reason = PANIC_REASONS[code] ? `Panic: ${PANIC_REASONS[code]}` : `Panic(${code})`;
+        }
+        return info;
+    } catch {
+        try {
+            info.reason = new TextDecoder("utf-8", { fatal: true }).decode(data);
+        } catch {
+            // Opaque bytes; expose only the raw hex.
+        }
+        return info;
+    }
 }
 
 /**
@@ -126,14 +237,10 @@ function encodeCalldata(abi: AbiEntry[], methodName: string, args: unknown[]): `
  */
 function decodeReturn(abi: AbiEntry[], methodName: string, returnData: Uint8Array): unknown {
     if (returnData.byteLength === 0) return undefined;
-    let hex = "0x";
-    for (let i = 0; i < returnData.byteLength; i++) {
-        hex += returnData[i].toString(16).padStart(2, "0");
-    }
     const decoded = decodeFunctionResult({
         abi: abi as unknown as ViemAbi,
         functionName: methodName,
-        data: hex as `0x${string}`,
+        data: bytesToHex(returnData),
     });
 
     const entry = abi.find((e) => e.type === "function" && e.name === methodName);
@@ -149,6 +256,21 @@ function decodeReturn(abi: AbiEntry[], methodName: string, returnData: Uint8Arra
 }
 
 /**
+ * The most deposit a call holds at any point while it runs, which is what
+ * `storage_deposit_limit` has to cover. `storage_deposit` is only the net
+ * charge once the call ends: a call that frees storage after charging for
+ * more ends below its peak, and a limit set to the net charge reverts it on
+ * chain although its dry-run passed.
+ */
+function peakStorageDeposit(dryRun: ReviveDryRunResult): bigint {
+    const net = dryRun.storage_deposit.type === "Charge" ? dryRun.storage_deposit.value : 0n;
+    // A runtime from before the field existed reports only the net charge.
+    const max: ReviveDryRunResult["max_storage_deposit"] | undefined = dryRun.max_storage_deposit;
+    const peak = max?.type === "Charge" ? max.value : 0n;
+    return peak > net ? peak : net;
+}
+
+/**
  * Shared pre-submit pipeline for `.tx()` and `.prepare()`:
  *
  *   1. Encode the calldata via viem.
@@ -157,8 +279,9 @@ function decodeReturn(abi: AbiEntry[], methodName: string, returnData: Uint8Arra
  *      revert / OOG / `AccountNotMapped`. Skipped when both are provided.
  *   3. Build the `Revive.call` extrinsic via the typed API.
  *
- * Returned `SubmittableTransaction` is what `.tx()` hands to `submitAndWatch`
- * and what `.prepare()` returns as a `BatchableCall`.
+ * Returns a {@link Result}: `ok(SubmittableTransaction)` — what `.tx()` hands to
+ * `submitAndWatch` and what `.prepare()` returns as a `BatchableCall` — or
+ * `err(ContractError)` if the pre-submit dry-run fails or the call reverts.
  */
 async function buildReviveCall(
     runtime: ContractRuntime,
@@ -168,12 +291,15 @@ async function buildReviveCall(
     positionalArgs: unknown[],
     origin: SS58String,
     overrides: PrepareOptions | TxOptions | undefined,
-): Promise<SubmittableTransaction> {
+): Promise<Result<SubmittableTransaction, ContractError>> {
     const value = overrides?.value ?? 0n;
     const calldata = hexToBytes(encodeCalldata(abi, methodName, positionalArgs));
 
     let weightLimit = overrides?.gasLimit;
     let storageDepositLimit = overrides?.storageDepositLimit;
+    // Passing both overrides skips the dry-run entirely - including the REVERT
+    // pre-check. Callers who supply both are accepting that a reverting tx
+    // would still be submitted and gas paid.
     if (weightLimit === undefined || storageDepositLimit === undefined) {
         const dryRun = await runtime.dryRunCall(
             origin,
@@ -182,24 +308,30 @@ async function buildReviveCall(
             undefined,
             undefined,
             calldata,
+            overrides?.at !== undefined ? { at: overrides.at } : undefined,
         );
         if (!dryRun.result.success) {
-            throw new ContractDryRunFailedError(methodName, dryRun.result.value);
+            return err(new ContractDryRunFailedError(methodName, dryRun.result.value));
+        }
+        if ((dryRun.result.value.flags & REVERT_FLAG) !== 0) {
+            // Fail fast so callers don't pay gas on a call the chain already told us would revert.
+            const { data, reason, decoded } = decodeRevert(abi, dryRun.result.value.data);
+            log.debug("Contract reverted", { methodName, reason, errorName: decoded?.errorName });
+            return err(new ContractRevertedError(methodName, data, { reason, decoded }));
         }
         weightLimit = weightLimit ?? dryRun.weight_required;
-        if (storageDepositLimit === undefined) {
-            storageDepositLimit =
-                dryRun.storage_deposit.type === "Charge" ? dryRun.storage_deposit.value : 0n;
-        }
+        storageDepositLimit = storageDepositLimit ?? peakStorageDeposit(dryRun);
     }
 
-    return runtime.api.tx.Revive.call({
-        dest,
-        value,
-        weight_limit: weightLimit,
-        storage_deposit_limit: storageDepositLimit,
-        data: calldata,
-    });
+    return ok(
+        runtime.api.tx.Revive.call({
+            dest,
+            value,
+            weight_limit: weightLimit,
+            storage_deposit_limit: storageDepositLimit,
+            data: calldata,
+        }),
+    );
 }
 
 /**
@@ -233,6 +365,11 @@ export function wrapContract(
                         args,
                     );
                     const origin = resolveOrigin(defaults, overrides?.origin, true)!;
+                    // QueryResult has no error channel, so an invalid origin
+                    // is thrown here (the one deliberate asymmetry with
+                    // .tx()/.prepare(), which return it as err(...)).
+                    const originError = validateOrigin(origin);
+                    if (originError) throw originError;
                     const value = overrides?.value ?? 0n;
 
                     const calldata = hexToBytes(encodeCalldata(abi, methodName, positionalArgs));
@@ -244,6 +381,7 @@ export function wrapContract(
                         undefined,
                         undefined,
                         calldata,
+                        overrides?.at !== undefined ? { at: overrides.at } : undefined,
                     );
 
                     if (!dryRun.result.success) {
@@ -261,6 +399,21 @@ export function wrapContract(
                         };
                     }
 
+                    if ((dryRun.result.value.flags & REVERT_FLAG) !== 0) {
+                        // Surface as a tagged value; decoding revert bytes as a normal return would throw.
+                        const info = decodeRevert(abi, dryRun.result.value.data);
+                        log.debug("Contract reverted", {
+                            methodName,
+                            reason: info.reason,
+                            errorName: info.decoded?.errorName,
+                        });
+                        return {
+                            success: false,
+                            value: info,
+                            gasRequired: dryRun.weight_required,
+                        };
+                    }
+
                     const decoded = decodeReturn(abi, methodName, dryRun.result.value.data);
                     return {
                         success: true,
@@ -269,21 +422,25 @@ export function wrapContract(
                     };
                 },
 
-                tx: async (...args: unknown[]) => {
+                tx: async (
+                    ...args: unknown[]
+                ): Promise<Result<TxResult, ContractError | TxError>> => {
                     const { positionalArgs, overrides } = extractOverrides<TxOptions>(
                         argNames,
                         args,
                     );
                     const signer = resolveSigner(defaults, overrides?.signer);
                     if (!signer) {
-                        throw new ContractSignerMissingError();
+                        return err(new ContractSignerMissingError());
                     }
 
                     const origin =
                         resolveOrigin(defaults, overrides?.origin) ??
                         (ss58Address(signer.publicKey) as SS58String);
+                    const originError = validateOrigin(origin);
+                    if (originError) return err(originError);
 
-                    const tx = await buildReviveCall(
+                    const built = await buildReviveCall(
                         runtime,
                         dest,
                         abi,
@@ -292,8 +449,9 @@ export function wrapContract(
                         origin,
                         overrides,
                     );
+                    if (!built.ok) return built;
 
-                    return submitAndWatch(tx, signer, {
+                    return submitAndWatch(built.value, signer, {
                         waitFor: overrides?.waitFor,
                         timeoutMs: overrides?.timeoutMs,
                         mortalityPeriod: overrides?.mortalityPeriod,
@@ -301,19 +459,23 @@ export function wrapContract(
                     });
                 },
 
-                prepare: async (...args: unknown[]): Promise<BatchableCall> => {
+                prepare: async (
+                    ...args: unknown[]
+                ): Promise<Result<BatchableCall, ContractError>> => {
                     // `.prepare()` builds the same `Revive.call` extrinsic as
                     // `.tx()` but stops before submission — the returned
                     // SubmittableTransaction is a BatchableCall consumable
-                    // by `batchSubmitAndWatch`. Origin defaults to the dev
-                    // address (Alice) for dry-run gas estimation since no
-                    // signer is required at prepare time; the batch's signer
-                    // replaces the dispatched origin at submission.
+                    // by `batchSubmitAndWatch`. Origin defaults to the
+                    // pallet-revive account for the dry-run since no signer is
+                    // required at prepare time; the batch's signer replaces the
+                    // dispatched origin at submission.
                     const { positionalArgs, overrides } = extractOverrides<PrepareOptions>(
                         argNames,
                         args,
                     );
                     const origin = resolveOrigin(defaults, overrides?.origin, true)!;
+                    const originError = validateOrigin(origin);
+                    if (originError) return err(originError);
                     return buildReviveCall(
                         runtime,
                         dest,
@@ -547,7 +709,7 @@ if (import.meta.vitest) {
     /** Minimal SignerManager mock for resolve* helpers. */
     function mockSigner(opts: {
         address?: string | null;
-        signer?: PolkadotSigner | null;
+        signer?: CommonSignerTxCreator | null;
     }): import("@parity/product-sdk-signer").SignerManager {
         return {
             getSigner: () => opts.signer ?? null,
@@ -582,15 +744,23 @@ if (import.meta.vitest) {
         test("returns undefined when nothing available", () => {
             expect(resolveOrigin({})).toBeUndefined();
         });
+
+        test("query fallback derives pallet-revive's keyless account", () => {
+            // Frozen public value: other products import QUERY_FALLBACK_ORIGIN
+            // to reuse this exact read origin. A regression here breaks them.
+            expect(QUERY_FALLBACK_ORIGIN).toBe("5EYCAe5ijiYfhaAUBd6H9WGRTsvwFFc7GnhQkiHvBYxdvpbV");
+            const defaults: ContractDefaults = {};
+            expect(resolveOrigin(defaults, undefined, true)).toBe(QUERY_FALLBACK_ORIGIN);
+        });
     });
 
     describe("resolveSigner", () => {
-        const fakeSigner = { id: "fake" } as unknown as PolkadotSigner;
-        const sourceSigner = { id: "source" } as unknown as PolkadotSigner;
+        const fakeSigner = { id: "fake" } as unknown as CommonSignerTxCreator;
+        const sourceSigner = { id: "source" } as unknown as CommonSignerTxCreator;
 
         test("explicit override wins", () => {
             const defaults: ContractDefaults = {
-                signer: { id: "static" } as unknown as PolkadotSigner,
+                signer: { id: "static" } as unknown as CommonSignerTxCreator,
                 signerManager: mockSigner({ signer: sourceSigner }),
             };
             expect(resolveSigner(defaults, fakeSigner)).toBe(fakeSigner);
@@ -598,7 +768,7 @@ if (import.meta.vitest) {
 
         test("signerManager wins over static default", () => {
             const defaults: ContractDefaults = {
-                signer: { id: "static" } as unknown as PolkadotSigner,
+                signer: { id: "static" } as unknown as CommonSignerTxCreator,
                 signerManager: mockSigner({ signer: sourceSigner }),
             };
             expect(resolveSigner(defaults)).toBe(sourceSigner);
@@ -647,15 +817,14 @@ if (import.meta.vitest) {
                             call: (args: { dest: unknown; data: unknown }) => {
                                 captured.tx = { dest: args.dest, data: args.data };
                                 return {
-                                    signSubmitAndWatch: () => ({
+                                    createSubmitAndWatch: () => ({
                                         subscribe: (handlers: {
                                             next: (event: unknown) => void;
                                         }) => {
                                             queueMicrotask(() => {
                                                 handlers.next({
-                                                    type: "txBestBlocksState",
+                                                    type: "inBestBlock",
                                                     txHash: "0xdeadbeef",
-                                                    found: true,
                                                     ok: true,
                                                     events: [],
                                                     block: {
@@ -679,7 +848,7 @@ if (import.meta.vitest) {
 
         const fakeSigner = {
             publicKey: new Uint8Array(32),
-        } as unknown as PolkadotSigner;
+        } as unknown as CommonSignerTxCreator;
         const origin = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY" as SS58String;
 
         test("`bytesN` argument: hex string is forwarded as 0x-string dest and Uint8Array calldata", async () => {
@@ -804,6 +973,225 @@ if (import.meta.vitest) {
         });
     });
 
+    describe("wrapContract — query .at option routing", () => {
+        // The `.query()` per-call `at` override is the user-facing hook for
+        // pinning a dry-run to a different block than the runtime default
+        // (see issue #95). These tests pin the wiring: the `at` value
+        // arrives at `runtime.dryRunCall` as its trailing options arg,
+        // exactly when the caller passes it — and is absent otherwise so
+        // the runtime default applies.
+        const abi: AbiEntry[] = [
+            {
+                type: "function",
+                name: "getCount",
+                inputs: [],
+                outputs: [{ name: "", type: "uint32" }],
+                stateMutability: "view",
+            },
+        ];
+        const ADDRESS = "0x0102030405060708090a0b0c0d0e0f1011121314";
+        const origin = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY" as SS58String;
+
+        function makeCapturingRuntime(): {
+            runtime: ContractRuntime;
+            calls: Array<Parameters<ContractRuntime["dryRunCall"]>>;
+        } {
+            const calls: Array<Parameters<ContractRuntime["dryRunCall"]>> = [];
+            const runtime: ContractRuntime = {
+                api: {} as unknown as ContractRuntime["api"],
+                dryRunCall: (...args) => {
+                    calls.push(args);
+                    return Promise.resolve({
+                        weight_consumed: { ref_time: 0n, proof_size: 0n },
+                        weight_required: { ref_time: 0n, proof_size: 0n },
+                        storage_deposit: { type: "Refund", value: 0n },
+                        max_storage_deposit: { type: "Refund", value: 0n },
+                        gas_consumed: 0n,
+                        result: { success: true, value: { flags: 0, data: new Uint8Array(32) } },
+                    });
+                },
+            };
+            return { runtime, calls };
+        }
+
+        test("forwards `at: finalized` to dryRunCall when passed per call", async () => {
+            const { runtime, calls } = makeCapturingRuntime();
+            const wrapped = wrapContract(runtime, ADDRESS, abi, { origin });
+            await (
+                wrapped as unknown as {
+                    getCount: { query: (opts: { at: string }) => Promise<unknown> };
+                }
+            ).getCount.query({ at: "finalized" });
+            expect(calls[0]?.[6]).toEqual({ at: "finalized" });
+        });
+
+        test("forwards a block hash `at` value to dryRunCall", async () => {
+            const { runtime, calls } = makeCapturingRuntime();
+            const wrapped = wrapContract(runtime, ADDRESS, abi, { origin });
+            const blockHash = `0x${"cd".repeat(32)}` as `0x${string}`;
+            await (
+                wrapped as unknown as {
+                    getCount: { query: (opts: { at: string }) => Promise<unknown> };
+                }
+            ).getCount.query({ at: blockHash });
+            expect(calls[0]?.[6]).toEqual({ at: blockHash });
+        });
+
+        test("omits the options argument when no `at` override is passed", async () => {
+            // No per-call override ⇒ the wrap layer must not synthesise an
+            // options object; the runtime applies its own default.
+            const { runtime, calls } = makeCapturingRuntime();
+            const wrapped = wrapContract(runtime, ADDRESS, abi, { origin });
+            await (
+                wrapped as unknown as { getCount: { query: () => Promise<unknown> } }
+            ).getCount.query();
+            expect(calls[0]?.[6]).toBeUndefined();
+        });
+
+        test("omits options when only unrelated overrides are passed", async () => {
+            const { runtime, calls } = makeCapturingRuntime();
+            const wrapped = wrapContract(runtime, ADDRESS, abi, { origin });
+            await (
+                wrapped as unknown as {
+                    getCount: { query: (opts: { value: bigint }) => Promise<unknown> };
+                }
+            ).getCount.query({ value: 1n });
+            expect(calls[0]?.[6]).toBeUndefined();
+        });
+    });
+
+    describe("wrapContract — tx/prepare .at option routing", () => {
+        // The `.tx()` and `.prepare()` per-call `at` override pins the
+        // sizing dry-run to a specific block. Same wiring as `.query()` —
+        // these tests assert the value arrives at `runtime.dryRunCall` as
+        // its trailing options arg, and is absent otherwise so the
+        // runtime default applies.
+        const abi: AbiEntry[] = [
+            {
+                type: "function",
+                name: "increment",
+                inputs: [],
+                outputs: [],
+                stateMutability: "nonpayable",
+            },
+        ];
+        const ADDRESS = "0x0102030405060708090a0b0c0d0e0f1011121314";
+        const origin = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY" as SS58String;
+        const fakeSigner = {
+            publicKey: new Uint8Array(32),
+        } as unknown as CommonSignerTxCreator;
+
+        function makeCapturingRuntime(): {
+            runtime: ContractRuntime;
+            calls: Array<Parameters<ContractRuntime["dryRunCall"]>>;
+        } {
+            const calls: Array<Parameters<ContractRuntime["dryRunCall"]>> = [];
+            const runtime: ContractRuntime = {
+                api: {
+                    tx: {
+                        Revive: {
+                            call: () =>
+                                ({}) as unknown as Awaited<
+                                    ReturnType<ContractRuntime["api"]["tx"]["Revive"]["call"]>
+                                >,
+                        },
+                    },
+                } as unknown as ContractRuntime["api"],
+                dryRunCall: (...args) => {
+                    calls.push(args);
+                    return Promise.resolve({
+                        weight_consumed: { ref_time: 0n, proof_size: 0n },
+                        weight_required: { ref_time: 0n, proof_size: 0n },
+                        storage_deposit: { type: "Refund", value: 0n },
+                        max_storage_deposit: { type: "Refund", value: 0n },
+                        gas_consumed: 0n,
+                        result: { success: true, value: { flags: 0, data: new Uint8Array(0) } },
+                    });
+                },
+            };
+            return { runtime, calls };
+        }
+
+        test(".tx() forwards `at: finalized` to dryRunCall when passed per call", async () => {
+            const { runtime, calls } = makeCapturingRuntime();
+            const wrapped = wrapContract(runtime, ADDRESS, abi, {
+                origin,
+                signer: fakeSigner,
+            });
+            await (
+                wrapped as unknown as {
+                    increment: { tx: (opts: { at: string }) => Promise<unknown> };
+                }
+            ).increment
+                .tx({ at: "finalized" })
+                .catch(() => {
+                    // submit downstream of dryRunCall is irrelevant — only
+                    // care that the dry-run captured the `at` value.
+                });
+            expect(calls[0]?.[6]).toEqual({ at: "finalized" });
+        });
+
+        test(".tx() forwards a block hash `at` value to dryRunCall", async () => {
+            const { runtime, calls } = makeCapturingRuntime();
+            const wrapped = wrapContract(runtime, ADDRESS, abi, {
+                origin,
+                signer: fakeSigner,
+            });
+            const blockHash = `0x${"cd".repeat(32)}` as `0x${string}`;
+            await (
+                wrapped as unknown as {
+                    increment: { tx: (opts: { at: string }) => Promise<unknown> };
+                }
+            ).increment
+                .tx({ at: blockHash })
+                .catch(() => {});
+            expect(calls[0]?.[6]).toEqual({ at: blockHash });
+        });
+
+        test(".tx() omits the options argument when no `at` override is passed", async () => {
+            const { runtime, calls } = makeCapturingRuntime();
+            const wrapped = wrapContract(runtime, ADDRESS, abi, {
+                origin,
+                signer: fakeSigner,
+            });
+            await (wrapped as unknown as { increment: { tx: () => Promise<unknown> } }).increment
+                .tx()
+                .catch(() => {});
+            expect(calls[0]?.[6]).toBeUndefined();
+        });
+
+        test(".tx() omits options when only unrelated overrides are passed", async () => {
+            const { runtime, calls } = makeCapturingRuntime();
+            const wrapped = wrapContract(runtime, ADDRESS, abi, {
+                origin,
+                signer: fakeSigner,
+            });
+            await (
+                wrapped as unknown as {
+                    increment: { tx: (opts: { value: bigint }) => Promise<unknown> };
+                }
+            ).increment
+                .tx({ value: 1n })
+                .catch(() => {});
+            expect(calls[0]?.[6]).toBeUndefined();
+        });
+
+        test(".prepare() forwards `at: finalized` to dryRunCall", async () => {
+            // `.prepare()` shares `buildReviveCall` with `.tx()`; one
+            // smoke test pins that `PrepareOptions.at` is wired too.
+            const { runtime, calls } = makeCapturingRuntime();
+            const wrapped = wrapContract(runtime, ADDRESS, abi, { origin });
+            await (
+                wrapped as unknown as {
+                    increment: { prepare: (opts: { at: string }) => Promise<unknown> };
+                }
+            ).increment
+                .prepare({ at: "finalized" })
+                .catch(() => {});
+            expect(calls[0]?.[6]).toEqual({ at: "finalized" });
+        });
+    });
+
     describe("wrapContract — tx dry-run failure", () => {
         const abi: AbiEntry[] = [
             {
@@ -817,7 +1205,7 @@ if (import.meta.vitest) {
         const ADDRESS = "0x0102030405060708090a0b0c0d0e0f1011121314";
         const fakeSigner = {
             publicKey: new Uint8Array(32),
-        } as unknown as PolkadotSigner;
+        } as unknown as CommonSignerTxCreator;
 
         test("throws ContractDryRunFailedError when ReviveApi.call reports failure", async () => {
             const dispatchError = { type: "Module", value: { type: "ContractReverted" } };
@@ -858,11 +1246,14 @@ if (import.meta.vitest) {
                 origin: "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY" as SS58String,
             });
 
-            await expect(
-                (
-                    wrapped as unknown as { increment: { tx: () => Promise<unknown> } }
+            const error = unwrapErr(
+                await (
+                    wrapped as unknown as {
+                        increment: { tx: () => Promise<Result<unknown, unknown>> };
+                    }
                 ).increment.tx(),
-            ).rejects.toMatchObject({
+            );
+            expect(error).toMatchObject({
                 name: "ContractDryRunFailedError",
                 methodName: "increment",
                 dispatchError,
@@ -898,15 +1289,14 @@ if (import.meta.vitest) {
                                     storage_deposit_limit: args.storage_deposit_limit,
                                 };
                                 return {
-                                    signSubmitAndWatch: () => ({
+                                    createSubmitAndWatch: () => ({
                                         subscribe: (handlers: {
                                             next: (event: unknown) => void;
                                         }) => {
                                             queueMicrotask(() => {
                                                 handlers.next({
-                                                    type: "txBestBlocksState",
+                                                    type: "inBestBlock",
                                                     txHash: "0xdeadbeef",
-                                                    found: true,
                                                     ok: true,
                                                     events: [],
                                                     block: {
@@ -989,13 +1379,14 @@ if (import.meta.vitest) {
                 origin: "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY" as SS58String,
             });
 
-            await expect(
-                (
+            const error = unwrapErr(
+                await (
                     wrapped as unknown as {
-                        increment: { tx: (opts: unknown) => Promise<unknown> };
+                        increment: { tx: (opts: unknown) => Promise<Result<unknown, unknown>> };
                     }
                 ).increment.tx({ gasLimit: { ref_time: 1n, proof_size: 1n } }),
-            ).rejects.toMatchObject({ name: "ContractDryRunFailedError" });
+            );
+            expect(error).toMatchObject({ name: "ContractDryRunFailedError" });
             expect(dryRunInvoked).toBe(true);
         });
     });
@@ -1054,7 +1445,7 @@ if (import.meta.vitest) {
                                 // the `Utility.batch_all` payload.
                                 return {
                                     decodedCall: sentinelDecodedCall,
-                                    signSubmitAndWatch: () => {
+                                    createSubmitAndWatch: () => {
                                         throw new Error(
                                             "prepare must NOT sign or submit — caller batches the result",
                                         );
@@ -1072,21 +1463,26 @@ if (import.meta.vitest) {
             const wrapped = wrapContract(runtime, ADDRESS, abi, {});
 
             const overrideWeight = { ref_time: 99n, proof_size: 11n };
-            const result = await (
-                wrapped as unknown as {
-                    add: {
-                        prepare: (n: number, opts: unknown) => Promise<{ decodedCall: unknown }>;
-                    };
-                }
-            ).add.prepare(7, {
-                gasLimit: overrideWeight,
-                storageDepositLimit: 42n,
-                value: 5n,
-            });
+            const prepared = unwrapOk(
+                await (
+                    wrapped as unknown as {
+                        add: {
+                            prepare: (
+                                n: number,
+                                opts: unknown,
+                            ) => Promise<Result<{ decodedCall: unknown }, unknown>>;
+                        };
+                    }
+                ).add.prepare(7, {
+                    gasLimit: overrideWeight,
+                    storageDepositLimit: 42n,
+                    value: 5n,
+                }),
+            ) as { decodedCall: unknown };
 
             // SubmittableTransaction is a valid BatchableCall —
             // `batchSubmitAndWatch` reads `.decodedCall` off it.
-            expect(result.decodedCall).toBe(sentinelDecodedCall);
+            expect(prepared.decodedCall).toBe(sentinelDecodedCall);
 
             // Override values flowed straight through to the extrinsic.
             expect(txArgs).toEqual({
@@ -1166,6 +1562,65 @@ if (import.meta.vitest) {
             expect(txArgs[2]?.storage_deposit_limit).toBe(99n);
         });
 
+        test.each([
+            {
+                name: "the peak when the call frees storage after charging for more",
+                storage_deposit: { type: "Charge" as const, value: 90n },
+                max_storage_deposit: { type: "Charge" as const, value: 99n },
+                expected: 99n,
+            },
+            {
+                name: "the peak when the call ends with a refund",
+                storage_deposit: { type: "Refund" as const, value: 5n },
+                max_storage_deposit: { type: "Charge" as const, value: 12n },
+                expected: 12n,
+            },
+            {
+                name: "the net charge when the runtime reports no peak",
+                storage_deposit: { type: "Charge" as const, value: 90n },
+                max_storage_deposit: undefined,
+                expected: 90n,
+            },
+        ])(
+            "sizes the storage deposit limit to $name",
+            async ({ storage_deposit, max_storage_deposit, expected }) => {
+                const txArgs: { storage_deposit_limit: unknown }[] = [];
+                const runtime: ContractRuntime = {
+                    api: {
+                        tx: {
+                            Revive: {
+                                call: (args: { storage_deposit_limit: unknown }) => {
+                                    txArgs.push(args);
+                                    return { decodedCall: { sentinel: true } };
+                                },
+                            },
+                        },
+                    } as unknown as ContractRuntime["api"],
+                    dryRunCall: async () =>
+                        ({
+                            weight_consumed: { ref_time: 0n, proof_size: 0n },
+                            weight_required: { ref_time: 123n, proof_size: 7n },
+                            storage_deposit,
+                            max_storage_deposit,
+                            gas_consumed: 0n,
+                            result: {
+                                success: true,
+                                value: { flags: 0, data: new Uint8Array(0) },
+                            },
+                        }) as Awaited<ReturnType<ContractRuntime["dryRunCall"]>>,
+                };
+                const wrapped = wrapContract(runtime, ADDRESS, abi, {});
+
+                await (
+                    wrapped as unknown as {
+                        increment: { prepare: (opts?: unknown) => Promise<unknown> };
+                    }
+                ).increment.prepare();
+
+                expect(txArgs[0]?.storage_deposit_limit).toBe(expected);
+            },
+        );
+
         test("does not require a signer; falls back to dev origin for the dry-run", async () => {
             let capturedOrigin: string | undefined;
             const runtime: ContractRuntime = {
@@ -1191,16 +1646,17 @@ if (import.meta.vitest) {
             // No signer / signerManager / defaultOrigin set.
             const wrapped = wrapContract(runtime, ADDRESS, abi, {});
 
-            await expect(
-                (
+            const prepared = unwrapOk(
+                await (
                     wrapped as unknown as {
-                        increment: { prepare: () => Promise<unknown> };
+                        increment: { prepare: () => Promise<Result<unknown, unknown>> };
                     }
                 ).increment.prepare(),
-            ).resolves.toMatchObject({ decodedCall: { sentinel: true } });
+            );
+            expect(prepared).toMatchObject({ decodedCall: { sentinel: true } });
 
             // Origin must have been resolved without throwing — falls
-            // back to the dev address (Alice) for dry-run gas estimation.
+            // back to the pallet-revive account for the dry-run.
             expect(capturedOrigin).toBe(QUERY_FALLBACK_ORIGIN);
         });
 
@@ -1229,11 +1685,14 @@ if (import.meta.vitest) {
             };
             const wrapped = wrapContract(runtime, ADDRESS, abi, {});
 
-            await expect(
-                (
-                    wrapped as unknown as { increment: { prepare: () => Promise<unknown> } }
+            const error = unwrapErr(
+                await (
+                    wrapped as unknown as {
+                        increment: { prepare: () => Promise<Result<unknown, unknown>> };
+                    }
                 ).increment.prepare(),
-            ).rejects.toMatchObject({
+            );
+            expect(error).toMatchObject({
                 name: "ContractDryRunFailedError",
                 methodName: "increment",
                 dispatchError,
@@ -1269,14 +1728,20 @@ if (import.meta.vitest) {
             };
             const wrapped = wrapContract(runtime, ADDRESS, abi, {});
 
-            const a = await (
-                wrapped as unknown as { increment: { prepare: () => Promise<BatchableCall> } }
-            ).increment.prepare();
-            const b = await (
-                wrapped as unknown as {
-                    add: { prepare: (n: number) => Promise<BatchableCall> };
-                }
-            ).add.prepare(1);
+            const a = unwrapOk(
+                await (
+                    wrapped as unknown as {
+                        increment: { prepare: () => Promise<Result<BatchableCall, unknown>> };
+                    }
+                ).increment.prepare(),
+            );
+            const b = unwrapOk(
+                await (
+                    wrapped as unknown as {
+                        add: { prepare: (n: number) => Promise<Result<BatchableCall, unknown>> };
+                    }
+                ).add.prepare(1),
+            );
 
             let batchCalls: unknown[] | null = null;
             const fakeApi = {
@@ -1285,15 +1750,14 @@ if (import.meta.vitest) {
                         batch_all: (args: { calls: unknown[] }) => {
                             batchCalls = args.calls;
                             return {
-                                signSubmitAndWatch: () => ({
+                                createSubmitAndWatch: () => ({
                                     subscribe: (h: {
                                         next: (event: unknown) => void;
                                     }) => {
                                         queueMicrotask(() => {
                                             h.next({
-                                                type: "txBestBlocksState",
+                                                type: "inBestBlock",
                                                 txHash: "0xb",
-                                                found: true,
                                                 ok: true,
                                                 events: [],
                                                 block: {
@@ -1318,6 +1782,451 @@ if (import.meta.vitest) {
 
             expect(result.ok).toBe(true);
             expect(batchCalls).toEqual(decodedCalls);
+        });
+    });
+
+    describe("decodeRevert", () => {
+        const abi: AbiEntry[] = [
+            {
+                type: "error",
+                name: "InsufficientBalance",
+                inputs: [
+                    { name: "needed", type: "uint256" },
+                    { name: "available", type: "uint256" },
+                ],
+            },
+        ];
+
+        test("decodes a standard Error(string) revert and lifts the reason", () => {
+            // 0x08c379a0 selector + ABI-encoded "Whoops".
+            const hex =
+                "0x08c379a0" +
+                "0000000000000000000000000000000000000000000000000000000000000020" +
+                "0000000000000000000000000000000000000000000000000000000000000006" +
+                "57686f6f70730000000000000000000000000000000000000000000000000000";
+            const bytes = hexToBytes(hex as HexString);
+            const info = decodeRevert([], bytes);
+            expect(info.type).toBe("ContractRevertedWithPayload");
+            expect(info.reason).toBe("Whoops");
+            expect(info.decoded?.errorName).toBe("Error");
+        });
+
+        test("decodes Panic(uint256) and names well-known codes", () => {
+            // 0x4e487b71 selector + panic code 0x11 (arithmetic overflow).
+            const hex = `0x4e487b71${"00".repeat(31)}11`;
+            const info = decodeRevert([], hexToBytes(hex as HexString));
+            expect(info.decoded?.errorName).toBe("Panic");
+            expect(info.reason).toBe("Panic: arithmetic overflow");
+        });
+
+        test("decodes Panic(uint256) for unknown codes by falling back to the hex code", () => {
+            // 0x4e487b71 selector + panic code 0xff (not a Solidity-defined code).
+            const hex = `0x4e487b71${"00".repeat(31)}ff`;
+            const info = decodeRevert([], hexToBytes(hex as HexString));
+            expect(info.decoded?.errorName).toBe("Panic");
+            expect(info.reason).toBe("Panic(0xff)");
+        });
+
+        test("decodes an ABI-defined custom error", () => {
+            // InsufficientBalance(uint256,uint256) selector + (1, 2).
+            const hex =
+                "0xcf479181" +
+                "0000000000000000000000000000000000000000000000000000000000000001" +
+                "0000000000000000000000000000000000000000000000000000000000000002";
+            const info = decodeRevert(abi, hexToBytes(hex as HexString));
+            expect(info.decoded?.errorName).toBe("InsufficientBalance");
+            expect(info.decoded?.args).toEqual([1n, 2n]);
+            expect(info.reason).toBeUndefined();
+        });
+
+        test("falls back to a UTF-8 reason on raw revert(bytes) payloads", () => {
+            const bytes = hexToBytes("0x556e617574686f72697a6564" as HexString);
+            const info = decodeRevert([], bytes);
+            expect(info.decoded).toBeUndefined();
+            expect(info.reason).toBe("Unauthorized");
+            expect(info.data).toBe("0x556e617574686f72697a6564");
+        });
+
+        test("leaves reason undefined for opaque non-UTF8 bytes", () => {
+            const info = decodeRevert([], new Uint8Array([0xff, 0xfe, 0xfd]));
+            expect(info.decoded).toBeUndefined();
+            expect(info.reason).toBeUndefined();
+            expect(info.data).toBe("0xfffefd");
+        });
+
+        test("empty payload produces a bare ContractRevertedWithPayload with no extras", () => {
+            const info = decodeRevert([], new Uint8Array(0));
+            expect(info).toEqual({ type: "ContractRevertedWithPayload", data: "0x" });
+        });
+    });
+
+    describe("wrapContract — origin validation", () => {
+        // Regression suite for the "bare Invalid checksum" footgun: a
+        // non-SS58 origin (typically the account's H160) must be rejected
+        // with a typed, self-explanatory error BEFORE any dry-run happens —
+        // never forwarded into PAPI's AccountId codec. `.query()` throws
+        // (QueryResult has no error channel); `.tx()`/`.prepare()` return
+        // err(ContractInvalidOriginError).
+        const abi: AbiEntry[] = [
+            {
+                type: "function",
+                name: "getCount",
+                inputs: [],
+                outputs: [{ name: "", type: "uint32" }],
+                stateMutability: "view",
+            },
+        ];
+        const ADDRESS = "0x0102030405060708090a0b0c0d0e0f1011121314";
+        const H160_ORIGIN = "0x9621dde636de098b43efb0fa9b61facfe328f99d";
+        const fakeSigner = {
+            publicKey: new Uint8Array(32),
+        } as unknown as CommonSignerTxCreator;
+
+        function guardedRuntime(): ContractRuntime {
+            return {
+                api: {
+                    tx: {
+                        Revive: {
+                            call: () => {
+                                throw new Error(
+                                    "Revive.call must NOT be invoked for an invalid origin",
+                                );
+                            },
+                        },
+                    },
+                } as unknown as ContractRuntime["api"],
+                dryRunCall: () => {
+                    throw new Error("dryRunCall must NOT be invoked for an invalid origin");
+                },
+            };
+        }
+
+        test("query() throws ContractInvalidOriginError for an H160 origin, with the conversion hint", async () => {
+            const wrapped = wrapContract(guardedRuntime(), ADDRESS, abi, {
+                origin: H160_ORIGIN as SS58String,
+            });
+
+            const call = (
+                wrapped as unknown as { getCount: { query: () => Promise<unknown> } }
+            ).getCount.query();
+            await expect(call).rejects.toBeInstanceOf(ContractInvalidOriginError);
+            await expect(call).rejects.toMatchObject({
+                name: "ContractInvalidOriginError",
+                origin: H160_ORIGIN,
+            });
+            await expect(call).rejects.toThrow(/h160ToSs58/);
+        });
+
+        test("query() throws for a garbage per-call origin override", async () => {
+            const wrapped = wrapContract(guardedRuntime(), ADDRESS, abi, {
+                origin: "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY" as SS58String,
+            });
+
+            await expect(
+                (
+                    wrapped as unknown as {
+                        getCount: { query: (opts: { origin: string }) => Promise<unknown> };
+                    }
+                ).getCount.query({ origin: "not-an-address" }),
+            ).rejects.toBeInstanceOf(ContractInvalidOriginError);
+        });
+
+        test("tx() returns err(ContractInvalidOriginError) for an H160 origin", async () => {
+            const wrapped = wrapContract(guardedRuntime(), ADDRESS, abi, {
+                signer: fakeSigner,
+                origin: H160_ORIGIN as SS58String,
+            });
+
+            const error = unwrapErr(
+                await (
+                    wrapped as unknown as {
+                        getCount: { tx: () => Promise<Result<unknown, unknown>> };
+                    }
+                ).getCount.tx(),
+            );
+            expect(error).toBeInstanceOf(ContractInvalidOriginError);
+            expect(error).toMatchObject({ origin: H160_ORIGIN });
+            expect((error as ContractInvalidOriginError).message).toContain("h160ToSs58");
+        });
+
+        test("prepare() returns err(ContractInvalidOriginError) for an H160 origin", async () => {
+            const wrapped = wrapContract(guardedRuntime(), ADDRESS, abi, {
+                origin: H160_ORIGIN as SS58String,
+            });
+
+            const error = unwrapErr(
+                await (
+                    wrapped as unknown as {
+                        getCount: { prepare: () => Promise<Result<unknown, unknown>> };
+                    }
+                ).getCount.prepare(),
+            );
+            expect(error).toBeInstanceOf(ContractInvalidOriginError);
+            expect(error).toMatchObject({ origin: H160_ORIGIN });
+        });
+
+        test("a valid SS58 origin still flows through to the dry-run", async () => {
+            let capturedOrigin: string | undefined;
+            const runtime: ContractRuntime = {
+                api: {} as unknown as ContractRuntime["api"],
+                dryRunCall: async (origin) => {
+                    capturedOrigin = origin;
+                    return {
+                        weight_consumed: { ref_time: 0n, proof_size: 0n },
+                        weight_required: { ref_time: 0n, proof_size: 0n },
+                        storage_deposit: { type: "Refund", value: 0n },
+                        max_storage_deposit: { type: "Refund", value: 0n },
+                        gas_consumed: 0n,
+                        result: { success: true, value: { flags: 0, data: new Uint8Array(32) } },
+                    };
+                },
+            };
+            const alice = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY" as SS58String;
+            const wrapped = wrapContract(runtime, ADDRESS, abi, { origin: alice });
+
+            const result = await (
+                wrapped as unknown as {
+                    getCount: { query: () => Promise<{ success: boolean }> };
+                }
+            ).getCount.query();
+
+            expect(result.success).toBe(true);
+            expect(capturedOrigin).toBe(alice);
+        });
+
+        test("the query fallback origin passes validation (no-wallet path keeps working)", async () => {
+            let invoked = false;
+            const runtime: ContractRuntime = {
+                api: {} as unknown as ContractRuntime["api"],
+                dryRunCall: async () => {
+                    invoked = true;
+                    return {
+                        weight_consumed: { ref_time: 0n, proof_size: 0n },
+                        weight_required: { ref_time: 0n, proof_size: 0n },
+                        storage_deposit: { type: "Refund", value: 0n },
+                        max_storage_deposit: { type: "Refund", value: 0n },
+                        gas_consumed: 0n,
+                        result: { success: true, value: { flags: 0, data: new Uint8Array(32) } },
+                    };
+                },
+            };
+            // No origin configured anywhere — resolveOrigin falls back to
+            // QUERY_FALLBACK_ORIGIN, which must be considered valid.
+            const wrapped = wrapContract(runtime, ADDRESS, abi, {});
+            await (
+                wrapped as unknown as { getCount: { query: () => Promise<unknown> } }
+            ).getCount.query();
+            expect(invoked).toBe(true);
+        });
+    });
+
+    describe("wrapContract — REVERT flag handling", () => {
+        const abi: AbiEntry[] = [
+            {
+                type: "function",
+                name: "transfer",
+                inputs: [
+                    { name: "to", type: "address" },
+                    { name: "amount", type: "uint256" },
+                ],
+                outputs: [{ name: "", type: "bool" }],
+                stateMutability: "nonpayable",
+            },
+            {
+                type: "function",
+                name: "ping",
+                inputs: [],
+                outputs: [],
+                stateMutability: "nonpayable",
+            },
+        ];
+        const ADDRESS = "0x0102030405060708090a0b0c0d0e0f1011121314";
+        const ORIGIN = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY" as SS58String;
+        const fakeSigner = {
+            publicKey: new Uint8Array(32),
+        } as unknown as CommonSignerTxCreator;
+
+        const REVERT_PAYLOAD = hexToBytes("0x556e617574686f72697a6564" as HexString);
+
+        function revertingRuntime(data: Uint8Array = REVERT_PAYLOAD): ContractRuntime {
+            return {
+                api: {
+                    tx: {
+                        Revive: {
+                            call: () => {
+                                throw new Error(
+                                    "Revive.call must NOT be invoked when the dry-run reverts",
+                                );
+                            },
+                        },
+                    },
+                } as unknown as ContractRuntime["api"],
+                dryRunCall: async () => ({
+                    weight_consumed: { ref_time: 0n, proof_size: 0n },
+                    weight_required: { ref_time: 5n, proof_size: 5n },
+                    storage_deposit: { type: "Refund", value: 0n },
+                    max_storage_deposit: { type: "Refund", value: 0n },
+                    gas_consumed: 0n,
+                    result: {
+                        success: true,
+                        value: { flags: 1, data },
+                    },
+                }),
+            };
+        }
+
+        test("query() returns success:false with a ContractReverted value when REVERT bit is set", async () => {
+            const wrapped = wrapContract(revertingRuntime(), ADDRESS, abi, {
+                signer: fakeSigner,
+                origin: ORIGIN,
+            });
+
+            const result = await (
+                wrapped as unknown as {
+                    transfer: {
+                        query: (
+                            to: string,
+                            amount: bigint,
+                        ) => Promise<{ success: boolean; value: unknown; gasRequired: unknown }>;
+                    };
+                }
+            ).transfer.query("0x0000000000000000000000000000000000000001", 1n);
+
+            expect(result.success).toBe(false);
+            expect(result.value).toEqual({
+                type: "ContractRevertedWithPayload",
+                data: "0x556e617574686f72697a6564",
+                reason: "Unauthorized",
+            });
+            expect(result.gasRequired).toEqual({ ref_time: 5n, proof_size: 5n });
+        });
+
+        test("query() handles an empty revert payload end-to-end (revert with no message)", async () => {
+            const wrapped = wrapContract(revertingRuntime(new Uint8Array(0)), ADDRESS, abi, {
+                signer: fakeSigner,
+                origin: ORIGIN,
+            });
+            const result = await (
+                wrapped as unknown as {
+                    ping: {
+                        query: () => Promise<{ success: boolean; value: unknown }>;
+                    };
+                }
+            ).ping.query();
+
+            expect(result.success).toBe(false);
+            expect(result.value).toEqual({ type: "ContractRevertedWithPayload", data: "0x" });
+        });
+
+        test("tx() throws ContractRevertedError before signing when the dry-run reverts", async () => {
+            const wrapped = wrapContract(revertingRuntime(), ADDRESS, abi, {
+                signer: fakeSigner,
+                origin: ORIGIN,
+            });
+
+            const error = unwrapErr(
+                await (
+                    wrapped as unknown as {
+                        transfer: {
+                            tx: (to: string, amount: bigint) => Promise<Result<unknown, unknown>>;
+                        };
+                    }
+                ).transfer.tx("0x0000000000000000000000000000000000000001", 1n),
+            );
+            expect(error).toMatchObject({
+                name: "ContractRevertedError",
+                methodName: "transfer",
+                data: "0x556e617574686f72697a6564",
+                reason: "Unauthorized",
+            });
+        });
+
+        test("prepare() returns err(ContractRevertedError) before constructing the extrinsic", async () => {
+            const wrapped = wrapContract(revertingRuntime(), ADDRESS, abi, {});
+
+            const error = unwrapErr(
+                await (
+                    wrapped as unknown as {
+                        transfer: {
+                            prepare: (
+                                to: string,
+                                amount: bigint,
+                            ) => Promise<Result<unknown, unknown>>;
+                        };
+                    }
+                ).transfer.prepare("0x0000000000000000000000000000000000000001", 1n),
+            );
+            expect(error).toMatchObject({
+                name: "ContractRevertedError",
+                methodName: "transfer",
+                reason: "Unauthorized",
+            });
+        });
+
+        test("revert with a standard Error(string) payload lifts the reason", async () => {
+            // Solidity `require(false, "nope")`.
+            const errorBytes = hexToBytes(
+                ("0x08c379a0" +
+                    "0000000000000000000000000000000000000000000000000000000000000020" +
+                    "0000000000000000000000000000000000000000000000000000000000000004" +
+                    "6e6f706500000000000000000000000000000000000000000000000000000000") as HexString,
+            );
+            const runtime: ContractRuntime = {
+                api: {} as unknown as ContractRuntime["api"],
+                dryRunCall: async () => ({
+                    weight_consumed: { ref_time: 0n, proof_size: 0n },
+                    weight_required: { ref_time: 1n, proof_size: 1n },
+                    storage_deposit: { type: "Refund", value: 0n },
+                    max_storage_deposit: { type: "Refund", value: 0n },
+                    gas_consumed: 0n,
+                    result: { success: true, value: { flags: 1, data: errorBytes } },
+                }),
+            };
+            const wrapped = wrapContract(runtime, ADDRESS, abi, {
+                signer: fakeSigner,
+                origin: ORIGIN,
+            });
+            const result = await (
+                wrapped as unknown as {
+                    transfer: {
+                        query: (
+                            to: string,
+                            amount: bigint,
+                        ) => Promise<{ success: boolean; value: { reason?: string } }>;
+                    };
+                }
+            ).transfer.query("0x0000000000000000000000000000000000000001", 1n);
+            expect(result.success).toBe(false);
+            expect(result.value.reason).toBe("nope");
+        });
+
+        test("REVERT bit cleared stays on the happy path - normal return value is decoded", async () => {
+            const returnBytes = new Uint8Array(32);
+            returnBytes[31] = 1; // bool true
+            const runtime: ContractRuntime = {
+                api: {} as unknown as ContractRuntime["api"],
+                dryRunCall: async () => ({
+                    weight_consumed: { ref_time: 0n, proof_size: 0n },
+                    weight_required: { ref_time: 1n, proof_size: 1n },
+                    storage_deposit: { type: "Refund", value: 0n },
+                    max_storage_deposit: { type: "Refund", value: 0n },
+                    gas_consumed: 0n,
+                    result: { success: true, value: { flags: 0, data: returnBytes } },
+                }),
+            };
+            const wrapped = wrapContract(runtime, ADDRESS, abi, { origin: ORIGIN });
+            const result = await (
+                wrapped as unknown as {
+                    transfer: {
+                        query: (
+                            to: string,
+                            amount: bigint,
+                        ) => Promise<{ success: boolean; value: unknown }>;
+                    };
+                }
+            ).transfer.query("0x0000000000000000000000000000000000000001", 1n);
+            expect(result.success).toBe(true);
+            expect(result.value).toBe(true);
         });
     });
 }
