@@ -1,7 +1,7 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 /**
- * DotNS (Polkadot Name Service) utilities
+ * dotNS (Polkadot Name Service) utilities
  *
  * Name validation and normalization. Every helper here takes the deployment's
  * TLD suffix rather than assuming `.dot`: the TLD is fixed per network when the
@@ -117,7 +117,7 @@ export function isResolvableDotNsName(name: string, suffix: string): boolean {
 }
 
 /**
- * Normalize a DotNS name for the deployment identified by `suffix`.
+ * Normalize a dotNS name for the deployment identified by `suffix`.
  *
  * Case-folds, applies NFC, trims surrounding whitespace, and drops a single
  * trailing root dot, so `Alice.PASEO.` keys the same as `alice.paseo`. This

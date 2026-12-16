@@ -36,7 +36,7 @@ export interface UseWalletActions {
     selectAccount: (address: string) => void;
     /** Sign a message */
     signMessage: (message: string | Uint8Array) => Promise<Uint8Array>;
-    /** Sign a message with the account that owns a DotNS / People username identity. */
+    /** Sign a message with the account that owns a dotNS / People username identity. */
     signMessageWithDotNsIdentity: (
         args: SignMessageWithDotNsIdentityArgs,
     ) => Promise<DotNsIdentitySignature>;

@@ -216,7 +216,7 @@ For each of the 15 areas below, assign a **status** and pick a
 | 10 | Contracts | `product-sdk-contracts` | `@polkadot-api/sdk-ink` ∨ `createInkSdk` | signer-plumbing refactor still open |
 | 11 | Logger | `product-sdk-utilities` | scattered `console.*` ∨ custom logger | n/a |
 | 12 | Statement Store | `product-sdk-statement-store` | pub/sub pattern ∨ manual statement-store interaction | n/a |
-| 13 | Identity / DotNS | (uses `@parity/product-sdk/identity` directly) | product resolves DotNS names | n/a — **optional** simplification |
+| 13 | Identity / dotNS | (uses `@parity/product-sdk/identity` directly) | product resolves dotNS names | n/a — **optional** simplification |
 | 14 | PAPI 3.x bump + descriptors | _(this skill)_ | `polkadot-api` below 3.x in lockfile | major version pinning by product policy |
 | 15 | Deps + overrides | _(this skill)_ | at least one other area is in-scope | n/a |
 
@@ -249,7 +249,7 @@ For each of the 15 areas below, assign a **status** and pick a
 - **(10) Contracts** → `createContract(runtime, address, abi)` for ad-hoc reads; `ContractManager` with `cdm.json` for full apps. Drop `@polkadot-api/sdk-ink` unless signer plumbing is non-trivial.
 - **(11) Logger** → `configure({ level })` once at bootstrap. Wrap the existing `createLogger(prefix)` so app-level call sites don't change.
 - **(12) Statement Store** → `StatementStoreClient` with `{ mode: 'host', accountId }` inside containers, `{ mode: 'local', signer }` standalone. Use `ChannelStore` for stable two-party streams.
-- **(13) Identity / DotNS** → `resolveDotNs` / `reverseDotNs` from `@parity/product-sdk/identity` instead of writing the contract call by hand. Status: **no** when the product does not use DotNS at all (nothing to migrate); **optional** when the product already integrates DotNS via a hand-rolled contract call (simplification opportunity — the hand-rolled call still works; replacing it is a nice-to-have).
+- **(13) Identity / dotNS** → `resolveDotNs` / `reverseDotNs` from `@parity/product-sdk/identity` instead of writing the contract call by hand. Status: **no** when the product does not use dotNS at all (nothing to migrate); **optional** when the product already integrates dotNS via a hand-rolled contract call (simplification opportunity — the hand-rolled call still works; replacing it is a nice-to-have).
 - **(14) PAPI 3.x + descriptors** → bump `polkadot-api` to ^3.x plus aligned subpackages (`substrate-bindings`, `substrate-client`, `observable-client`, `metadata-compatibility`, `polkadot-sdk-compat`, `sdk-ink`, `sdk-statement`, `utils`); replace `polkadot-api/ws-provider/web` → `polkadot-api/ws`; replace `Binary.fromBytes`/`.asHex()` with `Binary.toHex(uint8)` and raw `Uint8Array`; rewrite event watching to iterate `watch().{block,events[]}`; from 2.x, replace every `PolkadotSigner` with a PAPI 3 `TxCreator` (`getPolkadotSigner` becomes `getTxCreator` from `polkadot-api/tx-creator`), `signSubmitAndWatch` / `signAndSubmit` with `createSubmitAndWatch` / `createAndSubmit`, `getEstimatedFees(address)` with `getEstimatedFees(getFakeTxCreator(address))`, and the `signed` and `txBestBlocksState` events with `created`, `inBestBlock` and `notInBestBlock`; bump `.papi/descriptors/package.json` to match.
 - **(15) Deps + overrides** → see the "Cross-cutting work → Dependencies and overrides" block in the Phase 3 spec template (below) for the canonical add/remove/override lists.
 
@@ -268,7 +268,7 @@ illustrative — yours must reflect the actual repo):
 | 4  | Crypto            | yes      | replace tweetnacl + skiff-adapter               |                                    |
 | 6  | Key management    | deferred | KeyManager.fromSignature only                   | G3 — info-string mismatch persists |
 | 8  | App storage       | no       |                                                 | sessionStorage only                |
-| 13 | Identity / DotNS  | optional | resolveDotNs (hand-rolled call still works)     |                                    |
+| 13 | Identity / dotNS  | optional | resolveDotNs (hand-rolled call still works)     |                                    |
 ```
 
 Wait for explicit user approval before advancing to Phase 3. Do not

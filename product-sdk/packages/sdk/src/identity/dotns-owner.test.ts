@@ -5,7 +5,7 @@
  * why the last test chains both reads instead of asserting on a type: `account` is
  * `string` and `SS58String` carries an optional brand, so hex would satisfy both.
  *
- * Not named `dotns.test.ts` because the DotNS registry PR adds that path.
+ * Not named `dotns.test.ts` because the dotNS registry PR adds that path.
  */
 import { describe, expect, test } from "vitest";
 import type { SS58String } from "polkadot-api";

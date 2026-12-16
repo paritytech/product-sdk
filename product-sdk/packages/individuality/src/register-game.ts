@@ -155,7 +155,7 @@ function abortable(signer: CommonSignerTxCreator, signal: AbortSignal): CommonSi
 
 /** Options for {@link registerForGame}. */
 export interface RegisterForGameOptions {
-    /** The network's DotNS TLD, such as `"paseo"`. */
+    /** The network's dotNS TLD, such as `"paseo"`. */
     tld: string;
     /** `CommunicationIdentifier`: the 65-byte P-256 key co-players reach this player with. */
     identifierKey: Uint8Array;

@@ -13,7 +13,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { createLogger } from "@parity/product-sdk-logger";
-import { asProductId, createClient, createTransport, type TrUApiClient } from "@parity/truapi";
+import { createClient, createTransport, type TrUApiClient } from "@parity/truapi";
 import type { AuthState, SessionUiInfo, TrUApiProductProvider } from "@parity/truapi-host";
 import { getPublicKey } from "@scure/sr25519";
 import {
@@ -263,8 +263,10 @@ export async function createTerminalAdapter(
     const productClient = (productId: string) => {
         let created = clients.get(productId);
         if (!created) {
+            // A `.dot` name runs as the product the stack serves under its own TLD.
             const creating = runtime
-                .createProvider({ productId: asProductId(productId) })
+                .parseProductId(productId)
+                .then((served) => runtime.createProvider({ productId: served }))
                 .then((provider) => {
                     // A core closes for good, on a frame error among others, so
                     // the next call opens a fresh one.
