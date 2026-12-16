@@ -4,10 +4,10 @@
  * Route selection: the conversion tier a deposit takes. The PSM (deliver an external it approves,
  * mint 1:1 minus the fee) is preferred; the AssetConversion pool is the fallback, fed with the
  * native it swaps once, fed with any other asset it swaps twice; the dotUSD tier moves the
- * underlying itself with no conversion. The route is chosen once at quote time and frozen into
- * the session. The worker consumes the recorded route and never decides one, so a job resumed
- * from saved state cannot take a different tier than the one the buyer was quoted against an
- * asset that has already arrived.
+ * underlying itself with no conversion. The route is chosen once at quote time and the caller
+ * saves it. The conversion consumes the saved route and never decides one, so a run resumed from
+ * saved state cannot take a different tier than the one that was quoted, against an asset that
+ * has already arrived.
  */
 import { type Result, err, normalizeError, ok } from "@parity/result";
 import { type Location, NATIVE, type ReadOptions, isNative, sameLocation } from "./asset.js";
@@ -17,8 +17,8 @@ import type { ConversionNetwork } from "./stack.js";
 /**
  * Headroom demanded above the amount before the PSM tier is chosen, in basis points. A margin on
  * the amount, not on the ceiling: the amount is what moves between quote and execution. The
- * pipeline converts everything the account holds and rails over-deliver, so the swap actually
- * submitted can exceed the figure checked here by roughly this much.
+ * pipeline converts everything the account holds and a deposit can come in above what was asked,
+ * so the swap actually submitted can exceed the figure checked here by roughly this much.
  */
 export const ROUTE_MARGIN_BPS = 1_000n;
 /**
@@ -48,8 +48,8 @@ export type DotUsdRoute = { readonly tier: "dotusd" };
 
 /**
  * The recorded decision, frozen once made. `feeRate` is the Permill the chain charged at quote
- * time; it travels with the session so the eventual call's `max_fee` is the rate the buyer was
- * quoted, and a governance change in between fails the call instead of costing more.
+ * time; it is kept so the eventual call's `max_fee` is the rate that was quoted, and a
+ * governance change in between fails the call instead of costing more.
  */
 export type ConversionRoute = PsmRoute | PoolRoute | DotUsdRoute;
 
@@ -72,13 +72,13 @@ export interface RouteQuery {
     direction: "mint" | "redeem";
     internalAmount: bigint;
     /**
-     * The asset the buyer deposits. The native takes the pool and the underlying the dotUSD tier,
-     * neither with a PSM read; anything else takes the PSM when it is approved and can serve, the
-     * pool fed with that asset otherwise.
+     * The asset on Asset Hub: the one deposited for a mint, the one paid out for a redeem. The
+     * native takes the pool and the underlying the dotUSD tier, neither with a PSM read; anything
+     * else takes the PSM when it is approved and can serve, the pool fed with that asset otherwise.
      */
     deposit: Location;
     /**
-     * Internal units this provider's own in-flight PSM-tier redeems have yet to take, removed from
+     * Internal units the caller's own in-flight PSM-tier redeems have yet to take, removed from
      * the capacity before a redeem is judged: the chain does not know of them until each one's XCM
      * lands, but they will drain the same debt. Unused in the mint direction.
      */
@@ -251,7 +251,7 @@ async function eligiblePsmRoute(
         fee.getValue(internal, external, options),
     ]);
     // 3. Headroom for the amount plus the margin: what a mint may still add, or what a redeem may
-    //    still take back once this provider's own in-flight redeems have taken theirs.
+    //    still take back once the caller's own in-flight redeems have taken theirs.
     const reserved = query.reserved ?? 0n;
     const capacity =
         query.direction === "mint"
@@ -277,9 +277,10 @@ async function eligiblePsmRoute(
 /**
  * The route the deposit takes, decided once at quote time. The native takes the pool and the
  * underlying the dotUSD tier, with no chain read; any other asset takes the PSM when it can serve
- * and the pool fed with that asset otherwise. A rail that can deliver several assets decides a
- * route for each and asks about them with `pickRoute`. The PSM is read at the best block unless
- * told otherwise: the margin absorbs what a block or two of reorg can change in its debt.
+ * and the pool fed with that asset otherwise. A caller that can take several deposit assets
+ * decides a route for each and picks among them with `pickRoute`. The PSM is read at the best
+ * block unless told otherwise: the margin absorbs what a block or two of reorg can change in its
+ * debt.
  */
 export async function chooseRoute(
     api: PsmReads,
@@ -325,8 +326,8 @@ const shown = (value: unknown): string =>
           ) ?? String(value));
 
 /**
- * The route a saved session carries, and the only way a worker learns a job's tier: this takes
- * no chain, so a resumed job cannot re-decide. The record's tier must be one of the three, an
+ * The route a saved record carries, and the only way a resumed run learns its tier: this takes
+ * no chain, so a resumed run cannot re-decide. The record's tier must be one of the three, an
  * external must have a location's shape and not be the native, and a PSM record must carry its
  * Permill fee, since that is the call's `max_fee`; anything else is refused rather than guessed.
  * A pool record whose external is null, absent or the native is the native pool.
