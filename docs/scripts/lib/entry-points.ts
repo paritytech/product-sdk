@@ -9,7 +9,7 @@ export interface EntryPoint {
   file: string;
 }
 
-type ExportTarget = string | { types?: string };
+type ExportTarget = string | null | { types?: string };
 
 // Reads the public entry points from the `exports` map, so a sub-path a package
 // adds is documented without touching the docs. The source is found from the
@@ -22,7 +22,7 @@ export function entryPointsFor(packageDir: string): EntryPoint[] {
   };
   const exportMap = typeof exports === "object" && exports !== null ? exports : {};
   const entryPoints = Object.entries(exportMap).flatMap(([subpath, target]) => {
-    const types = typeof target === "string" ? target : target.types;
+    const types = typeof target === "string" ? target : target?.types;
     const built = types?.match(/^\.\/dist\/(.+)\.d\.ts$/)?.[1];
     if (!built) return [];
     const file = [built, built.replace(/\/index$/, "")]

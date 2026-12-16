@@ -70,6 +70,12 @@ test("a package whose exports name no usable main entry is still documented from
   ]);
 });
 
+test("a sub-path the package blocks with null is left out", () => {
+  const dir = fixturePackage({ ".": built("./dist/index.d.ts"), "./internal": null }, ["src/index.ts"]);
+
+  assert.deepEqual(entryPointsFor(dir), [{ subpath: ".", file: join(dir, "src/index.ts") }]);
+});
+
 test("a sub-path with no source under src, such as generated chain descriptors, is left out", () => {
   const dir = fixturePackage(
     {
