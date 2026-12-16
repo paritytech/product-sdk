@@ -175,22 +175,13 @@ When a check fails, the run fails without publishing anything:
 - If the gate hadn't passed when the PR merged, rerun the gate on the PR, then rerun the release run.
 - If `product-sdk/` changed on `main` before the bot updated the PR, run "product-sdk: Release" from the Actions tab on `main`. It runs the release gate on `main`'s packages and publishes them once the gate passes.
 
-A rerun after npm_publish_automation failed publishes only the versions npm still doesn't have.
+A rerun after npm_publish_automation failed publishes only the versions npm still doesn't have. Once npm has them, [the GitHub release](#the-github-release) is created.
 
-## Authoring a GitHub release description
+## The GitHub release
 
-The auto-generated changelog text in per-package `CHANGELOG.md` files
-is comprehensive but per-package. For the GitHub release on the
-umbrella version tag, write a consolidated description that:
+The release run's last job calls `product-sdk-github-release.yml` once the publish job succeeds. When the run tagged an `@parity/product-sdk` version, it waits for npm to have every version tagged at that commit, then creates the GitHub release `v<version>` on the umbrella tag. Its notes are each package's new `CHANGELOG.md` entries, every changeset once under the first package that lists it with a link to its PR, and a "Versions in this release" table. The umbrella comes last, so it shows only the changes no constituent already lists.
 
-- Leads with the headline change(s) for the wave.
-- Groups bullet points by package.
-- References PR numbers.
-- Lists all bumped versions in a "Versions in this release" section.
-- Includes a "Migration" section if anything is breaking.
-
-Past release descriptions (linked from each GitHub release) are the
-template — match their structure for consistency.
+If npm doesn't have the versions after 30 minutes, the run fails without creating the release. Once they're published, run "product-sdk: GitHub release" from the Actions tab with the umbrella version. A version that already has a GitHub release is skipped, so a rerun is harmless. To change the notes, edit the release on GitHub.
 
 ## Notes
 

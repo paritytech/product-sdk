@@ -203,3 +203,15 @@ jobs:
                   inputs: '${{ format(''{{ "repo": "{0}", "run_id": "{1}", "artifact_name": "packages", "trusted_publishing": "yes" }}'', github.repository, github.run_id) }}'
               env:
                   GITHUB_TOKEN: ${{ secrets.NPM_PUBLISH_AUTOMATION_TOKEN }}
+
+    # After the publish job: waits for npm to have the versions it tagged, then
+    # creates the GitHub release.
+    github-release:
+        name: GitHub release
+        needs: [plan, publish]
+        if: ${{ !cancelled() && needs.publish.result == 'success' }}
+        permissions:
+            contents: write
+        uses: ./.github/workflows/product-sdk-github-release.yml
+        with:
+            sha: ${{ needs.plan.outputs.sha }}
