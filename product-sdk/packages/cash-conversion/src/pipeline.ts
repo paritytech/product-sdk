@@ -118,13 +118,13 @@ import {
     type TxOptions,
     type TxWatch,
     buildAssetFundingProgram,
-    buildDotUsdFundingProgram,
+    buildDirectFundingProgram,
     buildFundingProgram,
     convertibleOf,
     destinationEarmark,
     dryRunFundingProgram,
     estimateAssetProgramFees,
-    estimateDotUsdProgramFees,
+    estimateDirectProgramFees,
     estimateFundingProgramFees,
     priceDispatchFee,
 } from "./funding-program.js";
@@ -141,8 +141,8 @@ import {
     type AssetPoolRoute,
     type ConversionRoute,
     type PsmRoute,
-    depositAssetOf,
     isAssetPoolRoute,
+    routeAsset,
 } from "./route.js";
 import {
     type ConversionTerms,
@@ -553,7 +553,7 @@ const readBlockNumber = (input: TickInput, at: BlockTag) =>
 
 const readDepositAt = (input: TickInput, at: BlockTag, keepAlive = false) =>
     reader(input)(
-        readDeposit(input.api, depositAssetOf(input.route, input.network), input.address, {
+        readDeposit(input.api, routeAsset(input.route, input.network), input.address, {
             at,
             keepAlive,
         }),
@@ -779,12 +779,12 @@ async function gateOf(
         feePayer: input.signer,
         dryRunFrom: input.address,
     };
-    if (route.tier === "dotusd") {
+    if (route.tier === "direct") {
         if (balances.deposit < buyNow) {
             return { depositNeeded: buyNow, forTarget: buyNow, fees: null };
         }
         const fees = await read(
-            estimateDotUsdProgramFees({ ...probe, depositUnderlying: balances.deposit }),
+            estimateDirectProgramFees({ ...probe, depositUnderlying: balances.deposit }),
             "dotUSD program fee estimate",
         );
         return {
@@ -1041,7 +1041,7 @@ async function sendDotUsd(conversion: Conversion, fees: AssetLegFees): Promise<v
             heldBack: fees.heldBackExternal,
             needed: forTarget,
         });
-        return buildDotUsdFundingProgram({
+        return buildDirectFundingProgram({
             withdrawUnderlying: send + fees.feeAllowanceExternal,
             payFeesUnderlying: fees.feeAllowanceExternal,
             remoteFeesCash: earmark,
@@ -1298,7 +1298,7 @@ async function tick(input: TickInput, state: TickState): Promise<TickOutcome> {
         forTarget: gate.forTarget,
         earmark,
     };
-    if (route.tier === "dotusd") {
+    if (route.tier === "direct") {
         await sendDotUsd(conversion, pricedFees(gate, "dotUSD"));
     } else if (route.tier === "psm") {
         await mintThroughPsm(conversion, route, pricedFees(gate, "psm"));

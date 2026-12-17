@@ -51,12 +51,12 @@ import {
     psmDepositNeeded,
     withHeadroom,
 } from "./sizing.js";
+import { peopleUnder } from "./stack.fixture.js";
 import { conversionNetwork } from "./stack.js";
 import { trapKey, trapScanSpan } from "./trap.js";
 
 const NETWORK = unwrapOk(
-    conversionNetwork({
-        network: "paseo",
+    await conversionNetwork(peopleUnder(), {
         chains: [
             { role: "AssetHub", genesisHash: "0xa", paraId: 1500 },
             { role: "People", genesisHash: "0xb", paraId: 1502 },
@@ -166,7 +166,7 @@ const ASSET_TERMS: ConversionTerms = {
 };
 
 // The dotUSD tier: the same target from a deposit of CASH itself, every fee in it.
-const DOTUSD: ConversionRoute = { tier: "dotusd" };
+const DOTUSD: ConversionRoute = { tier: "direct" };
 /** The program's dispatch fee as it is charged in CASH: the pool's price for DISPATCH. */
 const DISPATCH_CASH = 4_000n;
 /** CASH's min_balance on the scripted chain. */
@@ -1983,7 +1983,7 @@ describe("tickOnce", () => {
         );
         const usdt = assetHubLocal(1984);
         const paidInAnAsset: ConversionRoute[] = [
-            { tier: "dotusd" },
+            { tier: "direct" },
             { tier: "psm", external: usdt, feeRate: 5_000 },
             { tier: "pool", external: usdt },
         ];
