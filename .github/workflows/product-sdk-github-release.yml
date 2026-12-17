@@ -1,16 +1,10 @@
 name: "product-sdk: GitHub release"
 
 # Creates the GitHub release for a workspace release once npm has every package
-# it tagged, with notes from the packages' CHANGELOGs. product-sdk-release.yml
-# calls it after its publish job, with the commit it tagged. From the Actions
-# tab, it creates the release of an umbrella version that has none.
+# it tagged, with notes from the packages' CHANGELOGs. The publish job of
+# product-sdk-release.yml starts it with the umbrella version it tagged; from the
+# Actions tab, it creates the release of a version that has none.
 on:
-    workflow_call:
-        inputs:
-            sha:
-                description: "The commit the release run tagged"
-                type: string
-                required: true
     workflow_dispatch:
         inputs:
             version:
@@ -29,7 +23,7 @@ jobs:
         # One group per release, so a release waiting for npm never holds up or
         # replaces another.
         concurrency:
-            group: product-sdk-github-release-${{ inputs.sha || inputs.version }}
+            group: product-sdk-github-release-${{ inputs.version }}
             cancel-in-progress: false
         steps:
             - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -45,24 +39,13 @@ jobs:
               id: find
               env:
                   VERSION: ${{ inputs.version }}
-                  RUN_SHA: ${{ inputs.sha }}
                   GH_TOKEN: ${{ github.token }}
               run: |
                   set -euo pipefail
-                  # A called run has the release run's commit; a dispatched one, a version.
-                  if [ -z "$RUN_SHA" ]; then
-                    tag="@parity/product-sdk@$VERSION"
-                    if ! sha=$(git rev-list -n 1 "refs/tags/$tag" 2>/dev/null); then
-                      echo "::error::There is no tag $tag"
-                      exit 1
-                    fi
-                  else
-                    sha=$RUN_SHA
-                    tag=$(git tag --points-at "$sha" --list '@parity/product-sdk@*')
-                    if [ -z "$tag" ]; then
-                      echo "::notice::The Release run published nothing at $sha, so there is no GitHub release to create"
-                      exit 0
-                    fi
+                  tag="@parity/product-sdk@$VERSION"
+                  if ! sha=$(git rev-list -n 1 "refs/tags/$tag" 2>/dev/null); then
+                    echo "::error::There is no tag $tag"
+                    exit 1
                   fi
                   if gh release view "$tag" > /dev/null 2>&1; then
                     echo "::notice::$tag already has a GitHub release"
@@ -77,7 +60,7 @@ jobs:
                   } >> "$GITHUB_OUTPUT"
 
             # The Release workflow hands the packages to npm_publish_automation,
-            # which publishes them after it finishes, so wait for npm to have them.
+            # which publishes them on its own, so wait for npm to have them.
             - name: Wait for npm
               if: steps.find.outputs.tag != ''
               env:
