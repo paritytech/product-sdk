@@ -155,7 +155,7 @@ When a cut publishes a package that polkadot-pop-e2e's chain-tests install, it t
 
 `product-sdk-pr-gate.yml` runs [polkadot-pop-e2e's release gate](https://github.com/paritytech/polkadot-pop-e2e#the-release-gate) on a PR's packages without publishing anything, against the live previewnet and paseo-next-v2 runtimes. The gate installs the PR's package tarballs in place of the npm versions.
 
-On the Version Packages PR it runs on every push, on the PR's last commit, and the `product-sdk: Release PR gate` check fails when the gate does. A new push cancels the gate still running on the previous one.
+On the Version Packages PR it runs on every push, on the PR's last commit, and the `product-sdk: Release PR gate` check fails when the gate does. A new push cancels the gate still running on the previous one. The `Main` ruleset requires that check, so the Version Packages PR can't merge, auto-merge included, until the gate passes on its last commit; only an admin or the release bot app, both on the ruleset's bypass list, can. On any other PR the check passes, after the advisory gate when it has the `release-gate` label.
 
 Any other PR gets the gate when it gets the `release-gate` label, or when someone runs "product-sdk: Release gate on a PR" from the Actions tab with the PR number. These runs build the PR merged into `main`, and only report. PRs from forks are not gated.
 
