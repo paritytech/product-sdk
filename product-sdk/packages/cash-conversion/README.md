@@ -173,6 +173,47 @@ what it was sent to convert.
 `peopleNativeBalance(people, address)` reads an account's free native balance, and
 `peopleAssetBalance(people, location, address)` what it holds of an asset, `0n` when nothing.
 
+## Sizing a deposit
+
+`sizeFunding` works out the deposit a route asks for so that a target of CASH lands on People.
+
+```ts
+if (!transfer.ok) throw transfer.error;
+
+const sizing = await sizeFunding({
+    api: client.assetHub,
+    peopleApi: client.people,
+    network: network.value,
+    transfer: transfer.value,
+    feePayer,
+    route: route.value,
+    target: cashWanted,
+    slippageBps: 100n,
+});
+if (!sizing.ok) throw sizing.error;
+```
+
+`askedDeposit` is the amount to ask for, in the route's asset. The sizing also carries the figures
+the conversion is then held to, which the caller keeps with the route. Every fee in it is read
+from the two chains, against the program the deposit will go through. `feePayer` is the
+transaction creator the dispatch fees are priced for: the account's own, or a fake one of its key
+type, since the fee does not depend on the account's balance.
+
+`slippageBps` is the headroom asked over a pool's quote, in basis points, so that a deposit still
+converts when the pool has moved a little since it was sized. It has no default, and the PSM and
+direct tiers, whose rate does not move, do not use it.
+
+`quoteDepositValue` prices a deposit that is already on the account. It takes `deposit` in place
+of the target, and `claimUnit`, the unit its answer is counted in, in CASH's base units. `receive`
+is the CASH the deposit converts to on the route, rounded down to a whole number of `claimUnit`,
+and the other figures are what a conversion of exactly that deposit is held to. Here `slippageBps`
+is the share kept back from a pool's quote. It answers `null` when the deposit does not cover its
+own fees, or when less than one `claimUnit` would arrive.
+
+Both fail with `NoPoolPriceError` when a pool gives no price for the conversion or for its fees,
+and `sizeFunding` with `DepositBelowFeesError` when the target is too small to cover the program's
+own fees.
+
 ## Reads answer from the best block
 
 `readAssetFacts`, `priceNativeFeeIn`, the two pool quotes, `readDeposit`, `chooseRoute`,
@@ -189,7 +230,7 @@ and throw on input they cannot read, such as an asset id that is not a whole num
 | --- | --- |
 | `StackDescriptorError` | `conversionNetwork`: the descriptor does not have exactly one Asset Hub chain and one People chain with parachain ids, a single payment asset in Asset Hub's pallet-assets, and Coinage on People |
 | `NoCashTransferError` | `chooseCashTransfer`: the runtimes trust neither a teleport nor a reserve transfer of CASH |
-| `NoPoolPriceError` | `quoteExactOut`, `priceNativeFeeIn`, and a fee estimator pricing its dispatch fee in an asset: the pair has no pool, or its pool holds too little for the amount |
+| `NoPoolPriceError` | `quoteExactOut`, `priceNativeFeeIn`, a fee estimator pricing its dispatch fee in an asset, `sizeFunding` and `quoteDepositValue`: the pair has no pool, or its pool holds too little for the amount |
 | `DepositBelowFeesError` | A fee estimator: the deposit does not cover what the program keeps back for its own fees |
 | `ProgramRejectedError` | A dry run: Asset Hub rejects the call. Its `dispatchError` is the chain's own |
 | `CashConversionError` | Any other failure: a chain read that did not answer, kept as its `cause`, a People that names no network, a saved route `recordedRoute` refuses, or a program a dry run refuses. The base class of the five above |
