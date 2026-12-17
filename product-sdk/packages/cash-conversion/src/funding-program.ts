@@ -1070,8 +1070,8 @@ export function pricedAfterSpend(fee: bigint, reserve: bigint, spend: bigint): b
 /**
  * Every cost of the asset-fed pool tier's program, measured against the program itself: all in the
  * asset, the dispatch in the native as well. Fails when the runtime declines a read, with
- * `NoPoolPriceError` when no pool prices the dispatch fee in the asset, and with
- * `DepositBelowFeesError` when the deposit does not cover what is held back.
+ * `NoPoolPriceError` when no pool prices the dispatch fee in the asset or the asset's pool holds
+ * no reserves, and with `DepositBelowFeesError` when the deposit does not cover what is held back.
  */
 export function estimateAssetProgramFees(args: {
     api: AssetHubProgramApi;
@@ -1179,7 +1179,7 @@ export function estimateAssetProgramFees(args: {
         ]);
         const assetReserve = reserves?.[1] ?? 0n;
         if (assetReserve === 0n) {
-            throw new CashConversionError(`${what}: the asset's pool holds no reserves`);
+            throw new NoPoolPriceError(`${what}: the asset's pool holds no reserves`);
         }
         const deliveryExternal = pricedAfterSpend(deliveryNow, assetReserve, args.depositAsset);
 

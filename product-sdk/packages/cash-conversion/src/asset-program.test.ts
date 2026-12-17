@@ -454,14 +454,14 @@ describe("estimateAssetProgramFees", () => {
             ).message,
         ).toMatch(/no such asset/);
         for (const reserves of [undefined, [10n ** 15n, 0n] as [bigint, bigint]]) {
-            expect(
-                unwrapErr(
-                    await estimateAssetProgramFees({
-                        api: recordingApi({ reserves }).api,
-                        ...input,
-                    }),
-                ).message,
-            ).toMatch(/pool holds no reserves/);
+            const empty = unwrapErr(
+                await estimateAssetProgramFees({
+                    api: recordingApi({ reserves }).api,
+                    ...input,
+                }),
+            );
+            expect(empty.message).toMatch(/pool holds no reserves/);
+            expect(isErrorOf(empty, NoPoolPriceError)).toBe(true);
         }
         const unpriced = unwrapErr(
             await estimateAssetProgramFees({
