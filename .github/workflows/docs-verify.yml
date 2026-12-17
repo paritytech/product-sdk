@@ -100,6 +100,10 @@ jobs:
               working-directory: docs
               run: pnpm install ${{ steps.install-flag.outputs.frozen }}
 
+            - name: Test docs scripts
+              working-directory: docs
+              run: pnpm test
+
             - name: Generate API Reference docs
               working-directory: docs
               run: pnpm docs:generate
