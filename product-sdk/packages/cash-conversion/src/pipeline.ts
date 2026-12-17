@@ -104,6 +104,7 @@ import {
     FundingPriceError,
     FundingShortfallError,
     FundingTrappedError,
+    NoPoolPriceError,
     ProgramRejectedError,
     asError,
     attempt,
@@ -885,7 +886,7 @@ async function dryRunAndSubmit(
 
 /** A pool's price for what a deposit converts. None means the pool is missing, which no retry mends until it exists. */
 function pricedBy<Quote>(quote: Quote | null): Quote {
-    if (quote === null) throw new CashConversionError("no pool prices what the deposit converts");
+    if (quote === null) throw new NoPoolPriceError("no pool prices what the deposit converts");
     return quote;
 }
 
@@ -1314,10 +1315,12 @@ async function tick(input: TickInput, state: TickState): Promise<TickOutcome> {
  * One reading of the balances and at most one action on them. A failure is retried by calling
  * again, except the three that end a run, `FundingShortfallError`, `FundingTrappedError` and
  * `FundingHeldError`, and a `CashConversionInputError`, which the same input meets again and which is
- * returned before anything is read. A tick that fails has changed `state` too, the record of a submit owed an
- * answer among it, so the caller keeps `state` whatever the tick returns. A returned `done` holds
- * while the program's block stands, and a later tick takes it back when the chain discards the
- * block: the caller keeps calling after a `done` until `state.inclusionBlock` is null.
+ * returned before anything is read. A `NoPoolPriceError` is retried like any other: a pool gave no
+ * price, and no read failed. A tick that fails has changed `state` too, the record of a submit
+ * owed an answer among it, so the caller keeps `state` whatever the tick returns. A returned
+ * `done` holds while the program's block stands, and a later tick takes it back when the chain
+ * discards the block: the caller keeps calling after a `done` until `state.inclusionBlock` is
+ * null.
  */
 export function tickOnce(
     input: TickInput,

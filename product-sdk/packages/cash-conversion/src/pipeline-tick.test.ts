@@ -25,6 +25,7 @@ import {
     FundingPriceError,
     FundingShortfallError,
     FundingTrappedError,
+    NoPoolPriceError,
 } from "./errors.js";
 import {
     type Call,
@@ -1997,7 +1998,9 @@ describe("tickOnce", () => {
     it("fails the tick, with nothing sent, when the pool gives no price for what the deposit converts", async () => {
         const world = scriptedWorld({ noPool: true });
         world.state.nativeAh = FUND;
-        await expect(drive(world, 1)).rejects.toThrow(/no pool prices what the deposit converts/);
+        const error = await drive(world, 1).catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(NoPoolPriceError);
+        expect(error).toMatchObject({ message: "no pool prices what the deposit converts" });
         expect(world.state.txs).toEqual([]);
         expect(world.state.nativeAh).toBe(FUND);
     });
@@ -2825,9 +2828,9 @@ describe("tickOnce on the pool tier fed with an asset", () => {
         for (const noPool of ["asset", "cash"] as const) {
             const world = fundedAssetPool({ noPool });
             const state = freshTickState();
-            await expect(driveAsset(world, 1, state)).rejects.toThrow(
-                /no pool prices what the deposit converts/,
-            );
+            const error = await driveAsset(world, 1, state).catch((e: unknown) => e);
+            expect(error).toBeInstanceOf(NoPoolPriceError);
+            expect(error).toMatchObject({ message: "no pool prices what the deposit converts" });
             expect(world.state.txs).toEqual([]);
             expect(world.state.assetAh).toBe(ASSET_DEPOSIT);
             expect(state).toMatchObject({ attempts: 0, xcmSubmitted: false });
