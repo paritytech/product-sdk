@@ -1,40 +1,44 @@
 ---
 title: Quickstart
-description: Create an app, connect a wallet, and read storage in under 20 lines.
+description: Create an app, connect the wallet, read the chain, and sign a message.
 ---
 
 # Quickstart
 
-Create an app, connect the host wallet, and read from storage.
+This code runs in your product's page, loaded inside a host such as Polkadot Desktop, Polkadot Mobile or
+[dot.li](https://dot.li). Outside a host, `createApp` throws `HostUnavailableError`. To run app code without one, use
+the fakes described in [Testing](/getting-started/testing).
 
 ```ts filename="app.ts"
 import { createApp } from "@parity/product-sdk";
+import { getChainAPI } from "@parity/product-sdk/chain";
 
-const app = await createApp({
-  logLevel: "info",
-});
+const app = await createApp();
 
-// Connect to host-provided accounts.
+// The host's accounts. The list is empty when the user is not signed in.
 const { accounts } = await app.wallet.connect();
+const [account] = accounts;
+if (!account) throw new Error("Sign in to the host to continue.");
 
-console.log("Connected accounts:", accounts);
+// Read the account's balance on Asset Hub, on whichever network the host runs.
+const chain = await getChainAPI();
+const { data } = await chain.assetHub.query.System.Account.getValue(account.address);
+console.log("Free balance:", data.free);
 
-// Persist a value. Namespaced under the app name in host storage.
+// Sign a message with the account. The host asks the user to approve it.
+const signature = await app.wallet.signMessage("Hello from my product");
+console.log("Signature:", signature);
+
+// Keep a value between visits, stored by the host for this product.
 await app.localStorage.set("lastVisit", new Date().toISOString());
+console.log("Last visit:", await app.localStorage.get("lastVisit"));
 
-const lastVisit = await app.localStorage.get("lastVisit");
-console.log("Last visit:", lastVisit);
+chain.destroy();
 ```
-
-Configuration is optional: `await createApp()` uses the defaults. Wallet accounts
-use the full product ID supplied by the host. The app name and local-storage
-prefix omit its final domain suffix: `my-app.dot` uses `my-app`, preserving
-existing storage under that name. `app.getAppInfo().name` reports the app name.
-Local development IDs such as `localhost:3000` stay unchanged.
-
-The `name` option is deprecated, ignored, and emits a warning when supplied.
 
 ## What to read next
 
-- [`createApp` reference](/api/sdk/#create-app): full parameter and return documentation
-- [API Reference](/api): every exported class, function, and type across all packages
+- [Testing](/getting-started/testing): run app code with no host, chain or wallet
+- [Transactions](/api/tx): build, sign and submit a transaction, and watch it to finalization
+- [`createApp` reference](/api/sdk/#create-app): every option and what the returned app holds
+- [API Reference](/api): every exported class, function and type across all packages
