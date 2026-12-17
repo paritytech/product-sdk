@@ -13,12 +13,13 @@ import {
     type PsmReads,
     type RouteQuery,
     chooseRoute,
-    depositAssetOf,
+    encodeRoute,
     isAssetPoolRoute,
     mintHeadroom,
     mintingOpen,
     readRedeemCapacity,
     recordedRoute,
+    routeAsset,
     withMargin,
     wholeCash,
 } from "./route.js";
@@ -44,7 +45,7 @@ const POOL: ConversionRoute = { tier: "pool" };
 const PSM_AT_DEFAULT_FEE: ConversionRoute = { tier: "psm", external: USDT, feeRate: 5_000 };
 const POOL_FED_USDT: ConversionRoute = { tier: "pool", external: USDT };
 const POOL_FED_USDC: ConversionRoute = { tier: "pool", external: USDC };
-const DOTUSD: ConversionRoute = { tier: "dotusd" };
+const DIRECT: ConversionRoute = { tier: "direct" };
 
 type Status = "AllEnabled" | "MintingDisabled" | "AllDisabled";
 type Approval = { status: { type: Status }; decimals: number } | undefined;
@@ -140,15 +141,15 @@ function scriptedPsm(overrides: Partial<PsmWorld> = {}) {
 
 const BEST = { at: "best" };
 
-const mint = (internalAmount: bigint, deposit = USDT): RouteQuery => ({
+const mint = (internalAmount: bigint, asset = USDT): RouteQuery => ({
     direction: "mint",
     internalAmount,
-    deposit,
+    asset,
 });
 const redeem = (internalAmount: bigint): RouteQuery => ({
     direction: "redeem",
     internalAmount,
-    deposit: USDT,
+    asset: USDT,
 });
 const choose = (api: PsmReads, query: RouteQuery) =>
     chooseRoute(api, NETWORK, query).then(unwrapOk);
@@ -321,6 +322,29 @@ describe("chooseRoute", () => {
         expect(await choose(even, redeem(CASH))).toEqual(PSM_AT_DEFAULT_FEE);
     });
 
+    it("takes the caller's margin in place of the default, either part of it", async () => {
+        // 50 CASH needs 55 of headroom by default, and 52.5 at five percent.
+        const tight = scriptedPsm({ debts: [47n * CASH] }).api;
+        expect(await choose(tight, mint(50n * CASH))).toEqual(POOL_FED_USDT);
+        expect(await choose(tight, { ...mint(50n * CASH), marginBps: 500n })).toEqual(
+            PSM_AT_DEFAULT_FEE,
+        );
+        // A redeem of 1 CASH needs 21 of debt by default, and 1 with no margin and no floor.
+        const oneLeft = scriptedPsm({ debts: [CASH] }).api;
+        expect(await choose(oneLeft, redeem(CASH))).toEqual(POOL_FED_USDT);
+        expect(await choose(oneLeft, { ...redeem(CASH), marginBps: 0n, marginFloor: 0n })).toEqual(
+            PSM_AT_DEFAULT_FEE,
+        );
+        // A floor of the caller's binds as the default one does: 1 CASH over a floor of 5 needs 6.
+        const floored = { ...redeem(CASH), marginFloor: 5n * CASH };
+        expect(await choose(scriptedPsm({ debts: [6n * CASH] }).api, floored)).toEqual(
+            PSM_AT_DEFAULT_FEE,
+        );
+        expect(await choose(scriptedPsm({ debts: [6n * CASH - 1n] }).api, floored)).toEqual(
+            POOL_FED_USDT,
+        );
+    });
+
     it("check 4: below the instance's minimum swap is the pool, whatever the headroom", async () => {
         expect(await choose(scriptedPsm().api, mint(CASH - 1n))).toEqual(POOL_FED_USDT);
         expect(await choose(scriptedPsm().api, mint(CASH))).toEqual(PSM_AT_DEFAULT_FEE);
@@ -342,10 +366,10 @@ describe("chooseRoute", () => {
         expect(await choose(redeemable, redeem(CASH))).toEqual(POOL_FED_USDT);
     });
 
-    it("the native and the underlying need no PSM read: the pool and the dotUSD tier", async () => {
+    it("the native and the underlying need no PSM read: the pool and the direct tier", async () => {
         const { api, reads } = scriptedPsm();
         expect(await choose(api, mint(50n * CASH, NATIVE))).toEqual(POOL);
-        expect(await choose(api, mint(50n * CASH, INTERNAL))).toEqual(DOTUSD);
+        expect(await choose(api, mint(50n * CASH, INTERNAL))).toEqual(DIRECT);
         expect(reads).toEqual([]);
     });
 
@@ -388,16 +412,16 @@ describe("readRedeemCapacity and mintingOpen", () => {
     });
 });
 
-describe("depositAssetOf and isAssetPoolRoute", () => {
-    it("is the native for a bare pool route, the external for either fed tier, the underlying for dotUSD", () => {
-        expect(depositAssetOf(POOL, NETWORK)).toEqual(NATIVE);
-        expect(depositAssetOf(POOL_FED_USDC, NETWORK)).toEqual(USDC);
-        expect(depositAssetOf(PSM_AT_DEFAULT_FEE, NETWORK)).toEqual(USDT);
-        expect(depositAssetOf(DOTUSD, NETWORK)).toEqual(INTERNAL);
+describe("routeAsset and isAssetPoolRoute", () => {
+    it("is the native for a bare pool route, the external for either fed tier, the underlying for the direct tier", () => {
+        expect(routeAsset(POOL, NETWORK)).toEqual(NATIVE);
+        expect(routeAsset(POOL_FED_USDC, NETWORK)).toEqual(USDC);
+        expect(routeAsset(PSM_AT_DEFAULT_FEE, NETWORK)).toEqual(USDT);
+        expect(routeAsset(DIRECT, NETWORK)).toEqual(INTERNAL);
         expect(isAssetPoolRoute(POOL)).toBe(false);
         expect(isAssetPoolRoute(POOL_FED_USDC)).toBe(true);
         expect(isAssetPoolRoute(PSM_AT_DEFAULT_FEE)).toBe(false);
-        expect(isAssetPoolRoute(DOTUSD)).toBe(false);
+        expect(isAssetPoolRoute(DIRECT)).toBe(false);
     });
 });
 
@@ -405,14 +429,15 @@ describe("withMargin and mintHeadroom", () => {
     it("adds ten percent, never less than the floor", () => {
         const mintFloor = wholeCash(1n, 6);
         const redeemFloor = wholeCash(20n, 6);
-        expect(withMargin(100n * CASH, mintFloor)).toBe(110n * CASH);
-        expect(withMargin(10n * CASH, mintFloor)).toBe(11n * CASH); // exactly the floor
-        expect(withMargin(CASH, mintFloor)).toBe(2n * CASH);
-        expect(withMargin(0n, mintFloor)).toBe(CASH);
+        const tenPercent = 1_000n;
+        expect(withMargin(100n * CASH, tenPercent, mintFloor)).toBe(110n * CASH);
+        expect(withMargin(10n * CASH, tenPercent, mintFloor)).toBe(11n * CASH); // exactly the floor
+        expect(withMargin(CASH, tenPercent, mintFloor)).toBe(2n * CASH);
+        expect(withMargin(0n, tenPercent, mintFloor)).toBe(CASH);
         // The redeem's floor is twenty CASH, and ten percent still wins past two hundred.
-        expect(withMargin(CASH, redeemFloor)).toBe(21n * CASH);
-        expect(withMargin(200n * CASH, redeemFloor)).toBe(220n * CASH);
-        expect(withMargin(300n * CASH, redeemFloor)).toBe(330n * CASH);
+        expect(withMargin(CASH, tenPercent, redeemFloor)).toBe(21n * CASH);
+        expect(withMargin(200n * CASH, tenPercent, redeemFloor)).toBe(220n * CASH);
+        expect(withMargin(300n * CASH, tenPercent, redeemFloor)).toBe(330n * CASH);
     });
 
     it("takes the smaller of the aggregate and the normalised own headroom, floored at zero", () => {
@@ -438,12 +463,12 @@ describe("recordedRoute", () => {
         expect(unwrapOk(recordedRoute({ tier: "pool", external: null }))).toEqual(POOL);
         expect(unwrapOk(recordedRoute({ tier: "pool", external: NATIVE }))).toEqual(POOL);
         expect(unwrapOk(recordedRoute({ tier: "pool", external: USDC }))).toEqual(POOL_FED_USDC);
-        expect(unwrapOk(recordedRoute({ tier: "dotusd" }))).toEqual(DOTUSD);
+        expect(unwrapOk(recordedRoute({ tier: "direct" }))).toEqual(DIRECT);
     });
 
     it("hands out routes nobody can change under another caller", () => {
         expect(Object.isFrozen(unwrapOk(recordedRoute({ tier: "pool" })))).toBe(true);
-        expect(Object.isFrozen(unwrapOk(recordedRoute({ tier: "dotusd" })))).toBe(true);
+        expect(Object.isFrozen(unwrapOk(recordedRoute({ tier: "direct" })))).toBe(true);
     });
 
     it("refuses a record it would have to guess about, naming what it saw", () => {
@@ -476,5 +501,97 @@ describe("recordedRoute", () => {
         expect(pool({ parents: 0, interior: { type: "X1", value: null } }).ok).toBe(false);
         expect(pool({ parents: 1, interior: { type: "Here" } }).ok).toBe(true);
         expect(pool(USDT).ok).toBe(true);
+    });
+
+    it("refuses a route saved with a replacer that flattens its bigints", () => {
+        // Such a location would pass for one and then equal no live location, so it stops here.
+        const flattened = (flatten: (value: bigint) => unknown) =>
+            JSON.parse(
+                JSON.stringify(PSM_AT_DEFAULT_FEE, (_key, value: unknown) =>
+                    typeof value === "bigint" ? flatten(value) : value,
+                ),
+            );
+        expect(unwrapErr(recordedRoute(flattened(String))).message).toMatch(
+            /external asset location: .*"type":"GeneralIndex","value":"1984"/,
+        );
+        expect(recordedRoute(flattened(Number)).ok).toBe(false);
+    });
+
+    it("wants a bigint in each place a location holds one", () => {
+        const pool = (junction: unknown) =>
+            recordedRoute({
+                tier: "pool",
+                external: { parents: 0, interior: { type: "X1", value: junction } },
+            });
+        const consensus = (network: unknown) => pool({ type: "GlobalConsensus", value: network });
+        expect(pool({ type: "GeneralIndex", value: 7n }).ok).toBe(true);
+        expect(pool({ type: "GeneralIndex", value: 7 }).ok).toBe(false);
+        expect(pool({ type: "GeneralIndex", value: "7" }).ok).toBe(false);
+        // A tag holding anything but digits, or anything beside them, stands for no bigint.
+        expect(pool({ type: "GeneralIndex", value: { $bigint: "0x7" } }).ok).toBe(false);
+        expect(pool({ type: "GeneralIndex", value: { $bigint: "7", more: 1 } }).ok).toBe(false);
+        expect(pool({ type: "AccountIndex64", value: { index: 7n } }).ok).toBe(true);
+        expect(pool({ type: "AccountIndex64", value: { index: "7" } }).ok).toBe(false);
+        expect(consensus({ type: "Ethereum", value: { chain_id: 1n } }).ok).toBe(true);
+        expect(consensus({ type: "Ethereum", value: { chain_id: "1" } }).ok).toBe(false);
+        const fork = (block_number: unknown) =>
+            consensus({ type: "ByFork", value: { block_number, block_hash: "0x00" } });
+        expect(fork(9n).ok).toBe(true);
+        expect(fork(9).ok).toBe(false);
+    });
+});
+
+describe("encodeRoute", () => {
+    // An asset off Asset Hub: a bigint inside a network id, and a field left undefined.
+    const WETH: Location = {
+        parents: 2,
+        interior: {
+            type: "X2",
+            value: [
+                { type: "GlobalConsensus", value: { type: "Ethereum", value: { chain_id: 1n } } },
+                {
+                    type: "AccountKey20",
+                    value: {
+                        network: undefined,
+                        key: "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+                    },
+                },
+            ],
+        },
+    };
+    const POOL_FED_WETH: ConversionRoute = { tier: "pool", external: WETH };
+
+    it("writes a route JSON takes, and recordedRoute reads the same route back", () => {
+        // A live route holds bigints, which JSON refuses: a caller that saves text needs this.
+        expect(() => JSON.stringify(PSM_AT_DEFAULT_FEE)).toThrow();
+        for (const route of [POOL, DIRECT, PSM_AT_DEFAULT_FEE, POOL_FED_USDC, POOL_FED_WETH]) {
+            const saved: unknown = JSON.parse(JSON.stringify(encodeRoute(route)));
+            expect(unwrapOk(recordedRoute(saved))).toEqual(route);
+        }
+    });
+
+    it("gives back locations that still equal the live ones", () => {
+        for (const route of [PSM_AT_DEFAULT_FEE, POOL_FED_WETH]) {
+            const saved: unknown = JSON.parse(JSON.stringify(encodeRoute(route)));
+            const back = routeAsset(unwrapOk(recordedRoute(saved)), NETWORK);
+            expect(sameLocation(back, routeAsset(route, NETWORK))).toBe(true);
+        }
+    });
+
+    it("writes each bigint as its digits under $bigint, and nothing else differently", () => {
+        expect(encodeRoute(PSM_AT_DEFAULT_FEE)).toEqual({
+            tier: "psm",
+            external: {
+                parents: 0,
+                interior: {
+                    type: "X2",
+                    value: [
+                        { type: "PalletInstance", value: 50 },
+                        { type: "GeneralIndex", value: { $bigint: "1984" } },
+                    ],
+                },
+            },
+            feeRate: 5_000,
+        });
     });
 });

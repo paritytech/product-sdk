@@ -1,10 +1,12 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
-// The chain interfaces the reads take are a subset of what the generated descriptors expose, and
-// the package's own `Location` is the same type as the generated one. This file is type-checked
-// and never run: each line below fails `tsc` when a regenerated descriptor no longer has an entry
-// a read uses, types it differently, or spells a location differently. Vitest skips it, since it
-// is not a test file, and the build never imports it.
+// The chain interfaces the reads take are a subset of what the generated descriptors expose, the
+// package's own `Location` is the same type as the generated one, and the `Descriptor` of
+// `@parity/trinity-stack` has what `conversionNetwork` reads. This file is type-checked and never
+// run: each line below fails `tsc` when a regenerated descriptor no longer has an entry a read
+// uses, types it differently, or spells a location differently, or when a stack descriptor loses
+// a field `conversionNetwork` reads. Vitest skips it, since it is not a test file, and the build
+// never imports it.
 //
 // The negative control at the end keeps the guard honest. The descriptor types collapse to `any`
 // when they do not fully resolve, which they do not under NodeNext module resolution, and then
@@ -14,11 +16,13 @@
 import type { paseo_asset_hub } from "@parity/product-sdk-descriptors/paseo-asset-hub";
 import type { paseo_individuality } from "@parity/product-sdk-descriptors/paseo-individuality";
 import type { polkadot_asset_hub } from "@parity/product-sdk-descriptors/polkadot-asset-hub";
+import type { Descriptor } from "@parity/trinity-stack";
 import type { TypedApi, getTypedCodecs } from "polkadot-api";
 import type { AssetHubAssetReads, AssetHubFeeQuotes, Location } from "./asset.js";
 import type { AssetHubProgramApi, Call, PeopleProgramApi, PsmMintArgs } from "./funding-program.js";
 import type { PeopleBalanceReads } from "./people.js";
 import type { PsmReads } from "./route.js";
+import type { StackDescriptor } from "./stack.js";
 import type { PeopleCodecs, PeopleTrapReads } from "./trap.js";
 
 type AssetHubApi = AssetHubAssetReads & AssetHubFeeQuotes;
@@ -50,6 +54,12 @@ export const toBatchCall: Parameters<
     PaseoAssetHub["tx"]["Utility"]["batch_all"]
 >[0]["calls"][number] = {} as Call;
 export const toMint: Parameters<PaseoAssetHub["tx"]["Psm"]["mint"]>[0] = {} as PsmMintArgs;
+
+// A descriptor read with `@parity/trinity-stack` passes as the one `conversionNetwork` reads. The
+// second line is this check's own negative control: a descriptor without its chains must not.
+export const fromTrinityStack: StackDescriptor = {} as Descriptor;
+// @ts-expect-error a stack descriptor names its chains
+export const withoutChains: StackDescriptor = {} as Omit<Descriptor, "chains">;
 
 // @ts-expect-error Asset Hub keys pallet-assets by u32, People by location
 people({} as PaseoAssetHub);

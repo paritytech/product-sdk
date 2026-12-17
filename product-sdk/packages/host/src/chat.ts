@@ -193,10 +193,9 @@ function adaptChatManager(client: TrUApiClient): ChatManager {
             const key = JSON.stringify([
                 roomIdSource,
                 name,
-                icon,
+                icon ?? null,
                 config.productSource,
                 config.reactionDetails,
-                config.reportSeen,
             ]);
             const cached = rooms.get(key);
             if (cached) return cached;
@@ -323,15 +322,18 @@ if (import.meta.vitest) {
         const request: HostChatCreateRoomRequest = {
             roomIdSource: "lobby",
             name: "Lobby",
-            icon: "",
-            config: { productSource: false, reactionDetails: false, reportSeen: false },
+            icon: { tag: "Bulletin", value: "bafkreiicon" },
+            config: { productSource: false, reactionDetails: false },
         };
 
         expect(await manager.registerRoom(request)).toEqual({ status: "New", roomId: "0xabc" });
         await manager.registerRoom({ ...request });
         expect(createRoom).toHaveBeenCalledTimes(1);
 
-        await manager.registerRoom({ ...request, config: { ...request.config, reportSeen: true } });
+        await manager.registerRoom({
+            ...request,
+            config: { ...request.config, reactionDetails: true },
+        });
         expect(createRoom).toHaveBeenCalledTimes(2);
     });
 

@@ -3,9 +3,9 @@
 /**
  * Errors raised by `@parity/product-sdk-cash-conversion`.
  *
- * A chain read that can fail returns a `Result`, so these arrive on the `err` channel rather than
- * as throws. The sizing and ordering helpers that read nothing throw a `CashConversionError` for an
- * argument no caller should pass. Narrow with `isErrorOf(e, NoCashTransferError)` from
+ * The functions that read a chain, a stack descriptor or a saved route return a `Result`, so
+ * these arrive on the `err` channel rather than as throws. The pure helpers return plain values
+ * and throw on input they cannot read. Narrow with `isErrorOf(e, NoCashTransferError)` from
  * `@parity/result`, or recognise any SDK error with `isSdkError(e)` from
  * `@parity/product-sdk-errors`.
  */
@@ -26,7 +26,10 @@ export class CashConversionError extends Error implements SdkError {
     }
 }
 
-/** The stack descriptor lacks what a conversion needs: a chain, the payment asset or Coinage. */
+/**
+ * The stack descriptor is not one a conversion can run on: a chain, the payment asset or Coinage
+ * is missing, or a chain or the payment asset is there twice.
+ */
 export class StackDescriptorError extends CashConversionError {
     constructor(message: string, options?: ErrorOptions) {
         super(message, options);

@@ -94,6 +94,9 @@ describe("xcmErrorName", () => {
                 value: { error: { error: { type: "TooExpensive" } } },
             }),
         ).toBe("TooExpensive");
+        expect(
+            xcmErrorName({ type: "Incomplete", value: { error: { type: "NotHoldingFees" } } }),
+        ).toBe("NotHoldingFees");
         expect(xcmErrorName({ type: "Incomplete" })).toBe("Incomplete");
     });
 });

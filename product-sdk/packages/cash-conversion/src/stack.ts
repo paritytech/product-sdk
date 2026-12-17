@@ -65,10 +65,10 @@ export interface ConversionNetwork {
 }
 
 /**
- * The network facts of `descriptor`. Fails when it lacks an Asset Hub or People chain with a
- * parachain id, a payment asset in Asset Hub's pallet-assets, Coinage on People, or, on a
- * network other than Polkadot, Kusama and Paseo, a relay chain with a 32-byte genesis hash to
- * name it by.
+ * The network facts of `descriptor`. Fails unless it has exactly one Asset Hub chain and one
+ * People chain, each with a parachain id, a single payment asset, which is in Asset Hub's
+ * pallet-assets, Coinage on People, and, on a network other than Polkadot, Kusama and Paseo, a
+ * relay chain with a 32-byte genesis hash to name it by.
  */
 export function conversionNetwork(
     descriptor: StackDescriptor,
@@ -133,9 +133,12 @@ function chain(
     descriptor: StackDescriptor,
     role: "AssetHub" | "People",
 ): Result<ConversionChain, StackDescriptorError> {
-    const found = descriptor.chains.find((candidate) => candidate.role === role);
+    const [found, ...others] = descriptor.chains.filter((candidate) => candidate.role === role);
     if (found === undefined) {
         return err(new StackDescriptorError(`the stack has no ${role} chain`));
+    }
+    if (others.length > 0) {
+        return err(new StackDescriptorError(`the stack has more than one ${role} chain`));
     }
     if (found.paraId === undefined) {
         return err(new StackDescriptorError(`the stack's ${role} chain has no parachain id`));

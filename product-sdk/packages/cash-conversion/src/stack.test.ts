@@ -155,6 +155,11 @@ describe("conversionNetwork", () => {
             /no People chain/,
         ],
         [
+            "two People chains",
+            { ...POLKADOT, chains: [...POLKADOT.chains, { ...POLKADOT.chains[2], paraId: 2004 }] },
+            /more than one People chain/,
+        ],
+        [
             "an Asset Hub without a parachain id",
             {
                 ...POLKADOT,

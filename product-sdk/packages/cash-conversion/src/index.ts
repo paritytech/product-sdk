@@ -10,7 +10,7 @@
  * ```ts
  * import {
  *     assetHubLocal,
- *     canFund,
+ *     canConvert,
  *     conversionNetwork,
  *     readAssetFacts,
  * } from "@parity/product-sdk-cash-conversion";
@@ -18,7 +18,7 @@
  * const network = conversionNetwork(descriptor);
  * if (!network.ok) throw network.error;
  * const usdt = await readAssetFacts(client.assetHub, assetHubLocal(1984));
- * if (usdt.ok && canFund(usdt.value)) {
+ * if (usdt.ok && canConvert(usdt.value)) {
  *     console.log(`${usdt.value.symbol} can be converted into CASH`);
  * }
  * ```
@@ -39,7 +39,7 @@ export {
     NATIVE,
     assetHubLocal,
     assetHubLocalFromSibling,
-    canFund,
+    canConvert,
     isNative,
     localAssetId,
     priceNativeFeeIn,
@@ -69,31 +69,24 @@ export type {
 } from "./stack.js";
 
 export {
-    MINT_MARGIN_FLOOR_CASH,
-    REDEEM_MARGIN_FLOOR_CASH,
-    ROUTE_MARGIN_BPS,
     chooseRoute,
-    depositAssetOf,
+    encodeRoute,
     isAssetPoolRoute,
-    mintHeadroom,
     mintingOpen,
     readRedeemCapacity,
     recordedRoute,
-    wholeCash,
-    withMargin,
+    routeAsset,
 } from "./route.js";
 export type {
     AssetPoolRoute,
     ConversionRoute,
-    DotUsdRoute,
+    DirectRoute,
     PoolRoute,
     PsmReads,
     PsmRoute,
     RouteQuery,
+    SavedRoute,
 } from "./route.js";
-
-export { pickRoute } from "./route-pick.js";
-export type { RouteAnswer, RouteDecline, RoutePick } from "./route-pick.js";
 
 export {
     FEE_MARGIN_BPS,
@@ -156,15 +149,3 @@ export type { PeopleBalanceReads } from "./people.js";
 
 export { chooseCashTransfer } from "./cash-transfer.js";
 export type { CashTransfer, UnsafeApiSource } from "./cash-transfer.js";
-
-export {
-    creditedTo,
-    forwardedTo,
-    siblingOrigin,
-    signedOrigin,
-    trappedIn,
-    xcmErrorName,
-} from "./xcm-dry-run.js";
-
-export { describeDispatchError, psmRefusalKind } from "./dispatch-error.js";
-export type { PsmRefusalKind } from "./dispatch-error.js";
