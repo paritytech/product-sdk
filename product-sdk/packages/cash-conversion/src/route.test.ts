@@ -23,11 +23,11 @@ import {
     withMargin,
     wholeCash,
 } from "./route.js";
+import { peopleUnder } from "./stack.fixture.js";
 import { conversionNetwork } from "./stack.js";
 
 const NETWORK = unwrapOk(
-    conversionNetwork({
-        network: "paseo",
+    await conversionNetwork(peopleUnder(), {
         chains: [
             { role: "AssetHub", genesisHash: "0xa", paraId: 1500 },
             { role: "People", genesisHash: "0xb", paraId: 1502 },

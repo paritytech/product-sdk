@@ -22,6 +22,7 @@ import {
     receivedIn,
     withFeeMargin,
 } from "./funding-program.js";
+import { peopleUnder } from "./stack.fixture.js";
 import { conversionNetwork } from "./stack.js";
 
 type Instruction = { type: string; value: unknown };
@@ -29,8 +30,7 @@ type Fungible = { id: unknown; fun: { type: string; value: bigint } };
 type ExecuteArgs = { message: { value: Instruction[] }; max_weight: unknown };
 
 const NETWORK = unwrapOk(
-    conversionNetwork({
-        network: "paseo",
+    await conversionNetwork(peopleUnder(), {
         chains: [
             { role: "AssetHub", genesisHash: "0xa", paraId: 1500 },
             { role: "People", genesisHash: "0xb", paraId: 1502 },
@@ -135,7 +135,7 @@ describe("buildFundingProgram", () => {
 });
 
 describe("claimer", () => {
-    it("names the account under the network's relay, which is what a claim must match", () => {
+    it("names the account under the network People does, which is what a claim must match", () => {
         expect(claimer(BENEFICIARY_HEX, NETWORK)).toEqual({
             parents: 0,
             interior: {

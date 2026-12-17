@@ -40,7 +40,7 @@
  * paid in the asset, cushioned once with FEE_MARGIN_BPS, the unspent part refunded to an account
  * kept alive by its min_balance.
  *
- * The dotUSD tier has a fourth shape (`buildDotUsdFundingProgram`): the account holds the
+ * The direct tier has a fourth shape (`buildDirectFundingProgram`): the account holds the
  * underlying itself, so the program moves it to People with no exchange and no mint. Its fees
  * follow the PSM shape too.
  *
@@ -292,9 +292,9 @@ const accountBeneficiary = (beneficiaryHex: string) => ({
 });
 
 /**
- * A signed account as People and Asset Hub name it: under the network's relay. claim_assets looks
- * a trap up by the claimant's own origin, so a claimer under another network, or none, matches no
- * signed account, and only Root could recover the trap.
+ * A signed account as People names it: under the network its universal location starts with.
+ * claim_assets looks a trap up by the claimant's own origin, so a claimer under another network,
+ * or none, matches no signed account, and only Root could recover the trap.
  */
 export const claimer = (hex: string, network: ConversionNetwork) => ({
     parents: 0,
@@ -341,6 +341,12 @@ export function destinationEarmark(underlyingOut: bigint, remoteFeeBuffer: bigin
 type Landing = {
     /** Destination fee allowance in CASH. */
     remoteFeesCash: bigint;
+    /**
+     * The public key, as hex, of the account that signs the program on Asset Hub. The CASH lands
+     * on it on People, where the program names it the claimer of what a failed deposit leaves in
+     * the holding, and a program that refunds unspent fees refunds them to it on Asset Hub. It
+     * must be the signer's own key.
+     */
     beneficiaryHex: string;
     network: ConversionNetwork;
     /** How the CASH moves to People. */
@@ -510,13 +516,13 @@ export function buildAssetFundingProgram(
 }
 
 /**
- * The dotUSD tier's program: the deposited underlying, landed on the account's People address as
+ * The direct tier's program: the deposited underlying, landed on the account's People address as
  * it is, every Asset Hub fee paid in it from an allowance the program refunds. The PSM
  * shape without the mint before it: one asset in the holding and in the fees register alike, the
  * fees register filled first, so the transfer takes what the allowance leaves. The refund comes
  * after the transfer and lands in an account its min_balance keeps alive.
  */
-export function buildDotUsdFundingProgram(
+export function buildDirectFundingProgram(
     args: Landing & {
         /**
          * Underlying withdrawn into the holding: what is sent plus the fee allowance. The asset's
@@ -685,8 +691,9 @@ export function dryRunFundingProgram(args: {
      * caught here, the one outcome batch_all does not revert.
      */
     call?: Call;
-    /** The account: it signs the call and holds what it withdraws. */
+    /** The account's address: it signs the call and holds what it withdraws. */
     from: string;
+    /** The same account's public key, as hex. */
     beneficiaryHex: string;
     /** The least underlying that must reach the beneficiary. */
     mustLand: bigint;
@@ -904,7 +911,7 @@ export function estimateFundingProgramFees(args: {
 
 /**
  * Every cost of a program the account pays for in an asset other than the native, all in that
- * asset except the weighed dispatch. The PSM batch, the asset-fed pool program and the dotUSD
+ * asset except the weighed dispatch. The PSM batch, the asset-fed pool program and the direct
  * program share the shape: the same fee asset, the same refund, the same min_balance kept on the
  * account.
  */
@@ -1115,11 +1122,11 @@ export function estimateAssetProgramFees(args: {
 }
 
 /**
- * Every cost of the dotUSD tier's program, measured against the program itself: all in the
+ * Every cost of the direct tier's program, measured against the program itself: all in the
  * underlying, the dispatch in the native as well. Fails when the runtime declines a read, and with
  * `DepositBelowFeesError` when the deposit does not cover what is held back.
  */
-export function estimateDotUsdProgramFees(args: {
+export function estimateDirectProgramFees(args: {
     api: AssetHubProgramApi;
     network: ConversionNetwork;
     beneficiaryHex: string;
@@ -1143,7 +1150,7 @@ export function estimateDotUsdProgramFees(args: {
      */
     dryRunFrom?: string;
 }): Promise<Result<AssetLegFees, CashConversionError>> {
-    const what = "dotUSD program fee estimate";
+    const what = "direct program fee estimate";
     return attempt(async () => {
         const underlying = args.network.cash.location;
         const minBalance = await minBalanceOf(args.api, underlying, what);
@@ -1156,7 +1163,7 @@ export function estimateDotUsdProgramFees(args: {
                     `${what}: ${args.depositUnderlying} of the underlying does not cover the ${minBalance + feeAllowance} held back for fees`,
                 );
             }
-            return buildDotUsdFundingProgram({
+            return buildDirectFundingProgram({
                 withdrawUnderlying: withdraw,
                 payFeesUnderlying: feeAllowance,
                 remoteFeesCash: args.remoteFeesCash,

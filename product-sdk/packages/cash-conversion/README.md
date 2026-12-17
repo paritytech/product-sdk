@@ -30,7 +30,7 @@ const client = await createChainClient({
     chains: { assetHub: polkadot_asset_hub, people: polkadot_individuality },
 });
 
-const network = conversionNetwork(descriptor);
+const network = await conversionNetwork(client.people, descriptor);
 if (!network.ok) throw network.error;
 
 const usdt = await readAssetFacts(client.assetHub, assetHubLocal(1984));
@@ -52,9 +52,11 @@ a signed copy of each known stack, which the Trinity stacks section of its READM
 
 ## The network
 
-`conversionNetwork(descriptor)` returns what a conversion needs to know about the network: the
-Asset Hub and People chains by genesis hash and parachain id, the asset CASH is backed by as each
-of the two chains keys it, and the instance of Coinage on People.
+`conversionNetwork(people, descriptor)` returns what a conversion needs to know about the network:
+the Asset Hub and People chains by genesis hash and parachain id, the asset CASH is backed by as
+each of the two chains keys it, the instance of Coinage on People, and the network People names an
+account under. The descriptor gives all but the last, which is read from People's
+`PolkadotXcm.UniversalLocation`: a claim of trapped CASH must name the account as People does.
 
 ## Assets
 
@@ -119,6 +121,41 @@ Asset Hub and People as a `"teleport"` or as a `"reserve"` transfer from Asset H
 chains' papi clients, not their typed APIs. Asset Hub must answer. When People cannot, nothing on
 People backs the result, and a dry run of the transfer there is what confirms it.
 
+## Programs
+
+A program is the XCM an account submits on Asset Hub with `PolkadotXcm.execute` to land CASH on
+its own People address. Each route has one, with an estimator that measures its fees against the
+program itself:
+
+| Route | Builder | Fee estimator |
+| --- | --- | --- |
+| Pool, fed with the native | `buildFundingProgram` | `estimateFundingProgramFees` |
+| Pool, fed with another asset | `buildAssetFundingProgram` | `estimateAssetProgramFees` |
+| PSM | `buildPsmBatch`: the mint, then `buildPsmFundingProgram`, in one `Utility.batch_all` | `estimatePsmBatchFees` |
+| Direct | `buildDirectFundingProgram` | `estimateDirectProgramFees` |
+
+`sizePsmMint` sizes the mint that pays out a wanted amount of CASH: `psmGrossFor` gives what the
+PSM must take in, and `psmMintOut` what it pays out for that. `estimateDestinationFeeCash` measures
+what People charges for the program it receives, with a margin on top, and `destinationEarmark`
+gives the allowance a program carries for it, its `remoteFeesCash`. `priceDispatchFee` prices a
+transaction's dispatch fee in an asset.
+
+`dryRunFundingProgram` and `dryRunPsmBatch` run a program on both chains without submitting it.
+They refuse one that a chain rejects, that would trap assets, or that would land less than
+`mustLand`.
+
+One account does all of it. It signs on Asset Hub, the CASH lands on it on People, and a program
+that refunds unspent fees refunds them to it on Asset Hub. `beneficiaryHex` is that account's
+public key, and `from` in the dry runs is its address.
+
+## Traps
+
+When the deposit on People fails, the CASH stays in a trap there under the account's own claim,
+and `PolkadotXcm.claim_assets` signed by the account takes it back. `findTrap` looks for that
+trap: `sent` is the CASH the program sent and `span` how far from it to look, each way, since
+People may have charged a fee before the failure. Each call reads People's whole
+`PolkadotXcm.AssetTraps` map, which holds every unclaimed trap on the chain.
+
 ## Balances on People
 
 `peopleNativeBalance(people, address)` reads an account's free native balance, and
@@ -140,6 +177,8 @@ and throw on input they cannot read, such as an asset id that is not a whole num
 | --- | --- |
 | `StackDescriptorError` | `conversionNetwork`: the descriptor does not have exactly one Asset Hub chain and one People chain with parachain ids, a single payment asset in Asset Hub's pallet-assets, and Coinage on People |
 | `NoCashTransferError` | `chooseCashTransfer`: the runtimes trust neither a teleport nor a reserve transfer of CASH |
-| `CashConversionError` | Any other failure: a chain read that did not answer, kept as its `cause`, or a saved route `recordedRoute` refuses. The base class of the two above |
+| `DepositBelowFeesError` | A fee estimator: the deposit does not cover what the program keeps back for its own fees |
+| `ProgramRejectedError` | A dry run: Asset Hub rejects the call. Its `dispatchError` is the chain's own |
+| `CashConversionError` | Any other failure: a chain read that did not answer, kept as its `cause`, a People that names no network, a saved route `recordedRoute` refuses, or a program a dry run refuses. The base class of the four above |
 
-All three pass `isSdkError` from `@parity/product-sdk-errors`.
+All five pass `isSdkError` from `@parity/product-sdk-errors`.

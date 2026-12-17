@@ -4,8 +4,8 @@
  * @parity/product-sdk-cash-conversion — an asset on Asset Hub becoming CASH on People, and back.
  *
  * The package hard-codes no network and no asset. It reads the network from a Trinity stack
- * descriptor, takes the chains as typed APIs the caller connected through the host, and asks
- * Asset Hub whether a given asset can be received and converted.
+ * descriptor and from People, takes the chains as typed APIs the caller connected through the
+ * host, and asks Asset Hub whether a given asset can be received and converted.
  *
  * ```ts
  * import {
@@ -15,7 +15,7 @@
  *     readAssetFacts,
  * } from "@parity/product-sdk-cash-conversion";
  *
- * const network = conversionNetwork(descriptor);
+ * const network = await conversionNetwork(client.people, descriptor);
  * if (!network.ok) throw network.error;
  * const usdt = await readAssetFacts(client.assetHub, assetHubLocal(1984));
  * if (usdt.ok && canConvert(usdt.value)) {
@@ -63,6 +63,7 @@ export { conversionNetwork } from "./stack.js";
 export type {
     ConversionChain,
     ConversionNetwork,
+    PeopleNetworkReads,
     StackAsset,
     StackChain,
     StackDescriptor,
@@ -92,24 +93,16 @@ export {
     FEE_MARGIN_BPS,
     FUNDING_PROGRAM_MAX_WEIGHT,
     buildAssetFundingProgram,
-    buildDotUsdFundingProgram,
+    buildDirectFundingProgram,
     buildFundingProgram,
     buildPsmFundingProgram,
-    claimer,
     destinationEarmark,
     dryRunFundingProgram,
     estimateAssetProgramFees,
     estimateDestinationFeeCash,
-    estimateDotUsdProgramFees,
+    estimateDirectProgramFees,
     estimateFundingProgramFees,
-    extractFungibleAmount,
-    forwardedProgramStandIn,
-    peopleDest,
     priceDispatchFee,
-    realForwardedProgram,
-    receivedIn,
-    sortedAssets,
-    withFeeMargin,
 } from "./funding-program.js";
 export type {
     AssetHubProgramApi,
@@ -130,18 +123,16 @@ export type {
 } from "./funding-program.js";
 
 export {
-    PERMILL,
     buildPsmBatch,
     dryRunPsmBatch,
     estimatePsmBatchFees,
-    permillMulCeil,
     psmGrossFor,
     psmMintOut,
     sizePsmMint,
 } from "./psm-batch.js";
 export type { PsmBatch, PsmBatchArgs } from "./psm-batch.js";
 
-export { TRAP_SCAN_MAX, findTrap, trapKey, trapScanSpan, trappedCash } from "./trap.js";
+export { findTrap } from "./trap.js";
 export type { PeopleCodecs, PeopleTrapReads, Trap } from "./trap.js";
 
 export { peopleAssetBalance, peopleNativeBalance } from "./people.js";

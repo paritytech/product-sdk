@@ -7,14 +7,14 @@ import { isErrorOf, unwrapErr, unwrapOk } from "@parity/result";
 import { describe, expect, it } from "vitest";
 import { type UnsafeApiSource, chooseCashTransfer } from "./cash-transfer.js";
 import { CashConversionError, NoCashTransferError } from "./errors.js";
+import { peopleUnder } from "./stack.fixture.js";
 import { conversionNetwork } from "./stack.js";
 
 const TRUSTED_QUERY_API = ["0x2609be83ac4468dc", 1];
 const OTHER_API = ["0xdd718d5cc53262d4", 1];
 
 const NETWORK = unwrapOk(
-    conversionNetwork({
-        network: "paseo",
+    await conversionNetwork(peopleUnder(), {
         chains: [
             { role: "AssetHub", genesisHash: "0xa", paraId: 1000 },
             { role: "People", genesisHash: "0xb", paraId: 1004 },

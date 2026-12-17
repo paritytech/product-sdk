@@ -117,6 +117,10 @@ export interface PsmBatchArgs {
     feeAllowanceExternal: bigint;
     /** Destination fee allowance in CASH. */
     remoteFeesCash: bigint;
+    /**
+     * The public key, as hex, of the account that signs the batch. The CASH lands on it on People,
+     * and the unspent allowance comes back to it on Asset Hub. It must be the signer's own key.
+     */
     beneficiaryHex: string;
     /** How the CASH moves to People. */
     transfer: CashTransfer;
@@ -289,8 +293,9 @@ export function dryRunPsmBatch(args: {
     peopleApi: PeopleProgramApi;
     network: ConversionNetwork;
     batch: PsmBatch;
-    /** The account: it signs the batch and holds the external. */
+    /** The account's address: it signs the batch and holds the external. */
     from: string;
+    /** The same account's public key, as hex. */
     beneficiaryHex: string;
     /** The least CASH that must reach the beneficiary. */
     mustLand: bigint;
