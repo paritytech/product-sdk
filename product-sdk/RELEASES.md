@@ -179,7 +179,7 @@ A rerun after npm_publish_automation failed publishes only the versions npm stil
 
 ## The GitHub release
 
-The release run's last job calls `product-sdk-github-release.yml` once the publish job succeeds. When the run tagged an `@parity/product-sdk` version, it waits for npm to have every version tagged at that commit, then creates the GitHub release `v<version>` on the umbrella tag. Its notes are each package's new `CHANGELOG.md` entries, every changeset once under the first package that lists it with a link to its PR, and a "Versions in this release" table. The umbrella comes last, so it shows only the changes no constituent already lists.
+When the release run tags an `@parity/product-sdk` version, the publish job's last step starts `product-sdk-github-release.yml` with that version. It's a separate run, because npm_publish_automation refuses a release run while one of its jobs waits for a runner. It waits for npm to have every version tagged at that commit, then creates the GitHub release `v<version>` on the umbrella tag. Its notes are each package's new `CHANGELOG.md` entries, every changeset once under the first package that lists it with a link to its PR, and a "Versions in this release" table. The umbrella comes last, so it shows only the changes no constituent already lists.
 
 If npm doesn't have the versions after 30 minutes, the run fails without creating the release. Once they're published, run "product-sdk: GitHub release" from the Actions tab with the umbrella version. A version that already has a GitHub release is skipped, so a rerun is harmless. To change the notes, edit the release on GitHub.
 
