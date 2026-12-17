@@ -169,12 +169,18 @@ export interface AssetFacts {
     minBalance: bigint;
     /** Whether an account holding nothing else may hold it, so an empty account can receive it. */
     sufficient: boolean;
-    /** Whether a pool with the native exists, which paying fees in it and converting it need. */
+    /**
+     * Whether a pool with the native exists, which paying fees in it and converting it need. A
+     * pool that exists may hold too little for an amount: only its quote says.
+     */
     hasNativePool: boolean;
 }
 
-/** Whether the asset can be converted: an empty account can receive it, and a pool prices it. */
-export const canFund = (facts: AssetFacts): boolean => facts.sufficient && facts.hasNativePool;
+/**
+ * Whether the asset can be converted: an empty account can receive it, and a pool prices it.
+ * Whether a given amount converts is for the pool's quote to say.
+ */
+export const canConvert = (facts: AssetFacts): boolean => facts.sufficient && facts.hasNativePool;
 
 /**
  * The facts about `location` on Asset Hub, read from pallet-assets or pallet-foreign-assets as

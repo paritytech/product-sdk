@@ -513,6 +513,9 @@ importers:
       '@parity/product-sdk-descriptors':
         specifier: workspace:*
         version: link:../descriptors
+      '@parity/trinity-stack':
+        specifier: 'catalog:'
+        version: 0.4.0
       tsup:
         specifier: 'catalog:'
         version: 8.5.1(postcss@8.5.15)(typescript@5.9.3)

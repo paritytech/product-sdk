@@ -27,6 +27,7 @@
     },
     "devDependencies": {
         "@parity/product-sdk-descriptors": "workspace:*",
+        "@parity/trinity-stack": "catalog:",
         "tsup": "catalog:",
         "typescript": "catalog:",
         "vitest": "catalog:"

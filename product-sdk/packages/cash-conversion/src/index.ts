@@ -8,12 +8,17 @@
  * Asset Hub whether a given asset can be received and converted.
  *
  * ```ts
- * import { canFund, conversionNetwork, readAssetFacts } from "@parity/product-sdk-cash-conversion";
+ * import {
+ *     assetHubLocal,
+ *     canConvert,
+ *     conversionNetwork,
+ *     readAssetFacts,
+ * } from "@parity/product-sdk-cash-conversion";
  *
  * const network = conversionNetwork(descriptor);
  * if (!network.ok) throw network.error;
  * const usdt = await readAssetFacts(client.assetHub, assetHubLocal(1984));
- * if (usdt.ok && canFund(usdt.value)) {
+ * if (usdt.ok && canConvert(usdt.value)) {
  *     console.log(`${usdt.value.symbol} can be converted into CASH`);
  * }
  * ```
@@ -28,7 +33,7 @@ export {
     NATIVE,
     assetHubLocal,
     assetHubLocalFromSibling,
-    canFund,
+    canConvert,
     isNative,
     localAssetId,
     priceNativeFeeIn,
@@ -39,7 +44,10 @@ export type {
     AssetHubAssetReads,
     AssetHubFeeQuotes,
     FeeQuoteOptions,
+    Junction,
+    Junctions,
     Location,
+    NetworkId,
     ReadOptions,
 } from "./asset.js";
 
@@ -57,15 +65,3 @@ export type { PeopleBalanceReads } from "./people.js";
 
 export { chooseCashTransfer } from "./cash-transfer.js";
 export type { CashTransfer, UnsafeApiSource } from "./cash-transfer.js";
-
-export {
-    creditedTo,
-    forwardedTo,
-    siblingOrigin,
-    signedOrigin,
-    trappedIn,
-    xcmErrorName,
-} from "./xcm-dry-run.js";
-
-export { describeDispatchError, psmRefusalKind } from "./dispatch-error.js";
-export type { PsmRefusalKind } from "./dispatch-error.js";
