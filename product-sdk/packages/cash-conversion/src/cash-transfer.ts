@@ -38,7 +38,9 @@ const chainApi = (client: UnsafeApiSource) => client.getUnsafeApi() as ChainApi;
 
 /**
  * Asset Hub must answer. Teleport when Asset Hub trusts it and People agrees or cannot answer;
- * reserve otherwise when People trusts Asset Hub as CASH's reserve or cannot answer.
+ * reserve otherwise when People trusts Asset Hub as CASH's reserve or cannot answer. When People
+ * cannot answer, nothing on People backs the result: a dry run of the transfer there is what
+ * confirms it.
  */
 export async function chooseCashTransfer(args: {
     assetHub: UnsafeApiSource;

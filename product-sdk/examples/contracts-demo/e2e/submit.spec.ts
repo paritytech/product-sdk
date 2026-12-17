@@ -35,6 +35,7 @@ test.describe("@parity/product-sdk-contracts via Host API — submit", () => {
     test("storeDailyReport tx lands in best block via host signing", async ({ testHost }) => {
         const frame = await waitForAppReady(testHost);
         await testHost.clearSigningLog();
+        await testHost.clearSentRpc();
 
         // Write under a fixed non-zero sentinel so this submit doesn't collide
         // with query.spec.ts's randomised shopKeys (see header for rationale).
@@ -51,10 +52,13 @@ test.describe("@parity/product-sdk-contracts via Host API — submit", () => {
             timeout: 90_000,
         });
 
-        // Exactly one extrinsic was signed — no duplicate submissions
-        const signingLog = await testHost.getSigningLog();
-        expect(signingLog).toHaveLength(1);
-        expect(signingLog[0].type).toBe("createTransaction");
+        // A product signs with its own account without a prompt (truapi 0.34), and the
+        // chain connection carries exactly one broadcast: no duplicate submission.
+        expect(await testHost.getSigningLog()).toEqual([]);
+        const broadcasts = (await testHost.getSentRpc()).filter(
+            (request) => JSON.parse(request).method === "transaction_v1_broadcast",
+        );
+        expect(broadcasts).toHaveLength(1);
 
         await expect(btn).toBeEnabled({ timeout: 10_000 });
     });

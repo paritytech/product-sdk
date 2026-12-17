@@ -99,6 +99,14 @@ describe("chooseCashTransfer", () => {
         ]);
     });
 
+    it("reserve transfers, unasked, when Asset Hub does not trust the teleport and People cannot answer", async () => {
+        const assetHub = chain({ answers: true, teleport: false });
+        const people = chain({ answers: false });
+        const transfer = await choose(assetHub.client, people.client);
+        expect(unwrapOk(transfer)).toBe("reserve");
+        expect(people.asked).toStrictEqual([]);
+    });
+
     it("reserve transfers when neither trusts the teleport and People takes Asset Hub as reserve", async () => {
         const people = chain({ answers: true, teleport: false, reserve: true });
         const transfer = await choose(
