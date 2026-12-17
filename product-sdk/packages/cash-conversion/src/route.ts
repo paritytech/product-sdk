@@ -3,7 +3,7 @@
 /**
  * Route selection: the conversion tier a deposit takes. The PSM (deliver an external it approves,
  * mint 1:1 minus the fee) is preferred; the AssetConversion pool is the fallback, fed with the
- * native it swaps once, fed with any other asset it swaps twice; the dotUSD tier moves the
+ * native it swaps once, fed with any other asset it swaps twice; the direct tier moves the
  * underlying itself with no conversion. The route is chosen once at quote time and the caller
  * saves it. The conversion consumes the saved route and never decides one, so a run resumed from
  * saved state cannot take a different tier than the one that was quoted, against an asset that
@@ -15,23 +15,25 @@ import { CashConversionError } from "./errors.js";
 import type { ConversionNetwork } from "./stack.js";
 
 /**
- * Headroom demanded above the amount before the PSM tier is chosen, in basis points. A margin on
- * the amount, not on the ceiling: the amount is what moves between quote and execution. The
- * pipeline converts everything the account holds and a deposit can come in above what was asked,
- * so the swap actually submitted can exceed the figure checked here by roughly this much.
+ * Headroom demanded above the amount before the PSM tier is chosen, in basis points, when the
+ * query gives none. A margin on the amount, not on the ceiling: the amount is what moves between
+ * quote and execution. The pipeline converts everything the account holds and a deposit can come
+ * in above what was asked, so the swap actually submitted can exceed the figure checked here by
+ * roughly this much.
  */
-export const ROUTE_MARGIN_BPS = 1_000n;
+const ROUTE_MARGIN_BPS = 1_000n;
 /**
- * The margin's floor on a mint, in whole CASH, so the tier is never chosen when the PSM is within
- * a hair of full however small the amount.
+ * The margin's floor on a mint when the query gives none, in whole CASH, so the tier is never
+ * chosen when the PSM is within a hair of full however small the amount.
  */
-export const MINT_MARGIN_FLOOR_CASH = 1n;
+const MINT_MARGIN_FLOOR_CASH = 1n;
 /**
- * The margin's floor on a redeem, in whole CASH. On a redeem the amount is fixed by the payment
- * and does not grow; what moves between the decision and the redeem is other users' redeems
- * draining `PsmDebt`, which is independent of our amount, so the cushion is absolute.
+ * The margin's floor on a redeem when the query gives none, in whole CASH. On a redeem the amount
+ * is fixed by the payment and does not grow; what moves between the decision and the redeem is
+ * other users' redeems draining `PsmDebt`, which is independent of our amount, so the cushion is
+ * absolute.
  */
-export const REDEEM_MARGIN_FLOOR_CASH = 20n;
+const REDEEM_MARGIN_FLOOR_CASH = 20n;
 
 /** The PSM tier: `external` is delivered and minted against, at the Permill `feeRate`. */
 export type PsmRoute = {
@@ -43,23 +45,23 @@ export type PsmRoute = {
 export type PoolRoute = { readonly tier: "pool"; readonly external?: Location };
 /** The pool tier fed with an asset other than the native. */
 export type AssetPoolRoute = { readonly tier: "pool"; readonly external: Location };
-/** The dotUSD tier: the underlying deposited as it is and sent to People with no conversion. */
-export type DotUsdRoute = { readonly tier: "dotusd" };
+/** The direct tier: the underlying deposited as it is and sent to People with no conversion. */
+export type DirectRoute = { readonly tier: "direct" };
 
 /**
  * The recorded decision, frozen once made. `feeRate` is the Permill the chain charged at quote
  * time; it is kept so the eventual call's `max_fee` is the rate that was quoted, and a
  * governance change in between fails the call instead of costing more.
  */
-export type ConversionRoute = PsmRoute | PoolRoute | DotUsdRoute;
+export type ConversionRoute = PsmRoute | PoolRoute | DirectRoute;
 
 /** Whether the route is the pool tier fed with an asset other than the native. */
 export const isAssetPoolRoute = (route: ConversionRoute): route is AssetPoolRoute =>
     route.tier === "pool" && route.external !== undefined;
 
-/** The asset the route asks to have delivered to the account on Asset Hub. */
-export function depositAssetOf(route: ConversionRoute, network: ConversionNetwork): Location {
-    if (route.tier === "dotusd") return network.cash.location;
+/** The route's asset on Asset Hub: the one deposited for a mint, the one paid out for a redeem. */
+export function routeAsset(route: ConversionRoute, network: ConversionNetwork): Location {
+    if (route.tier === "direct") return network.cash.location;
     return route.external ?? NATIVE;
 }
 
@@ -73,16 +75,28 @@ export interface RouteQuery {
     internalAmount: bigint;
     /**
      * The asset on Asset Hub: the one deposited for a mint, the one paid out for a redeem. The
-     * native takes the pool and the underlying the dotUSD tier, neither with a PSM read; anything
+     * native takes the pool and the underlying the direct tier, neither with a PSM read; anything
      * else takes the PSM when it is approved and can serve, the pool fed with that asset otherwise.
      */
-    deposit: Location;
+    asset: Location;
     /**
      * Internal units the caller's own in-flight PSM-tier redeems have yet to take, removed from
      * the capacity before a redeem is judged: the chain does not know of them until each one's XCM
      * lands, but they will drain the same debt. Unused in the mint direction.
      */
     reserved?: bigint;
+    /**
+     * The room the PSM must have above the amount before its tier is chosen, in basis points of
+     * the amount. Left out, it is 1,000: ten percent. A smaller margin lets the PSM be chosen
+     * with less room to spare, and when that room is gone by the time the swap is submitted the
+     * chain refuses it.
+     */
+    marginBps?: bigint;
+    /**
+     * The least that room may be, in the internal asset's base units. Left out, it is one whole
+     * CASH on a mint and twenty on a redeem.
+     */
+    marginFloor?: bigint;
 }
 
 type PsmInstance = { max_debt: bigint; min_swap_amount: bigint; internal_decimals: number };
@@ -144,11 +158,11 @@ export interface PsmReads {
 }
 
 const POOL: ConversionRoute = Object.freeze({ tier: "pool" });
-const DOTUSD: ConversionRoute = Object.freeze({ tier: "dotusd" });
+const DIRECT: ConversionRoute = Object.freeze({ tier: "direct" });
 
-/** The amount plus the margin the tier must clear: `ROUTE_MARGIN_BPS` of it, never less than `floor`. */
-export function withMargin(internalAmount: bigint, floor: bigint): bigint {
-    const margin = (internalAmount * ROUTE_MARGIN_BPS) / 10_000n;
+/** The amount plus the margin the tier must clear: `bps` of it, never less than `floor`. */
+export function withMargin(internalAmount: bigint, bps: bigint, floor: bigint): bigint {
+    const margin = (internalAmount * bps) / 10_000n;
     return internalAmount + (margin > floor ? margin : floor);
 }
 
@@ -226,7 +240,7 @@ async function eligiblePsmRoute(
     options: ReadOptions,
 ): Promise<PsmRoute | null> {
     const internal = network.cash.location;
-    const external = query.deposit;
+    const external = query.asset;
     const psm = api.query.Psm;
     const [instance, approval] = await Promise.all([
         psm.Psm.getValue(internal, options),
@@ -267,20 +281,21 @@ async function eligiblePsmRoute(
               : debt - reserved;
     const floorCash =
         query.direction === "mint" ? MINT_MARGIN_FLOOR_CASH : REDEEM_MARGIN_FLOOR_CASH;
-    const floor = wholeCash(floorCash, instance.internal_decimals);
-    if (capacity < withMargin(query.internalAmount, floor)) return null;
+    const floor = query.marginFloor ?? wholeCash(floorCash, instance.internal_decimals);
+    const bps = query.marginBps ?? ROUTE_MARGIN_BPS;
+    if (capacity < withMargin(query.internalAmount, bps, floor)) return null;
     // 4. Not below the instance's minimum swap.
     if (query.internalAmount < instance.min_swap_amount) return null;
     return { tier: "psm", external, feeRate };
 }
 
 /**
- * The route the deposit takes, decided once at quote time. The native takes the pool and the
- * underlying the dotUSD tier, with no chain read; any other asset takes the PSM when it can serve
- * and the pool fed with that asset otherwise. A caller that can take several deposit assets
- * decides a route for each and picks among them with `pickRoute`. The PSM is read at the best
- * block unless told otherwise: the margin absorbs what a block or two of reorg can change in its
- * debt.
+ * The route the asset takes, decided once at quote time. The native takes the pool and the
+ * underlying the direct tier, with no chain read; any other asset takes the PSM when it can serve
+ * and the pool fed with that asset otherwise. That fallback is not checked: a pool route comes
+ * back for an asset that has no pool or does not exist, so `canConvert` is the check to pass
+ * first. The PSM is read at the best block unless told otherwise: the margin absorbs what a block
+ * or two of reorg can change in its debt.
  */
 export async function chooseRoute(
     api: PsmReads,
@@ -288,11 +303,11 @@ export async function chooseRoute(
     query: RouteQuery,
     { at = "best" }: ReadOptions = {},
 ): Promise<Result<ConversionRoute, CashConversionError>> {
-    if (isNative(query.deposit)) return ok(POOL);
-    if (sameLocation(query.deposit, network.cash.location)) return ok(DOTUSD);
+    if (isNative(query.asset)) return ok(POOL);
+    if (sameLocation(query.asset, network.cash.location)) return ok(DIRECT);
     try {
         const psm = await eligiblePsmRoute(api, network, query, { at });
-        return ok(psm ?? { tier: "pool", external: query.deposit });
+        return ok(psm ?? { tier: "pool", external: query.asset });
     } catch (cause) {
         return err(normalizeError(cause, CashConversionError));
     }
@@ -300,10 +315,29 @@ export async function chooseRoute(
 
 const JUNCTIONS = new Set(["Here", "X1", "X2", "X3", "X4", "X5", "X6", "X7", "X8"]);
 
+/** The enum variants of a location that hold a bigint, each with where it sits in the variant. */
+const BIGINT_FIELDS = new Map<string, (value: unknown) => unknown>([
+    ["GeneralIndex", (value) => value],
+    ["AccountIndex64", (value) => (value as { index?: unknown } | null)?.index],
+    ["Ethereum", (value) => (value as { chain_id?: unknown } | null)?.chain_id],
+    ["ByFork", (value) => (value as { block_number?: unknown } | null)?.block_number],
+]);
+
+/** Whether every field under `value` that a location types as a bigint holds one. */
+function bigintsHold(value: unknown): boolean {
+    if (typeof value !== "object" || value === null) return true;
+    if (Array.isArray(value)) return value.every(bigintsHold);
+    const { type, value: inner } = value as { type?: unknown; value?: unknown };
+    const field = typeof type === "string" ? BIGINT_FIELDS.get(type) : undefined;
+    if (field !== undefined && typeof field(inner) !== "bigint") return false;
+    return Object.values(value).every(bigintsHold);
+}
+
 /**
  * Whether a saved value has a location's shape: a `parents` byte and an interior that names one
- * of the nine junction arities, with junctions when it has any. The junctions themselves are not
- * checked; the chain's codec refuses a malformed one when the route is used.
+ * of the nine junction arities, with junctions when it has any and a bigint wherever a junction
+ * holds one. The rest of a junction is not checked; the chain's codec refuses a malformed one
+ * when the route is used.
  */
 function isLocation(value: unknown): value is Location {
     if (typeof value !== "object" || value === null) return false;
@@ -314,7 +348,45 @@ function isLocation(value: unknown): value is Location {
     if (typeof interior !== "object" || interior === null) return false;
     const { type, value: junctions } = interior as { type?: unknown; value?: unknown };
     if (typeof type !== "string" || !JUNCTIONS.has(type)) return false;
-    return type === "Here" || junctions != null;
+    return type === "Here" || (junctions != null && bigintsHold(junctions));
+}
+
+/**
+ * A route in the form `encodeRoute` writes, which `JSON.stringify` takes: the route's own fields,
+ * with each bigint of its location as `{ "$bigint": "<digits>" }`.
+ */
+export type SavedRoute = {
+    readonly tier: ConversionRoute["tier"];
+    readonly external?: unknown;
+    readonly feeRate?: number;
+};
+
+/** `value` as JSON takes it: each bigint as `{ "$bigint": "<digits>" }`. */
+function plain(value: unknown): unknown {
+    if (typeof value === "bigint") return { $bigint: value.toString() };
+    if (Array.isArray(value)) return value.map(plain);
+    if (typeof value !== "object" || value === null) return value;
+    return Object.fromEntries(Object.entries(value).map(([key, part]) => [key, plain(part)]));
+}
+
+/** `plain` undone: each `{ "$bigint": "<digits>" }` is the bigint it stands for again. */
+function revived(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(revived);
+    if (typeof value !== "object" || value === null) return value;
+    const entries = Object.entries(value);
+    if (entries.length === 1 && entries[0][0] === "$bigint") {
+        const digits: unknown = entries[0][1];
+        if (typeof digits === "string" && /^\d+$/.test(digits)) return BigInt(digits);
+    }
+    return Object.fromEntries(entries.map(([key, part]) => [key, revived(part)]));
+}
+
+/**
+ * The route as JSON takes it, for a caller that saves it as text: a location holds bigints, which
+ * `JSON.stringify` refuses. `recordedRoute` reads the result back.
+ */
+export function encodeRoute(route: ConversionRoute): SavedRoute {
+    return plain(route) as SavedRoute;
 }
 
 /** A saved value as a refusal names it: a string as it is, anything else as JSON, bigints included. */
@@ -327,27 +399,33 @@ const shown = (value: unknown): string =>
 
 /**
  * The route a saved record carries, and the only way a resumed run learns its tier: this takes
- * no chain, so a resumed run cannot re-decide. The record's tier must be one of the three, an
- * external must have a location's shape and not be the native, and a PSM record must carry its
- * Permill fee, since that is the call's `max_fee`; anything else is refused rather than guessed.
- * A pool record whose external is null, absent or the native is the native pool.
+ * no chain, so a resumed run cannot re-decide. The record is a route as it was chosen or as
+ * `encodeRoute` wrote it. Its tier must be one of the three, an external must have a location's
+ * shape and not be the native, and a PSM record must carry its Permill fee, since that is the
+ * call's `max_fee`; anything else is refused rather than guessed. A pool record whose external is
+ * null, absent or the native is the native pool.
  */
 export function recordedRoute(record: unknown): Result<ConversionRoute, CashConversionError> {
     if (typeof record !== "object" || record === null) {
         return err(new CashConversionError("a recorded route must be an object"));
     }
-    const { tier, external, feeRate } = record as {
+    const {
+        tier,
+        external: saved,
+        feeRate,
+    } = record as {
         tier?: unknown;
         external?: unknown;
         feeRate?: unknown;
     };
-    if (tier === "dotusd") return ok(DOTUSD);
+    const external = revived(saved);
+    if (tier === "direct") return ok(DIRECT);
     if (tier === "pool") {
         if (external == null) return ok(POOL);
         if (!isLocation(external)) {
             return err(
                 new CashConversionError(
-                    `pool route with a deposit asset that is not a location: '${shown(external)}'`,
+                    `pool route with an external that is not a location: '${shown(saved)}'`,
                 ),
             );
         }
@@ -359,7 +437,7 @@ export function recordedRoute(record: unknown): Result<ConversionRoute, CashConv
     if (!isLocation(external)) {
         return err(
             new CashConversionError(
-                `psm route without an external asset location: '${shown(external)}'`,
+                `psm route without an external asset location: '${shown(saved)}'`,
             ),
         );
     }
