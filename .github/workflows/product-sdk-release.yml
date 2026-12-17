@@ -207,8 +207,10 @@ jobs:
 
             # A step, not a job: npm_publish_automation refuses this run while a
             # job of it waits for a runner. The GitHub release runs on its own and
-            # waits for npm to have the versions.
+            # waits for npm to have the versions. It can't fail the run either, since
+            # npm_publish_automation refuses a run that failed.
             - name: Start the GitHub release
+              continue-on-error: true
               env:
                   GH_TOKEN: ${{ github.token }}
                   GH_REPO: ${{ github.repository }}
@@ -219,4 +221,7 @@ jobs:
                     echo "::notice::No @parity/product-sdk version is tagged here, so there is no GitHub release to create"
                     exit 0
                   fi
-                  gh workflow run product-sdk-github-release.yml --ref main -f version="${tag##*@}"
+                  if ! gh workflow run product-sdk-github-release.yml --ref main -f version="${tag##*@}"; then
+                    echo "::warning::Couldn't start the GitHub release: run \"product-sdk: GitHub release\" from the Actions tab with ${tag##*@}"
+                    exit 1
+                  fi
