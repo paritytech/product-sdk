@@ -967,6 +967,19 @@ if (import.meta.vitest) {
             expect(issue.message).toContain("TitleMediumRegular");
             expect(issue.path).toBe(".value.props.style");
         });
+
+        test("takes the text styles truapi 0.34 added", () => {
+            for (const style of [
+                "HeadlineMedium",
+                "HeadlineSmall",
+                "TitleExtraLarge",
+                "TitleLarge",
+            ]) {
+                expect(validateFace({ tag: "Text", value: { props: { style } } }).errors).toEqual(
+                    [],
+                );
+            }
+        });
     });
 
     describe("materials", () => {

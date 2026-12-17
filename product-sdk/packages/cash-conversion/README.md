@@ -1,0 +1,197 @@
+# @parity/product-sdk-cash-conversion
+
+Convert an asset on Asset Hub into CASH on People, and back.
+
+The package hard-codes no network and no asset. The caller supplies a Trinity stack descriptor,
+the two chains as APIs it connected itself, and each asset by its XCM location. The package does
+not connect to a chain, hold a key or keep state.
+
+## Installation
+
+```bash
+pnpm add @parity/product-sdk-cash-conversion
+```
+
+## Quick start
+
+```ts
+import { createChainClient } from "@parity/product-sdk-chain-client";
+import { polkadot_asset_hub } from "@parity/product-sdk-descriptors/polkadot-asset-hub";
+import { polkadot_individuality } from "@parity/product-sdk-descriptors/polkadot-individuality";
+import {
+    assetHubLocal,
+    canConvert,
+    chooseCashTransfer,
+    conversionNetwork,
+    readAssetFacts,
+} from "@parity/product-sdk-cash-conversion";
+
+const client = await createChainClient({
+    chains: { assetHub: polkadot_asset_hub, people: polkadot_individuality },
+});
+
+const network = await conversionNetwork(client.people, descriptor);
+if (!network.ok) throw network.error;
+
+const usdt = await readAssetFacts(client.assetHub, assetHubLocal(1984));
+if (usdt.ok && canConvert(usdt.value)) {
+    console.log(`${usdt.value.symbol} can be converted into CASH`);
+}
+
+const transfer = await chooseCashTransfer({
+    assetHub: client.raw.assetHub,
+    people: client.raw.people,
+    network: network.value,
+});
+if (transfer.ok) console.log(`CASH crosses to People by ${transfer.value}`);
+```
+
+`descriptor` is the Trinity stack descriptor of the network the product runs on. A `Descriptor`
+read with `@parity/trinity-stack` passes as it is, and `@parity/product-sdk-descriptors` carries
+a signed copy of each known stack, which the Trinity stacks section of its README describes.
+
+## The network
+
+`conversionNetwork(people, descriptor)` returns what a conversion needs to know about the network:
+the Asset Hub and People chains by genesis hash and parachain id, the asset CASH is backed by as
+each of the two chains keys it, the instance of Coinage on People, and the network People names an
+account under. The descriptor gives all but the last, which is read from People's
+`PolkadotXcm.UniversalLocation`: a claim of trapped CASH must name the account as People does.
+
+## Assets
+
+An asset is named by its XCM `Location`. `NATIVE` is the relay chain's token, `assetHubLocal(id)`
+is an asset of Asset Hub's pallet-assets, and `localAssetId(location)` gives that id back, or
+`undefined` for any other location. The `Junction`, `Junctions` and `NetworkId` types are for a
+location built by hand, such as a foreign asset's.
+
+`readAssetFacts(assetHub, location)` reads the asset's symbol, decimals and minimum balance,
+whether an empty account can receive it, and whether it has a pool with the native. It reads
+pallet-assets or pallet-foreign-assets, as the location decides. `canConvert(facts)` is true when
+an empty account can receive the asset and a pool prices it. It does not say the pool holds enough
+for an amount: a quote does.
+
+`priceNativeFeeIn(assetHub, location, fee)` gives what a native fee costs in an asset when the
+transaction pays it in that asset, the pool's own fee included.
+
+`quoteExactIn(assetHub, give, get, amountIn)` gives what an amount buys through the pair's pool,
+and `quoteExactOut(assetHub, give, get, amountOut)` what buys an amount, the pool's fee counted in
+both. When the pool gives no price, `quoteExactIn` returns `null`, and `quoteExactOut` and
+`priceNativeFeeIn` fail with `NoPoolPriceError`.
+
+## Routes
+
+A route is the tier that converts an asset. The PSM mints CASH against an asset it approves, one
+for one less its fee. The pool swaps, fed with the native or with another asset. The direct tier
+is for the asset CASH is backed by, which moves as it is.
+
+```ts
+const route = await chooseRoute(client.assetHub, network.value, {
+    direction: "mint",
+    internalAmount: cashWanted,
+    asset: assetHubLocal(1984),
+});
+if (!route.ok) throw route.error;
+const saved = JSON.stringify(encodeRoute(route.value));
+
+// Later, with no chain to ask.
+const resumed = recordedRoute(JSON.parse(saved));
+```
+
+`chooseRoute` decides once, at quote time. The native takes the pool, and the asset CASH is backed
+by takes the direct tier. Any other asset takes the PSM when its pair is approved and open, has
+room for the amount plus a margin, and the amount clears the PSM's minimum. Otherwise it takes the
+pool fed with that asset, which `chooseRoute` does not check exists: pass `canConvert` first.
+`cashWanted` is the CASH the mint must produce, in base units. For a `"redeem"`, `internalAmount`
+is the CASH it burns.
+
+The margin is ten percent of the amount, and at least 1 CASH on a mint or 20 on a redeem.
+`marginBps` and `marginFloor` on the query replace either part. With less margin the PSM is chosen
+with less room to spare, and the chain refuses the swap when that room is gone by the time it is
+submitted.
+
+The caller saves the route and converts with the saved one, so a run that resumes cannot take
+another tier than the one quoted. A location holds bigints, which JSON refuses: `encodeRoute`
+writes each as `{ "$bigint": "<digits>" }`, and `recordedRoute` reads a route back in that form or
+as it was chosen. It refuses a record it would have to guess about.
+
+`routeAsset(route, network)` is the route's asset on Asset Hub. `readRedeemCapacity` reads how
+much CASH can still be redeemed against an asset through the PSM, and `mintingOpen` whether the
+PSM still mints against it.
+
+## CASH between the two chains
+
+`chooseCashTransfer` reads from the XCM trust of the two runtimes whether CASH crosses between
+Asset Hub and People as a `"teleport"` or as a `"reserve"` transfer from Asset Hub. It takes the
+chains' papi clients, not their typed APIs. Asset Hub must answer. When People cannot, nothing on
+People backs the result, and a dry run of the transfer there is what confirms it.
+
+## Programs
+
+A program is the XCM an account submits on Asset Hub with `PolkadotXcm.execute` to land CASH on
+its own People address. Each route has one, with an estimator that measures its fees against the
+program itself:
+
+| Route | Builder | Fee estimator |
+| --- | --- | --- |
+| Pool, fed with the native | `buildFundingProgram` | `estimateFundingProgramFees` |
+| Pool, fed with another asset | `buildAssetFundingProgram` | `estimateAssetProgramFees` |
+| PSM | `buildPsmBatch`: the mint, then `buildPsmFundingProgram`, in one `Utility.batch_all` | `estimatePsmBatchFees` |
+| Direct | `buildDirectFundingProgram` | `estimateDirectProgramFees` |
+
+`sizePsmMint` sizes the mint that pays out a wanted amount of CASH: `psmGrossFor` gives what the
+PSM must take in, and `psmMintOut` what it pays out for that. `estimateDestinationFeeCash` measures
+what People charges for the program it receives, with a margin on top, and `destinationEarmark`
+gives the allowance a program carries for it, its `remoteFeesCash`. `priceDispatchFee` prices a
+transaction's dispatch fee in an asset.
+
+`dryRunFundingProgram` and `dryRunPsmBatch` run a program on both chains without submitting it.
+They refuse one that a chain rejects, that would trap assets, or that would land less than
+`mustLand`.
+
+One account does all of it. It signs on Asset Hub, the CASH lands on it on People, and a program
+that refunds unspent fees refunds them to it on Asset Hub. `beneficiaryHex` is that account's
+public key, and `from` in the dry runs is its address.
+
+## Traps
+
+When the deposit on People fails, the CASH stays in a trap there under the account's own claim,
+and `PolkadotXcm.claim_assets` signed by the account takes it back. `findTrap` looks for that
+trap: `sent` is the CASH the program sent and `span` how far from it to look, each way, since
+People may have charged a fee before the failure. Each call reads People's whole
+`PolkadotXcm.AssetTraps` map, which holds every unclaimed trap on the chain.
+
+## A deposit on Asset Hub
+
+`readDeposit(assetHub, location, address)` reads what an account holds of an asset on Asset Hub:
+the native's free balance, or the holding in pallet-assets or pallet-foreign-assets, `0n` when
+nothing. All of it reads as the deposit, so the account is one that holds nothing of the asset but
+what it was sent to convert.
+
+## Balances on People
+
+`peopleNativeBalance(people, address)` reads an account's free native balance, and
+`peopleAssetBalance(people, location, address)` what it holds of an asset, `0n` when nothing.
+
+## Reads answer from the best block
+
+`readAssetFacts`, `priceNativeFeeIn`, the two pool quotes, `readDeposit`, `chooseRoute`,
+`readRedeemCapacity`, `mintingOpen` and the two balance reads on People take `{ at }` as their
+last argument, as papi does: `"finalized"` or a block hash reads another block.
+
+## Errors
+
+The functions that read a chain, a descriptor or a saved route return a `Result` from
+`@parity/result`: check `ok`, then take `value` or `error`. The pure helpers return plain values,
+and throw on input they cannot read, such as an asset id that is not a whole number.
+
+| Error | When |
+| --- | --- |
+| `StackDescriptorError` | `conversionNetwork`: the descriptor does not have exactly one Asset Hub chain and one People chain with parachain ids, a single payment asset in Asset Hub's pallet-assets, and Coinage on People |
+| `NoCashTransferError` | `chooseCashTransfer`: the runtimes trust neither a teleport nor a reserve transfer of CASH |
+| `NoPoolPriceError` | `quoteExactOut`, `priceNativeFeeIn`, and a fee estimator pricing its dispatch fee in an asset: the pair has no pool, or its pool holds too little for the amount |
+| `DepositBelowFeesError` | A fee estimator: the deposit does not cover what the program keeps back for its own fees |
+| `ProgramRejectedError` | A dry run: Asset Hub rejects the call. Its `dispatchError` is the chain's own |
+| `CashConversionError` | Any other failure: a chain read that did not answer, kept as its `cause`, a People that names no network, a saved route `recordedRoute` refuses, or a program a dry run refuses. The base class of the five above |
+
+All six pass `isSdkError` from `@parity/product-sdk-errors`.

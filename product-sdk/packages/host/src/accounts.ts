@@ -622,10 +622,6 @@ function adaptAccountsProvider(client: TrUApiClient): AccountsProvider {
                         signing.createTransaction({
                             ...request,
                             signer: productAccountId,
-                            // truapi 0.23 added a required contacts list for host-side
-                            // contact-handle substitution; this signer builds finished
-                            // call data with no handles to resolve.
-                            contacts: [],
                         }),
                         "createTransaction failed",
                     );
@@ -1183,7 +1179,6 @@ if (import.meta.vitest) {
                 callData: "0xca11",
                 extensions: filledExtensions,
                 txExtVersion: version,
-                contacts: [],
             },
         ]);
         expect(signed).toBe("0xdead");

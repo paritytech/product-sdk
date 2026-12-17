@@ -52,6 +52,7 @@ import {
     priceDelivery,
     priceDispatchFee,
     realForwardedProgram,
+    unpricedDispatch,
     weighAndPrice,
     withFeeMargin,
 } from "./funding-program.js";
@@ -118,6 +119,10 @@ export interface PsmBatchArgs {
     feeAllowanceExternal: bigint;
     /** Destination fee allowance in CASH. */
     remoteFeesCash: bigint;
+    /**
+     * The public key, as hex, of the account that signs the batch. The CASH lands on it on People,
+     * and the unspent allowance comes back to it on Asset Hub. It must be the signer's own key.
+     */
     beneficiaryHex: string;
     /** How the CASH moves to People. */
     transfer: CashTransfer;
@@ -158,8 +163,9 @@ export function buildPsmBatch(api: AssetHubProgramApi, args: PsmBatchArgs): PsmB
 
 /**
  * Every cost of the batch, measured against the batch itself: all in the external, the dispatch in
- * the native as well. Fails when the runtime declines a read, and with `DepositBelowFeesError` when
- * the deposit does not cover what is held back from the mint.
+ * the native as well. Fails when the runtime declines a read, with `NoPoolPriceError` when no pool
+ * prices the dispatch fee in the external, and with `DepositBelowFeesError` when the deposit does
+ * not cover what is held back from the mint.
  */
 export function estimatePsmBatchFees(args: {
     api: AssetHubProgramApi;
@@ -259,11 +265,7 @@ export function estimatePsmBatchFees(args: {
             args.feePayer,
             external,
         );
-        if (!dispatch.ok) {
-            throw new CashConversionError(`${what}: ${dispatch.error.message}`, {
-                cause: dispatch.error,
-            });
-        }
+        if (!dispatch.ok) throw unpricedDispatch(what, dispatch.error);
 
         const feeAllowanceExternal = withFeeMargin(localExternal + deliveryExternal);
         return {
@@ -290,8 +292,9 @@ export function dryRunPsmBatch(args: {
     peopleApi: PeopleProgramApi;
     network: ConversionNetwork;
     batch: PsmBatch;
-    /** The account: it signs the batch and holds the external. */
+    /** The account's address: it signs the batch and holds the external. */
     from: string;
+    /** The same account's public key, as hex. */
     beneficiaryHex: string;
     /** The least CASH that must reach the beneficiary. */
     mustLand: bigint;

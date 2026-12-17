@@ -10,7 +10,7 @@ import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
 import { AccountId } from "polkadot-api";
 import { describe, expect, it } from "vitest";
 import { type Location, NATIVE, assetHubLocal, sameLocation } from "./asset.js";
-import { DepositBelowFeesError, ProgramRejectedError } from "./errors.js";
+import { DepositBelowFeesError, NoPoolPriceError, ProgramRejectedError } from "./errors.js";
 import {
     FEE_MARGIN_BPS,
     FUNDING_PROGRAM_MAX_WEIGHT,
@@ -28,6 +28,7 @@ import {
     sizePsmMint,
 } from "./psm-batch.js";
 import type { PsmRoute } from "./route.js";
+import { peopleUnder } from "./stack.fixture.js";
 import { conversionNetwork } from "./stack.js";
 
 type Instruction = { type: string; value: unknown };
@@ -36,8 +37,7 @@ type Call = { type: string; value: { type: string; value: unknown } };
 type ExecuteArgs = { message: { value: Instruction[] }; max_weight: unknown };
 
 const NETWORK = unwrapOk(
-    conversionNetwork({
-        network: "paseo",
+    await conversionNetwork(peopleUnder(), {
         chains: [
             { role: "AssetHub", genesisHash: "0xa", paraId: 1500 },
             { role: "People", genesisHash: "0xb", paraId: 1502 },
@@ -611,9 +611,9 @@ describe("estimatePsmBatchFees", () => {
 
     it("refuses when the pool cannot price the dispatch fee in the external", async () => {
         const { api } = recordingApi({ dispatchExternal: undefined });
-        expect(unwrapErr(await estimatePsmBatchFees({ api, ...input })).message).toMatch(
-            /cannot price the dispatch fee/,
-        );
+        const unpriced = unwrapErr(await estimatePsmBatchFees({ api, ...input }));
+        expect(unpriced.message).toMatch(/cannot price the dispatch fee/);
+        expect(isErrorOf(unpriced, NoPoolPriceError)).toBe(true);
     });
 });
 

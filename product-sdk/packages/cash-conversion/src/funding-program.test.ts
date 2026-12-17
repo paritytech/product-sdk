@@ -9,7 +9,7 @@ import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
 import { AccountId } from "polkadot-api";
 import { describe, expect, it } from "vitest";
 import { NATIVE } from "./asset.js";
-import { DepositBelowFeesError } from "./errors.js";
+import { CashConversionError, DepositBelowFeesError, NoPoolPriceError } from "./errors.js";
 import {
     FUNDING_PROGRAM_MAX_WEIGHT,
     buildFundingProgram,
@@ -21,8 +21,10 @@ import {
     forwardedProgramStandIn,
     peopleDest,
     receivedIn,
+    unpricedDispatch,
     withFeeMargin,
 } from "./funding-program.js";
+import { peopleUnder } from "./stack.fixture.js";
 import { conversionNetwork } from "./stack.js";
 
 type Instruction = { type: string; value: unknown };
@@ -30,8 +32,7 @@ type Fungible = { id: unknown; fun: { type: string; value: bigint } };
 type ExecuteArgs = { message: { value: Instruction[] }; max_weight: unknown };
 
 const NETWORK = unwrapOk(
-    conversionNetwork({
-        network: "paseo",
+    await conversionNetwork(peopleUnder(), {
         chains: [
             { role: "AssetHub", genesisHash: "0xa", paraId: 1500 },
             { role: "People", genesisHash: "0xb", paraId: 1502 },
@@ -136,7 +137,7 @@ describe("buildFundingProgram", () => {
 });
 
 describe("claimer", () => {
-    it("names the account under the network's relay, which is what a claim must match", () => {
+    it("names the account under the network People does, which is what a claim must match", () => {
         expect(claimer(BENEFICIARY_HEX, NETWORK)).toEqual({
             parents: 0,
             interior: {
@@ -358,6 +359,24 @@ describe("convertibleOf", () => {
         expect(() =>
             convertibleOf({ what: "fee estimate", deposit: 5n, dispatchFee: 0n, heldBack: 5n }),
         ).toThrow("fee estimate: 5 does not cover the 5 held back for fees");
+    });
+});
+
+describe("unpricedDispatch", () => {
+    it("names the failure, and keeps a pool without a price apart from a read that failed", () => {
+        const noPrice = new NoPoolPriceError("the pool cannot price the dispatch fee in USDT");
+        const unpriced = unpricedDispatch("fee estimate", noPrice);
+        expect(isErrorOf(unpriced, NoPoolPriceError)).toBe(true);
+        expect(unpriced.message).toBe(
+            "fee estimate: the pool cannot price the dispatch fee in USDT",
+        );
+        expect(unpriced.cause).toBe(noPrice);
+
+        const closed = new CashConversionError("socket closed");
+        const failed = unpricedDispatch("fee estimate", closed);
+        expect(isErrorOf(failed, NoPoolPriceError)).toBe(false);
+        expect(failed.message).toBe("fee estimate: socket closed");
+        expect(failed.cause).toBe(closed);
     });
 });
 

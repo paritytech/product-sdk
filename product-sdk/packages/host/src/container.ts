@@ -13,8 +13,8 @@ const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
 /**
- * Synchronous container detection — fast heuristic check (iframe, webview
- * marker, or injected host message port). Re-exported from the transport
+ * Synchronous container detection: a WebSocket host from `connectWebSocketHost`, an
+ * injected `__HOST_API_TRANSPORT__`, or an iframe. Re-exported from the transport
  * bootstrap, which owns the detection logic.
  */
 export { isCorrectEnvironment as isInsideContainerSync } from "./transport.js";
@@ -255,10 +255,10 @@ if (import.meta.vitest) {
         expect(await isInsideContainer()).toBe(false);
     });
 
-    test("isInsideContainer detects an injected host port", async () => {
+    test("isInsideContainer detects an injected host transport", async () => {
         const win = {};
         Object.defineProperty(win, "top", { get: () => win });
-        (win as Record<string, unknown>).__HOST_API_PORT__ = 12345;
+        (win as Record<string, unknown>).__HOST_API_TRANSPORT__ = { postMessage: () => {} };
         vi.stubGlobal("window", win);
         expect(await isInsideContainer()).toBe(true);
     });
