@@ -13,7 +13,7 @@ import {
     type Location,
     NATIVE,
     assetHubLocal,
-    canFund,
+    canConvert,
     isNative,
     localAssetId,
     priceNativeFeeIn,
@@ -201,7 +201,7 @@ describe("readAssetFacts", () => {
             sufficient: true,
             hasNativePool: true,
         });
-        expect(canFund(facts)).toBe(true);
+        expect(canConvert(facts)).toBe(true);
         expect(reads).toStrictEqual(["Assets.Asset(1984)"]);
     });
 
@@ -230,14 +230,14 @@ describe("readAssetFacts", () => {
         expect(reads).toStrictEqual([`ForeignAssets.Asset(${JSON.stringify(KSM, bigints)})`]);
     });
 
-    it("cannot fund through an asset without a pool, or one an empty account cannot hold", async () => {
+    it("cannot convert an asset without a pool, or one an empty account cannot hold", async () => {
         const unpooled = fakeAssetHub({ local: { 1984: usdt } });
-        expect(canFund(unwrapOk(await readAssetFacts(unpooled.api, USDT)))).toBe(false);
+        expect(canConvert(unwrapOk(await readAssetFacts(unpooled.api, USDT)))).toBe(false);
         const insufficient = fakeAssetHub({
             local: { 1984: { ...usdt, sufficient: false } },
             pools: [USDT],
         });
-        expect(canFund(unwrapOk(await readAssetFacts(insufficient.api, USDT)))).toBe(false);
+        expect(canConvert(unwrapOk(await readAssetFacts(insufficient.api, USDT)))).toBe(false);
     });
 
     it("refuses the native, which has no pallet-assets facts", async () => {

@@ -98,7 +98,7 @@ export function getClientSync(): TrUApiClient | null {
 
 /**
  * Host-container detection. `true` when a test client is injected, otherwise the
- * sandbox heuristic (iframe / webview marker / injected message port).
+ * sandbox's check (a WebSocket host, an injected `__HOST_API_TRANSPORT__`, or an iframe).
  */
 export function isCorrectEnvironment(): boolean {
     return clientOverride !== null || sandboxIsCorrectEnvironment();
