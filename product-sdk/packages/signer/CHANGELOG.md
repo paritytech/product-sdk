@@ -1,5 +1,12 @@
 # @parity/product-sdk-signer
 
+## 0.18.2
+
+### Patch Changes
+
+- @parity/product-sdk-host@0.38.1
+- @parity/product-sdk-keys@0.5.17
+
 ## 0.18.1
 
 ### Patch Changes

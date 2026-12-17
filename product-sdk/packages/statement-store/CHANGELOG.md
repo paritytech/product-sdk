@@ -1,5 +1,11 @@
 # @parity/product-sdk-statement-store
 
+## 0.7.17
+
+### Patch Changes
+
+- @parity/product-sdk-host@0.38.1
+
 ## 0.7.16
 
 ### Patch Changes
