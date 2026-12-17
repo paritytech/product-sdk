@@ -166,7 +166,7 @@ jobs:
                   # it repeats the last verdict on this commit, as the release run reads it.
                   if { [ "$HEAD_REF" = changeset-release/main ] && [ "$HEAD_REPO" = "$REPOSITORY" ]; } ||
                      [ "$GITHUB_REF" = refs/heads/changeset-release/main ]; then
-                    last=$(gh api -X GET "repos/$REPOSITORY/commits/${HEAD_SHA:-$GITHUB_SHA}/check-runs" -f check_name="$CHECK" -f filter=all \
+                    last=$(gh api -X GET "repos/$REPOSITORY/commits/${HEAD_SHA:-$GITHUB_SHA}/check-runs" -f check_name="$CHECK" -f filter=all -f per_page=100 \
                       --jq '[.check_runs[] | select(.status == "completed" and .conclusion != "skipped")] | sort_by(.completed_at) | last | .conclusion // "missing"')
                     if [ "$last" != success ]; then
                       echo "::error::The release gate hasn't passed on this commit yet, so this PR can't merge until it does"

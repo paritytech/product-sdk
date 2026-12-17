@@ -69,7 +69,7 @@ jobs:
                   fi
                   # The last verdict to complete counts. Older runs could leave a skipped
                   # one, and a label leaves one that repeats the verdict before it.
-                  gate=$(gh api -X GET "repos/$REPOSITORY/commits/$head/check-runs" -f check_name="$GATE_CHECK" -f filter=all \
+                  gate=$(gh api -X GET "repos/$REPOSITORY/commits/$head/check-runs" -f check_name="$GATE_CHECK" -f filter=all -f per_page=100 \
                     --jq '[.check_runs[] | select(.status == "completed" and .conclusion != "skipped")] | sort_by(.completed_at) | last | .conclusion // "missing"')
                   if [ "$gate" != success ]; then
                     echo "::error::\"$GATE_CHECK\" is $gate on #$pr ($head). This run doesn't publish anything: rerun the gate on the PR, then this run."
