@@ -9,7 +9,7 @@ import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
 import { AccountId } from "polkadot-api";
 import { describe, expect, it } from "vitest";
 import { type Location, NATIVE, assetHubLocal, isNative, localAssetId } from "./asset.js";
-import { CashConversionError, DepositBelowFeesError } from "./errors.js";
+import { CashConversionError, DepositBelowFeesError, NoPoolPriceError } from "./errors.js";
 import type { ConversionRoute } from "./route.js";
 import {
     assetDepositNeeded,
@@ -273,6 +273,7 @@ describe("the sums a deposit is sized with", () => {
             const { context } = scriptedChains({ noPoolFor });
             const error = unwrapErr(await quoteAssetForCash(context.api, NETWORK, USDC, BUY));
             expect(error.message).toMatch(/no pool quotes this amount/);
+            expect(isErrorOf(error, NoPoolPriceError)).toBe(true);
             expect(unwrapOk(await quoteCashForAsset(context.api, NETWORK, USDC, 1n))).toBeNull();
         }
     });
@@ -438,6 +439,7 @@ describe("sizeFunding", () => {
             }),
         );
         expect(unpriced.message).toMatch(/no pool quotes this amount/);
+        expect(isErrorOf(unpriced, NoPoolPriceError)).toBe(true);
 
         const noPeople = scriptedChains({ peopleFails: true }).context;
         for (const route of [DIRECT, PSM, POOL_FED_USDC, POOL]) {
@@ -625,11 +627,13 @@ describe("quoteDepositValue", () => {
         const noCashPool = { noPoolFor: 50000413 };
         const native = unwrapErr((await priced(POOL, 30_000_000_000n, exact, noCashPool)).result);
         expect(native.message).toMatch(/no pool prices what the deposit converts/);
+        expect(isErrorOf(native, NoPoolPriceError)).toBe(true);
         const fed = unwrapErr((await priced(POOL_FED_USDC, 8_000_000n, exact, noCashPool)).result);
         expect(fed.message).toMatch(/no pool prices what the deposit converts/);
+        expect(isErrorOf(fed, NoPoolPriceError)).toBe(true);
         const noAssetPool = (await priced(POOL_FED_USDC, 8_000_000n, exact, { noPoolFor: 1337 }))
             .result;
-        expect(isErrorOf(unwrapErr(noAssetPool), CashConversionError)).toBe(true);
+        expect(isErrorOf(unwrapErr(noAssetPool), NoPoolPriceError)).toBe(true);
     });
 
     it("fails, rather than answering null, when a read does not answer", async () => {

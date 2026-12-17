@@ -28,7 +28,13 @@ import {
     quoteExactOut,
 } from "./asset.js";
 import type { CashTransfer } from "./cash-transfer.js";
-import { CashConversionError, DepositBelowFeesError, attempt, okValue } from "./errors.js";
+import {
+    CashConversionError,
+    DepositBelowFeesError,
+    NoPoolPriceError,
+    attempt,
+    okValue,
+} from "./errors.js";
 import {
     type AssetHubProgramApi,
     type AssetLegFees,
@@ -90,8 +96,8 @@ export type SizingApi = AssetHubProgramApi & AssetHubPoolQuotes;
 
 /**
  * The plain two-hop quote for `cashOut`: the native that buys it, and the `asset` that buys that
- * native. No headroom: the asset-fed pool tier's gate compares the deposit against it. Fails when
- * either pool gives no price.
+ * native. No headroom: the asset-fed pool tier's gate compares the deposit against it. Fails with
+ * `NoPoolPriceError` when either pool gives no price.
  */
 export function quoteAssetForCash(
     api: AssetHubPoolQuotes,
@@ -231,10 +237,10 @@ const assetSizing = (
 /**
  * The deposit `route` asks for so that `target` CASH reaches the account on People, with the
  * figures the conversion is then held to. Every fee probe carries the amounts a real deposit
- * would, so the dispatch fee it measures is the submitted call's. Fails when a read fails or a
- * pool gives no price, and with `DepositBelowFeesError` when the probe, which is carved from what
- * must reach the conversion and not from the deposit asked, does not cover the program's own
- * fees: a target of a few hundredths of a CASH.
+ * would, so the dispatch fee it measures is the submitted call's. Fails when a read fails, with
+ * `NoPoolPriceError` when a pool gives no price, and with `DepositBelowFeesError` when the probe,
+ * which is carved from what must reach the conversion and not from the deposit asked, does not
+ * cover the program's own fees: a target of a few hundredths of a CASH.
  */
 export function sizeFunding(
     args: SizingContext & {
@@ -364,8 +370,8 @@ type ValueArgs = SizingContext & {
  * clears when the pool moves a little before the conversion; anything above it lands as extra
  * CASH. The figure is rounded down to a whole number of `claimUnit`. Null when the deposit does
  * not cover its own fees, or when less than one claim unit would arrive. Fails when a read fails,
- * and when a pool the route goes through gives no price, which says the pool is missing and
- * nothing about the deposit.
+ * and with `NoPoolPriceError` when a pool the route goes through gives no price, which says the
+ * pool is missing and nothing about the deposit.
  */
 export function quoteDepositValue(
     args: ValueArgs,
@@ -422,8 +428,7 @@ async function cashReachedBy(
     const leftAfter = (kept: bigint): bigint | null => (deposit > kept ? deposit - kept : null);
     /** A pool's price for an amount above zero. None means there is no pool to give one. */
     const priced = <Quote>(quote: Quote | null): Quote => {
-        if (quote === null)
-            throw new CashConversionError("no pool prices what the deposit converts");
+        if (quote === null) throw new NoPoolPriceError("no pool prices what the deposit converts");
         return quote;
     };
     try {
