@@ -12,6 +12,7 @@ the fakes described in [Testing](/getting-started/testing).
 ```ts filename="app.ts"
 import { createApp } from "@parity/product-sdk";
 import { getChainAPI } from "@parity/product-sdk/chain";
+import { bytesToHex } from "@parity/product-sdk/crypto";
 
 const app = await createApp();
 
@@ -27,7 +28,7 @@ console.log("Free balance:", data.free);
 
 // Sign a message with the account. The host asks the user to approve it.
 const signature = await app.wallet.signMessage("Hello from my product");
-console.log("Signature:", signature);
+console.log("Signature:", bytesToHex(signature));
 
 // Keep a value between visits, stored by the host for this product.
 await app.localStorage.set("lastVisit", new Date().toISOString());
