@@ -1,6 +1,6 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
-// The dotUSD tier's program over a recording Asset Hub api: the five instructions, every fee read
+// The direct tier's program over a recording Asset Hub api: the five instructions, every fee read
 // keyed by the underlying, the margin it carries and the min_balance it holds back, and the reasons
 // it refuses.
 
@@ -8,13 +8,14 @@ import { isErrorOf, unwrapErr, unwrapOk } from "@parity/result";
 import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
 import { describe, expect, it } from "vitest";
 import { NATIVE } from "./asset.js";
-import { DepositBelowFeesError } from "./errors.js";
+import { DepositBelowFeesError, NoPoolPriceError } from "./errors.js";
 import {
-    buildDotUsdFundingProgram,
-    estimateDotUsdProgramFees,
+    buildDirectFundingProgram,
+    estimateDirectProgramFees,
     peopleDest,
     withFeeMargin,
 } from "./funding-program.js";
+import { peopleUnder } from "./stack.fixture.js";
 import { conversionNetwork } from "./stack.js";
 
 type Instruction = { type: string; value: unknown };
@@ -22,8 +23,7 @@ type Fungible = { id: unknown; fun: { type: string; value: bigint } };
 type ExecuteArgs = { message: { value: Instruction[] }; max_weight: unknown };
 
 const NETWORK = unwrapOk(
-    conversionNetwork({
-        network: "paseo",
+    await conversionNetwork(peopleUnder(), {
         chains: [
             { role: "AssetHub", genesisHash: "0xa", paraId: 1500 },
             { role: "People", genesisHash: "0xb", paraId: 1502 },
@@ -49,8 +49,8 @@ const PROGRAM = {
 const instruction = (args: ExecuteArgs, type: string) =>
     args.message.value.find((i) => i.type === type)?.value as never;
 
-describe("buildDotUsdFundingProgram", () => {
-    const args = buildDotUsdFundingProgram(PROGRAM) as unknown as ExecuteArgs;
+describe("buildDirectFundingProgram", () => {
+    const args = buildDirectFundingProgram(PROGRAM) as unknown as ExecuteArgs;
 
     it("withdraws the underlying, pays the fees in it, teleports the rest, refunds the surplus, with no exchange", () => {
         expect(args.message.value.map((i) => i.type)).toEqual([
@@ -171,7 +171,7 @@ function recordingApi(
     return { api: api as never, seen };
 }
 
-describe("estimateDotUsdProgramFees", () => {
+describe("estimateDirectProgramFees", () => {
     const input = {
         network: NETWORK,
         beneficiaryHex: BENEFICIARY_HEX,
@@ -183,7 +183,7 @@ describe("estimateDotUsdProgramFees", () => {
 
     it("prices execution, delivery and the dispatch in the underlying, as measured on Paseo, and holds back min_balance plus the cushioned allowance", async () => {
         const { api, seen } = recordingApi();
-        const fees = unwrapOk(await estimateDotUsdProgramFees({ api, ...input }));
+        const fees = unwrapOk(await estimateDirectProgramFees({ api, ...input }));
         expect(seen.assetRead).toBe(50000413);
         const asset = { type: "V5", value: CASH_LOCATION };
         expect(seen.localFeeAsset).toEqual(asset);
@@ -219,7 +219,7 @@ describe("estimateDotUsdProgramFees", () => {
 
     it("refuses a deposit that does not cover what is held back, an asset Asset Hub does not know, and an unpriceable dispatch", async () => {
         const short = unwrapErr(
-            await estimateDotUsdProgramFees({
+            await estimateDirectProgramFees({
                 api: recordingApi().api,
                 ...input,
                 depositUnderlying: 1n,
@@ -229,19 +229,19 @@ describe("estimateDotUsdProgramFees", () => {
         expect(isErrorOf(short, DepositBelowFeesError)).toBe(true);
         expect(
             unwrapErr(
-                await estimateDotUsdProgramFees({
+                await estimateDirectProgramFees({
                     api: recordingApi({ minBalance: undefined }).api,
                     ...input,
                 }),
             ).message,
         ).toMatch(/no such asset/);
-        expect(
-            unwrapErr(
-                await estimateDotUsdProgramFees({
-                    api: recordingApi({ dispatchExternal: undefined }).api,
-                    ...input,
-                }),
-            ).message,
-        ).toMatch(/cannot price the dispatch fee/);
+        const unpriced = unwrapErr(
+            await estimateDirectProgramFees({
+                api: recordingApi({ dispatchExternal: undefined }).api,
+                ...input,
+            }),
+        );
+        expect(unpriced.message).toMatch(/cannot price the dispatch fee/);
+        expect(isErrorOf(unpriced, NoPoolPriceError)).toBe(true);
     });
 });

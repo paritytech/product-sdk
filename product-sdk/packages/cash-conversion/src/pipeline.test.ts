@@ -13,11 +13,11 @@ import { CashConversionError } from "./errors.js";
 import type { Inclusion, TxWatch, TxWatchEvent } from "./funding-program.js";
 import { includedInBlock, isConverted, sentAmountOf } from "./pipeline.js";
 import type { ConversionRoute } from "./route.js";
+import { peopleUnder } from "./stack.fixture.js";
 import { conversionNetwork } from "./stack.js";
 
 const NETWORK = unwrapOk(
-    conversionNetwork({
-        network: "paseo",
+    await conversionNetwork(peopleUnder(), {
         chains: [
             { role: "AssetHub", genesisHash: "0xa", paraId: 1500 },
             { role: "People", genesisHash: "0xb", paraId: 1502 },
@@ -32,7 +32,7 @@ const USDC = assetHubLocal(1337);
 const PSM: ConversionRoute = { tier: "psm", external: USDT, feeRate: 5_000 };
 const POOL: ConversionRoute = { tier: "pool" };
 const POOL_FED_USDC: ConversionRoute = { tier: "pool", external: USDC };
-const DOTUSD: ConversionRoute = { tier: "dotusd" };
+const DIRECT: ConversionRoute = { tier: "direct" };
 
 type Observer = Parameters<TxWatch["subscribe"]>[0];
 
@@ -274,15 +274,15 @@ describe("isConverted", () => {
         );
     });
 
-    it("takes the dotUSD tier's successful send as the conversion: it exchanges nothing", () => {
-        expect(isConverted(DOTUSD, { ok: true, events: [] })).toBe(true);
+    it("takes the direct tier's successful send as the conversion: it exchanges nothing", () => {
+        expect(isConverted(DIRECT, { ok: true, events: [] })).toBe(true);
     });
 
     it("takes nothing from a transaction that failed, whatever its events", () => {
         const intoCash = swap([NATIVE, 48_000_000_000n], [CASH, 5_100_000n]);
         expect(isConverted(PSM, { ok: false, events: [minted()] })).toBe(false);
         expect(isConverted(POOL, { ok: false, events: [intoCash] })).toBe(false);
-        expect(isConverted(DOTUSD, { ok: false, events: [] })).toBe(false);
+        expect(isConverted(DIRECT, { ok: false, events: [] })).toBe(false);
     });
 });
 
@@ -354,9 +354,9 @@ describe("sentAmountOf", () => {
         expect(sentAmountOf(POOL, NETWORK, [event])).toBeNull();
     });
 
-    it("is null on the PSM and dotUSD tiers, whose figure is known before the submit", () => {
+    it("is null on the PSM and direct tiers, whose figure is known before the submit", () => {
         const events = [swap([NATIVE, 10n], [CASH, 3n])];
         expect(sentAmountOf(PSM, NETWORK, events)).toBeNull();
-        expect(sentAmountOf(DOTUSD, NETWORK, events)).toBeNull();
+        expect(sentAmountOf(DIRECT, NETWORK, events)).toBeNull();
     });
 });

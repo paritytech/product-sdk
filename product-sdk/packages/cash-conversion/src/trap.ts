@@ -8,10 +8,11 @@
  * program names the account as the claimer, so a trap holds the CASH the conversion sent less
  * whatever fee People charged before the failure, and that charge is the one unknown: nothing on
  * some runtimes, a few units on others, never more than a whole program's. So the trap is found by
- * trying: the chain's AssetTraps map is read whole, it holds a handful of entries, and the keys for
- * every amount within twice the fee the dry run saw of the one sent, either side, are computed
- * locally until one is in the map. One or more counted under it means the CASH is there, and
- * claim_assets signed by the account takes it back.
+ * trying: the chain's AssetTraps map is read whole, and the keys for every amount within twice the
+ * fee the dry run saw of the one sent, either side, are computed locally until one is in the map.
+ * One or more counted under it means the CASH is there, and claim_assets signed by the account
+ * takes it back. The map holds every unclaimed trap on People, whoever left it, so the read grows
+ * with the chain and not with the account.
  *
  * The encoding comes from the chain's own codecs: the AssetsTrapped event carries the hash, the
  * origin and the assets in that order, so the pair's encoding is the event payload past the hash.
@@ -120,6 +121,9 @@ export function trapScanSpan(peopleFee: bigint | null): bigint {
  * that block filed under the claimer's key and no more than `span` short of `mustLand`, what the
  * program had to land. The scan looks above `sent` as well as below: while the figure is still the
  * dry run's, the pool may have filled more or less than it saw. Null when neither shows one.
+ *
+ * Every call reads the whole AssetTraps map, every unclaimed trap on People, and none of it is
+ * skipped: a partial read would answer null for an account that has a trap.
  */
 export function findTrap(args: {
     peopleApi: PeopleTrapReads;
@@ -127,6 +131,11 @@ export function findTrap(args: {
     network: ConversionNetwork;
     claimerHex: string;
     sent: bigint;
+    /**
+     * How far from `sent` the scan looks, each way, in CASH's base units. Twice the fee People's
+     * dry run charged, plus a little, covers a failing program, which is charged at most what a
+     * whole one is. A span past 25,000 is cut to it.
+     */
     span: bigint;
     mustLand: bigint;
 }): Promise<Result<Trap | null, CashConversionError>> {

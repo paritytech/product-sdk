@@ -20,11 +20,11 @@ import {
     sizeFunding,
     withHeadroom,
 } from "./sizing.js";
+import { peopleUnder } from "./stack.fixture.js";
 import { conversionNetwork } from "./stack.js";
 
 const NETWORK = unwrapOk(
-    conversionNetwork({
-        network: "paseo",
+    await conversionNetwork(peopleUnder(), {
         chains: [
             { role: "AssetHub", genesisHash: "0xa", paraId: 1500 },
             { role: "People", genesisHash: "0xb", paraId: 1502 },
@@ -41,7 +41,7 @@ const FEE_PAYER = { creator: "fake" } as unknown as CommonSignerTxCreator;
 /** The headroom these tests ask: 1%. */
 const SLIPPAGE_BPS = 100n;
 
-const DOTUSD: ConversionRoute = { tier: "dotusd" };
+const DIRECT: ConversionRoute = { tier: "direct" };
 const PSM: ConversionRoute = { tier: "psm", external: USDT, feeRate: 5_000 };
 const POOL_FED_USDC: ConversionRoute = { tier: "pool", external: USDC };
 const POOL: ConversionRoute = { tier: "pool" };
@@ -293,12 +293,12 @@ describe("the sums a deposit is sized with", () => {
 });
 
 describe("sizeFunding", () => {
-    it("the dotUSD tier asks for the target, the buffer, the min_balance and the cushioned fees, and holds the gate to that", async () => {
+    it("the direct tier asks for the target, the buffer, the min_balance and the cushioned fees, and holds the gate to that", async () => {
         const { context, executed } = scriptedChains();
         const sizing = unwrapOk(
             await sizeFunding({
                 ...context,
-                route: DOTUSD,
+                route: DIRECT,
                 target: TARGET,
                 slippageBps: SLIPPAGE_BPS,
             }),
@@ -326,7 +326,7 @@ describe("sizeFunding", () => {
         unwrapOk(
             await sizeFunding({
                 ...context,
-                route: DOTUSD,
+                route: DIRECT,
                 target: 9_999_950n,
                 slippageBps: SLIPPAGE_BPS,
             }),
@@ -456,7 +456,7 @@ describe("sizeFunding", () => {
         expect(unpriced.message).toMatch(/no pool quotes this amount/);
 
         const noPeople = scriptedChains({ peopleFails: true }).context;
-        for (const route of [DOTUSD, PSM, POOL_FED_USDC, POOL]) {
+        for (const route of [DIRECT, PSM, POOL_FED_USDC, POOL]) {
             const error = unwrapErr(
                 await sizeFunding({
                     ...noPeople,
@@ -511,8 +511,8 @@ describe("quoteDepositValue", () => {
     const value = async (...args: Parameters<typeof priced>) =>
         unwrapOk((await priced(...args)).result);
 
-    it("the dotUSD tier: the deposit less the min_balance and the cushioned fees, then the buffer, with the deposit as the gate", async () => {
-        const { result, executed } = await priced(DOTUSD, 8_000_000n);
+    it("the direct tier: the deposit less the min_balance and the cushioned fees, then the buffer, with the deposit as the gate", async () => {
+        const { result, executed } = await priced(DIRECT, 8_000_000n);
         // 8,000,000 less 1 and 40,700 is 7,959,299, of which 53 is sent along for People's fee.
         expect(unwrapOk(result)).toStrictEqual({
             feesIn: "asset",
@@ -586,7 +586,7 @@ describe("quoteDepositValue", () => {
         const { context } = scriptedChains();
         const plain = { slippageBps: 0n, claimUnit: 1n };
         for (const [route, deposit] of [
-            [DOTUSD, 8_000_000n],
+            [DIRECT, 8_000_000n],
             [PSM, 8_000_000n],
             [POOL_FED_USDC, 8_000_000n],
             [POOL, 30_000_000_000n],
@@ -604,7 +604,7 @@ describe("quoteDepositValue", () => {
     });
 
     it("is null for a deposit the fee probe cannot be carved from, on every tier", async () => {
-        expect(await value(DOTUSD, 30_000n)).toBeNull();
+        expect(await value(DIRECT, 30_000n)).toBeNull();
         expect(await value(PSM, 100_000n)).toBeNull();
         expect(await value(POOL_FED_USDC, 100_000n)).toBeNull();
         expect(await value(POOL, 321_000_000n)).toBeNull();
@@ -614,7 +614,7 @@ describe("quoteDepositValue", () => {
         // Each clears the fee estimate and leaves nothing once the cushion and the dispatch fee
         // are out: 40,701, 110,439, 110,202 and 341,000,000 are what each tier asks beyond the
         // conversion. One unit more converts.
-        expect(await value(DOTUSD, 40_701n)).toBeNull();
+        expect(await value(DIRECT, 40_701n)).toBeNull();
         expect(await value(PSM, 110_439n)).toBeNull();
         expect(await value(POOL_FED_USDC, 110_202n)).toBeNull();
         expect(await value(POOL_FED_USDC, 105_000n)).toBeNull();
@@ -624,18 +624,18 @@ describe("quoteDepositValue", () => {
 
     it("is null, and no failure, for a deposit smaller than what People charges to run a program: a claim unit stands in for it", async () => {
         const hundredths = { slippageBps: SLIPPAGE_BPS, claimUnit: 10_000n };
-        expect(await value(DOTUSD, 40n, hundredths)).toBeNull();
-        expect(await value(DOTUSD, 0n, hundredths)).toBeNull();
+        expect(await value(DIRECT, 40n, hundredths)).toBeNull();
+        expect(await value(DIRECT, 0n, hundredths)).toBeNull();
         // With a claim unit People will not run a transfer of, its fee cannot be read at all.
-        const unread = unwrapErr((await priced(DOTUSD, 40n, exact)).result);
+        const unread = unwrapErr((await priced(DIRECT, 40n, exact)).result);
         expect(unread.message).toMatch(/destination fee estimate/);
     });
 
     it("is null where less than one claim unit would arrive, and promises the unit where one does", async () => {
         const hundredths = { slippageBps: SLIPPAGE_BPS, claimUnit: 10_000n };
         // 40,701 asked beyond the conversion and 53 sent along leave 9,999 of 50,753.
-        expect(await value(DOTUSD, 50_753n, hundredths)).toBeNull();
-        expect(await value(DOTUSD, 50_754n, hundredths)).toMatchObject({ receive: 10_000n });
+        expect(await value(DIRECT, 50_753n, hundredths)).toBeNull();
+        expect(await value(DIRECT, 50_754n, hundredths)).toMatchObject({ receive: 10_000n });
     });
 
     it("fails, rather than answering null, when a pool the route goes through gives no price", async () => {

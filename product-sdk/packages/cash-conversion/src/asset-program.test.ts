@@ -9,7 +9,7 @@ import { isErrorOf, unwrapErr, unwrapOk } from "@parity/result";
 import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
 import { describe, expect, it } from "vitest";
 import { NATIVE, assetHubLocal } from "./asset.js";
-import { DepositBelowFeesError } from "./errors.js";
+import { DepositBelowFeesError, NoPoolPriceError } from "./errors.js";
 import {
     FUNDING_PROGRAM_MAX_WEIGHT,
     buildAssetFundingProgram,
@@ -19,6 +19,7 @@ import {
     pricedAfterSpend,
     withFeeMargin,
 } from "./funding-program.js";
+import { peopleUnder } from "./stack.fixture.js";
 import { conversionNetwork } from "./stack.js";
 
 type Instruction = { type: string; value: unknown };
@@ -26,8 +27,7 @@ type Fungible = { id: unknown; fun: { type: string; value: bigint } };
 type ExecuteArgs = { message: { value: Instruction[] }; max_weight: unknown };
 
 const NETWORK = unwrapOk(
-    conversionNetwork({
-        network: "paseo",
+    await conversionNetwork(peopleUnder(), {
         chains: [
             { role: "AssetHub", genesisHash: "0xa", paraId: 1500 },
             { role: "People", genesisHash: "0xb", paraId: 1502 },
@@ -463,13 +463,13 @@ describe("estimateAssetProgramFees", () => {
                 ).message,
             ).toMatch(/pool holds no reserves/);
         }
-        expect(
-            unwrapErr(
-                await estimateAssetProgramFees({
-                    api: recordingApi({ dispatchExternal: undefined }).api,
-                    ...input,
-                }),
-            ).message,
-        ).toMatch(/cannot price the dispatch fee/);
+        const unpriced = unwrapErr(
+            await estimateAssetProgramFees({
+                api: recordingApi({ dispatchExternal: undefined }).api,
+                ...input,
+            }),
+        );
+        expect(unpriced.message).toMatch(/cannot price the dispatch fee/);
+        expect(isErrorOf(unpriced, NoPoolPriceError)).toBe(true);
     });
 });

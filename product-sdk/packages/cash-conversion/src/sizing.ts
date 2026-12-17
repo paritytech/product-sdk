@@ -11,10 +11,10 @@
  * fees, and the conversion gate re-reads the pool each time. The ask carries the existential
  * deposit and one more dispatch fee besides, which the gate does not count: an account the chain
  * keeps open leaves the first behind (native-balance.ts). On the tiers paid in the deposit
- * asset, the PSM, the asset-fed pool and dotUSD, the dispatch fee and the program's fees are
- * charged in that asset, its min_balance stays on the account, and the deposit the gate waits for
- * is frozen when it is sized: the fees in it are priced through a pool, and re-pricing
- * them would move the bar under a deposit already sized against it.
+ * asset, the PSM, the asset-fed pool and the direct tier, the dispatch fee and the program's fees
+ * are charged in that asset, its min_balance stays on the account, and the deposit the gate waits
+ * for is frozen when it is sized: the fees in it are priced through a pool, and re-pricing them
+ * would move the bar under a deposit already sized against it.
  *
  * The destination's execution fee is the same on every tier: extra CASH sent along, read from a
  * dry run of the forwarded program on People, with the margin on top.
@@ -44,7 +44,7 @@ import {
     destinationEarmark,
     estimateAssetProgramFees,
     estimateDestinationFeeCash,
-    estimateDotUsdProgramFees,
+    estimateDirectProgramFees,
     estimateFundingProgramFees,
     withFeeMargin,
 } from "./funding-program.js";
@@ -171,7 +171,7 @@ export interface NativeTerms {
     keepNativeForFees: bigint;
 }
 
-/** What a conversion on a tier paid in the deposit asset is held to: the PSM, the asset-fed pool, dotUSD. */
+/** What a conversion on a tier paid in the deposit asset is held to: the PSM, the asset-fed pool, the direct tier. */
 export interface AssetTerms {
     feesIn: "asset";
     /** As on `NativeTerms`. */
@@ -197,7 +197,7 @@ export interface NativeSizing extends NativeTerms {
 export interface AssetSizing extends AssetTerms {
     /**
      * The deposit to ask for. On the asset-fed pool tier it carries the headroom over
-     * `quotedDeposit`, which is the plain two-hop quote with the fees; on the PSM and dotUSD tiers,
+     * `quotedDeposit`, which is the plain two-hop quote with the fees; on the PSM and direct tiers,
      * whose rate does not move, the two are the same.
      */
     askedDeposit: bigint;
@@ -285,9 +285,9 @@ export function sizeFunding(
             feePayer,
         };
 
-        if (route.tier === "dotusd") {
+        if (route.tier === "direct") {
             const fees = okValue(
-                await estimateDotUsdProgramFees({ ...probe, depositUnderlying: buyTarget }),
+                await estimateDirectProgramFees({ ...probe, depositUnderlying: buyTarget }),
             );
             const quotedDeposit = assetDepositNeeded(buyTarget, fees);
             return assetSizing(remoteFeeBuffer, fees, quotedDeposit, quotedDeposit);
@@ -448,9 +448,9 @@ async function cashReachedBy(
         return quote;
     };
     try {
-        if (route.tier === "dotusd") {
+        if (route.tier === "direct") {
             const fees = okValue(
-                await estimateDotUsdProgramFees({ ...probe, depositUnderlying: deposit }),
+                await estimateDirectProgramFees({ ...probe, depositUnderlying: deposit }),
             );
             const left = leftAfter(beyondSpend(fees));
             return left === null ? null : { cash: left };

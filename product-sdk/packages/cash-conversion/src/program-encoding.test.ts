@@ -14,11 +14,12 @@ import { unwrapOk } from "@parity/result";
 import { getDynamicBuilder, getLookupFn } from "@polkadot-api/metadata-builders";
 import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
 import { decAnyMetadata, unifyMetadata } from "@polkadot-api/substrate-bindings";
-import { AccountId, getTypedCodecs } from "polkadot-api";
+import { AccountId, type SizedHex, getTypedCodecs } from "polkadot-api";
 import { describe, expect, it } from "vitest";
 import {
     type Location,
     NATIVE,
+    type NetworkId,
     assetHubLocal,
     quoteExactIn,
     quoteExactOut,
@@ -31,17 +32,17 @@ import {
     dryRunFundingProgram,
     estimateAssetProgramFees,
     estimateDestinationFeeCash,
-    estimateDotUsdProgramFees,
+    estimateDirectProgramFees,
     estimateFundingProgramFees,
     forwardedProgramStandIn,
     peopleDest,
 } from "./funding-program.js";
 import { buildPsmBatch, dryRunPsmBatch, estimatePsmBatchFees } from "./psm-batch.js";
 import type { PsmRoute } from "./route.js";
+import { peopleUnder } from "./stack.fixture.js";
 import { type StackDescriptor, conversionNetwork } from "./stack.js";
 
 const PASEO: StackDescriptor = {
-    network: "paseo",
     chains: [
         { role: "Relay", genesisHash: `0x${"0c".repeat(32)}` },
         { role: "AssetHub", genesisHash: `0x${"0a".repeat(32)}`, paraId: 1500 },
@@ -50,7 +51,7 @@ const PASEO: StackDescriptor = {
     assets: [{ role: "payment", chain: "AssetHub", pallet: "Assets", id: 50000413 }],
     coinage: { chain: "People", instance: 0 },
 };
-const NETWORK = unwrapOk(conversionNetwork(PASEO));
+const NETWORK = unwrapOk(await conversionNetwork(peopleUnder(), PASEO));
 const USDT = assetHubLocal(1984);
 /** KSM as Polkadot Asset Hub keys it: a foreign asset, which no u32 id can name. */
 const KSM: Location = {
@@ -382,10 +383,10 @@ describe.each(TRANSFERS)("what Asset Hub reads of a %s", (transfer) => {
         },
     );
 
-    it("the dotUSD tier: the underlying sent as it is", async () => {
+    it("the direct tier: the underlying sent as it is", async () => {
         const { api, readings } = chains();
         unwrapOk(
-            await estimateDotUsdProgramFees({
+            await estimateDirectProgramFees({
                 ...landing,
                 api,
                 depositUnderlying: 5_143_041n,
@@ -456,10 +457,13 @@ describe("what Asset Hub reads of a deposit and of the pool quotes", () => {
 });
 
 describe("the claimer a program names", () => {
-    it.each(["kusama", "westend"])(
-        "reads as sent under the relay network of a %s stack, a form Paseo's does not take",
-        async (name) => {
-            const network = unwrapOk(conversionNetwork({ ...PASEO, network: name }));
+    it.each<[string, NetworkId]>([
+        ["Kusama", { type: "Kusama", value: undefined }],
+        ["a genesis hash", { type: "ByGenesis", value: `0x${"0c".repeat(32)}` as SizedHex<32> }],
+    ])(
+        "reads as sent when People's network is %s, a form Paseo's does not take",
+        async (_, relayNetwork) => {
+            const network = unwrapOk(await conversionNetwork(peopleUnder(relayNetwork), PASEO));
             const { api, readings } = chains();
             unwrapOk(
                 await estimateFundingProgramFees({

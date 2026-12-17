@@ -6,13 +6,15 @@
 // RPC lists.
 
 import { isErrorOf, unwrapErr, unwrapOk } from "@parity/result";
+import type { SizedHex } from "polkadot-api";
 import { describe, expect, it } from "vitest";
-import { StackDescriptorError } from "./errors.js";
-import { type StackDescriptor, conversionNetwork } from "./stack.js";
+import type { Junctions, NetworkId } from "./asset.js";
+import { CashConversionError, StackDescriptorError } from "./errors.js";
+import { peopleUnder } from "./stack.fixture.js";
+import { type PeopleNetworkReads, type StackDescriptor, conversionNetwork } from "./stack.js";
 
 /** Paseo Next v2. */
 const PASEO_NEXT_V2: StackDescriptor = {
-    network: "paseo",
     chains: [
         {
             genesisHash: "0x374057be67b355151f271ff70c3db98308c62c8adc48dc6724b6a009a1a014fd",
@@ -40,7 +42,6 @@ const PASEO_NEXT_V2: StackDescriptor = {
 
 /** Polkadot, as PCF signs it. */
 const POLKADOT: StackDescriptor = {
-    network: "polkadot",
     chains: [
         {
             genesisHash: "0x91b171bb158e2d3848fa23a9f1c25182fb8e20313b2c1eb49219da7a70ce90c3",
@@ -85,74 +86,106 @@ const cashLocations = (assetHubParaId: number, assetId: number) => ({
     },
 });
 
+const POLKADOT_NETWORK: NetworkId = { type: "Polkadot", value: undefined };
+
+/** A People whose universal location is `universal`. */
+const peopleAt = (universal: Junctions): PeopleNetworkReads => ({
+    constants: { PolkadotXcm: { UniversalLocation: async () => universal } },
+});
+
 describe("conversionNetwork", () => {
-    it("reads Paseo Next v2: CASH is asset 50000413 on Asset Hub 1500, held on People 1502", () => {
-        expect(unwrapOk(conversionNetwork(PASEO_NEXT_V2))).toStrictEqual({
+    it("reads Paseo Next v2: CASH is asset 50000413 on Asset Hub 1500, held on People 1502", async () => {
+        // Paseo's People names its accounts under Polkadot.
+        const people = peopleUnder(POLKADOT_NETWORK);
+        expect(unwrapOk(await conversionNetwork(people, PASEO_NEXT_V2))).toStrictEqual({
             assetHub: { genesisHash: PASEO_NEXT_V2.chains[1].genesisHash, paraId: 1500 },
             people: { genesisHash: PASEO_NEXT_V2.chains[2].genesisHash, paraId: 1502 },
             cash: cashLocations(1500, 50000413),
             coinage: { instance: 0 },
-            // Paseo's runtimes name signed accounts under Polkadot, the network they mirror.
-            relayNetwork: { type: "Polkadot", value: undefined },
+            relayNetwork: POLKADOT_NETWORK,
         });
     });
 
-    it("reads Polkadot: the same shape with its own ids, so nothing names Paseo", () => {
-        expect(unwrapOk(conversionNetwork(POLKADOT))).toStrictEqual({
+    it("reads Polkadot: the same shape with its own ids, so nothing names Paseo", async () => {
+        const people = peopleUnder(POLKADOT_NETWORK);
+        expect(unwrapOk(await conversionNetwork(people, POLKADOT))).toStrictEqual({
             assetHub: { genesisHash: POLKADOT.chains[1].genesisHash, paraId: 1000 },
             people: { genesisHash: POLKADOT.chains[2].genesisHash, paraId: 1004 },
             cash: cashLocations(1000, 7873),
             coinage: { instance: 0 },
-            relayNetwork: { type: "Polkadot", value: undefined },
+            relayNetwork: POLKADOT_NETWORK,
         });
     });
 
-    it("names Kusama's network by name, and any other by its relay's genesis", () => {
-        expect(
-            unwrapOk(conversionNetwork({ ...POLKADOT, network: "kusama" })).relayNetwork,
-        ).toEqual({
-            type: "Kusama",
-            value: undefined,
-        });
-        expect(
-            unwrapOk(conversionNetwork({ ...POLKADOT, network: "westend" })).relayNetwork,
-        ).toEqual({
-            type: "ByGenesis",
-            value: POLKADOT.chains[0].genesisHash,
-        });
-        const error = unwrapErr(
-            conversionNetwork({
-                ...POLKADOT,
-                network: "westend",
-                chains: POLKADOT.chains.slice(1),
-            }),
-        );
-        expect(error.message).toMatch(/no Relay chain/);
-    });
-
-    it.each([
-        ["too short", "0x91b171bb"],
-        ["too long", `0x${"91".repeat(33)}`],
-        ["not hex", `0x${"zz".repeat(32)}`],
-        ["without its 0x", "91".repeat(32)],
+    it.each<[string, NetworkId]>([
+        ["Kusama", { type: "Kusama", value: undefined }],
+        ["a genesis hash", { type: "ByGenesis", value: `0x${"0c".repeat(32)}` as SizedHex<32> }],
     ])(
-        "refuses to name a network by a relay genesis that is %s: a location carries exactly 32 bytes",
-        (_, genesisHash) => {
-            const [relay, ...parachains] = POLKADOT.chains;
-            const chains = [{ ...relay, genesisHash }, ...parachains];
-            const error = unwrapErr(conversionNetwork({ ...POLKADOT, network: "westend", chains }));
-            expect(isErrorOf(error, StackDescriptorError)).toBe(true);
-            expect(error.message).toMatch(/genesis hash is not 32 bytes/);
-            // A named network never reads the relay's genesis, so a malformed one does not matter.
-            expect(conversionNetwork({ ...POLKADOT, chains }).ok).toBe(true);
+        "takes the network from People, here %s: a claim must name the one People does",
+        async (_, network) => {
+            const read = unwrapOk(await conversionNetwork(peopleUnder(network), POLKADOT));
+            expect(read.relayNetwork).toEqual(network);
         },
     );
+
+    it("reads the network of a universal location that is the network alone", async () => {
+        const people = peopleAt({
+            type: "X1",
+            value: { type: "GlobalConsensus", value: POLKADOT_NETWORK },
+        });
+        expect(unwrapOk(await conversionNetwork(people, POLKADOT)).relayNetwork).toEqual(
+            POLKADOT_NETWORK,
+        );
+    });
+
+    it.each<[string, Junctions]>([
+        ["empty", { type: "Here", value: undefined }],
+        ["a parachain alone", { type: "X1", value: { type: "Parachain", value: 1004 } }],
+        [
+            "a parachain before its network",
+            {
+                type: "X2",
+                value: [
+                    { type: "Parachain", value: 1004 },
+                    { type: "GlobalConsensus", value: POLKADOT_NETWORK },
+                ],
+            },
+        ],
+    ])(
+        "refuses a People whose universal location is %s: no network to claim under",
+        async (_, universal) => {
+            const error = unwrapErr(await conversionNetwork(peopleAt(universal), POLKADOT));
+            expect(isErrorOf(error, CashConversionError)).toBe(true);
+            expect(error.message).toMatch(/does not start with a network/);
+        },
+    );
+
+    it("fails when People does not answer, with what it threw as the cause", async () => {
+        const down = new Error("People is unreachable");
+        const people: PeopleNetworkReads = {
+            constants: {
+                PolkadotXcm: {
+                    UniversalLocation: async () => {
+                        throw down;
+                    },
+                },
+            },
+        };
+        const error = unwrapErr(await conversionNetwork(people, POLKADOT));
+        expect(isErrorOf(error, CashConversionError)).toBe(true);
+        expect(error.cause).toBe(down);
+    });
 
     it.each<[string, StackDescriptor, RegExp]>([
         [
             "no People chain",
             { ...POLKADOT, chains: POLKADOT.chains.slice(0, 2) },
             /no People chain/,
+        ],
+        [
+            "two People chains",
+            { ...POLKADOT, chains: [...POLKADOT.chains, { ...POLKADOT.chains[2], paraId: 2004 }] },
+            /more than one People chain/,
         ],
         [
             "an Asset Hub without a parachain id",
@@ -184,8 +217,8 @@ describe("conversionNetwork", () => {
             { ...POLKADOT, coinage: { chain: "AssetHub", instance: 0 } },
             /does not run Coinage on People/,
         ],
-    ])("refuses a stack with %s", (_, descriptor, message) => {
-        const error = unwrapErr(conversionNetwork(descriptor));
+    ])("refuses a stack with %s", async (_, descriptor, message) => {
+        const error = unwrapErr(await conversionNetwork(peopleUnder(), descriptor));
         expect(isErrorOf(error, StackDescriptorError)).toBe(true);
         expect(error.message).toMatch(message);
     });

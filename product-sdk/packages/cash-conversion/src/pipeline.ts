@@ -217,12 +217,12 @@ export function includedInBlock(
 /**
  * The event a successful transaction of each tier carries once it converted the deposit. A fee
  * paid in an asset other than the native is swapped through the pool as well, so on the PSM tier
- * only the mint counts. The dotUSD tier exchanges nothing: its successful send is the conversion.
+ * only the mint counts. The direct tier exchanges nothing: its successful send is the conversion.
  */
 const CONVERSION_EVENT = {
     psm: { pallet: "Psm", name: "Minted" },
     pool: { pallet: "AssetConversion", name: "SwapCreditExecuted" },
-    dotusd: null,
+    direct: null,
 } satisfies Record<ConversionRoute["tier"], { pallet: string; name: string } | null>;
 
 /**
@@ -258,7 +258,7 @@ function swapEndsInCash(path: unknown, network: ConversionNetwork): boolean {
  * The CASH an inclusion's events say the program sent to People, earmark included, on the pool
  * tier: what the last exchange into CASH returned, which the program sends whole. Null on the
  * other tiers, whose figure is known before the submit: the PSM's batch withdraws the fixed
- * amount it was built with, whatever its mint paid out, and the dotUSD tier exchanges nothing.
+ * amount it was built with, whatever its mint paid out, and the direct tier exchanges nothing.
  * Null too when the events do not say.
  */
 export function sentAmountOf(
