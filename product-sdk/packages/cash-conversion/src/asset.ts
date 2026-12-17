@@ -7,7 +7,7 @@
  */
 import { type Result, err, normalizeError, ok } from "@parity/result";
 import type { Enum, FixedSizeArray, SizedHex } from "polkadot-api";
-import { CashConversionError } from "./errors.js";
+import { CashConversionError, NoPoolPriceError } from "./errors.js";
 
 /** A consensus system a junction names: XCM v5's `NetworkId`. */
 export type NetworkId = Enum<{
@@ -403,8 +403,8 @@ const exactOut = (
 
 /**
  * The `give` that buys exactly `amountOut` of `get` through their pool right now, the pool's fee
- * included. Fails when the chain gives no price: the pool holds less than the amount, or the pair
- * has no pool.
+ * included. Fails with `NoPoolPriceError` when the chain gives no price: the pool holds less than
+ * the amount, or the pair has no pool.
  */
 export async function quoteExactOut(
     api: AssetHubFeeQuotes,
@@ -417,7 +417,7 @@ export async function quoteExactOut(
         const quoted = await exactOut(api, give, get, amountOut, at);
         if (quoted === undefined) {
             return err(
-                new CashConversionError(
+                new NoPoolPriceError(
                     "no pool quotes this amount: too little liquidity, or no pool for the pair",
                 ),
             );
@@ -434,7 +434,7 @@ export type FeeQuoteOptions = ReadOptions & { symbol?: string };
 /**
  * `feeNative` as ChargeAssetTxPayment takes it in the asset at `location`: the pallet swaps
  * exactly the native fee out of the asset's pool, so the charge is the exact-out quote for it,
- * pool fee included. Fails when the pool cannot price it.
+ * pool fee included. Fails with `NoPoolPriceError` when the pool cannot price it.
  */
 export async function priceNativeFeeIn(
     api: AssetHubFeeQuotes,
@@ -445,9 +445,7 @@ export async function priceNativeFeeIn(
     try {
         const priced = await exactOut(api, location, NATIVE, feeNative, at);
         if (priced === undefined) {
-            return err(
-                new CashConversionError(`the pool cannot price the dispatch fee in ${symbol}`),
-            );
+            return err(new NoPoolPriceError(`the pool cannot price the dispatch fee in ${symbol}`));
         }
         return ok(priced);
     } catch (cause) {

@@ -9,7 +9,7 @@ import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
 import { AccountId } from "polkadot-api";
 import { describe, expect, it } from "vitest";
 import { NATIVE } from "./asset.js";
-import { DepositBelowFeesError } from "./errors.js";
+import { CashConversionError, DepositBelowFeesError, NoPoolPriceError } from "./errors.js";
 import {
     FUNDING_PROGRAM_MAX_WEIGHT,
     buildFundingProgram,
@@ -21,6 +21,7 @@ import {
     forwardedProgramStandIn,
     peopleDest,
     receivedIn,
+    unpricedDispatch,
     withFeeMargin,
 } from "./funding-program.js";
 import { peopleUnder } from "./stack.fixture.js";
@@ -358,6 +359,24 @@ describe("convertibleOf", () => {
         expect(() =>
             convertibleOf({ what: "fee estimate", deposit: 5n, dispatchFee: 0n, heldBack: 5n }),
         ).toThrow("fee estimate: 5 does not cover the 5 held back for fees");
+    });
+});
+
+describe("unpricedDispatch", () => {
+    it("names the failure, and keeps a pool without a price apart from a read that failed", () => {
+        const noPrice = new NoPoolPriceError("the pool cannot price the dispatch fee in USDT");
+        const unpriced = unpricedDispatch("fee estimate", noPrice);
+        expect(isErrorOf(unpriced, NoPoolPriceError)).toBe(true);
+        expect(unpriced.message).toBe(
+            "fee estimate: the pool cannot price the dispatch fee in USDT",
+        );
+        expect(unpriced.cause).toBe(noPrice);
+
+        const closed = new CashConversionError("socket closed");
+        const failed = unpricedDispatch("fee estimate", closed);
+        expect(isErrorOf(failed, NoPoolPriceError)).toBe(false);
+        expect(failed.message).toBe("fee estimate: socket closed");
+        expect(failed.cause).toBe(closed);
     });
 });
 

@@ -10,7 +10,7 @@ import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
 import { AccountId } from "polkadot-api";
 import { describe, expect, it } from "vitest";
 import { type Location, NATIVE, assetHubLocal, sameLocation } from "./asset.js";
-import { DepositBelowFeesError, ProgramRejectedError } from "./errors.js";
+import { DepositBelowFeesError, NoPoolPriceError, ProgramRejectedError } from "./errors.js";
 import {
     FEE_MARGIN_BPS,
     FUNDING_PROGRAM_MAX_WEIGHT,
@@ -611,9 +611,9 @@ describe("estimatePsmBatchFees", () => {
 
     it("refuses when the pool cannot price the dispatch fee in the external", async () => {
         const { api } = recordingApi({ dispatchExternal: undefined });
-        expect(unwrapErr(await estimatePsmBatchFees({ api, ...input })).message).toMatch(
-            /cannot price the dispatch fee/,
-        );
+        const unpriced = unwrapErr(await estimatePsmBatchFees({ api, ...input }));
+        expect(unpriced.message).toMatch(/cannot price the dispatch fee/);
+        expect(isErrorOf(unpriced, NoPoolPriceError)).toBe(true);
     });
 });
 

@@ -30,6 +30,7 @@ export {
     CashConversionError,
     DepositBelowFeesError,
     NoCashTransferError,
+    NoPoolPriceError,
     ProgramRejectedError,
     StackDescriptorError,
 } from "./errors.js";

@@ -23,7 +23,7 @@ import {
     readDeposit,
     sameLocation,
 } from "./asset.js";
-import { CashConversionError } from "./errors.js";
+import { CashConversionError, NoPoolPriceError } from "./errors.js";
 
 const USDT = assetHubLocal(1984);
 
@@ -270,22 +270,25 @@ describe("priceNativeFeeIn", () => {
         expect(quotes).toStrictEqual([[USDT, NATIVE, 1_000n, true, { at: "best" }]]);
     });
 
-    it("reads the block it is told to, and names the asset when the pool cannot price it", async () => {
+    it("reads the block it is told to, and fails with NoPoolPriceError naming the asset when the pool cannot price it", async () => {
         const { api, quotes } = fakeAssetHub({ quote: undefined });
         const error = unwrapErr(
             await priceNativeFeeIn(api, USDT, 1_000n, { at: "finalized", symbol: "USDT" }),
         );
+        expect(isErrorOf(error, NoPoolPriceError)).toBe(true);
         expect(error.message).toBe("the pool cannot price the dispatch fee in USDT");
         expect(quotes[0][4]).toStrictEqual({ at: "finalized" });
     });
 
-    it("returns a quote that did not answer on the error channel", async () => {
+    it("returns a quote that did not answer on the error channel, as a failed read and not as a pool without a price", async () => {
         const { api } = fakeAssetHub({
             quote: async () => {
                 throw new Error("socket closed");
             },
         });
-        expect(unwrapErr(await priceNativeFeeIn(api, USDT, 1_000n)).message).toBe("socket closed");
+        const error = unwrapErr(await priceNativeFeeIn(api, USDT, 1_000n));
+        expect(error.message).toBe("socket closed");
+        expect(isErrorOf(error, NoPoolPriceError)).toBe(false);
     });
 });
 
@@ -407,11 +410,18 @@ describe("the pool quotes", () => {
         expect(asked).toStrictEqual([["exact out", USDT, NATIVE, 1_000n, true, { at: "best" }]]);
     });
 
-    it("quoteExactOut fails when the pool cannot price it: there is no smaller question to ask", async () => {
-        const { api } = fakePool(undefined);
-        const error = unwrapErr(await quoteExactOut(api, USDT, NATIVE, 1_000n));
-        expect(isErrorOf(error, CashConversionError)).toBe(true);
-        expect(error.message).toMatch(/no pool quotes this amount/);
+    it("quoteExactOut fails with NoPoolPriceError when the pool cannot price it, which a caller can tell from a read that failed", async () => {
+        const unpriced = unwrapErr(
+            await quoteExactOut(fakePool(undefined).api, USDT, NATIVE, 1_000n),
+        );
+        expect(isErrorOf(unpriced, NoPoolPriceError)).toBe(true);
+        expect(unpriced.message).toMatch(/no pool quotes this amount/);
+        const dead = fakePool(async () => {
+            throw new Error("socket closed");
+        });
+        const failed = unwrapErr(await quoteExactOut(dead.api, USDT, NATIVE, 1_000n));
+        expect(isErrorOf(failed, CashConversionError)).toBe(true);
+        expect(isErrorOf(failed, NoPoolPriceError)).toBe(false);
     });
 
     it("both read the block they are told to and return a quote that did not answer on the error channel", async () => {

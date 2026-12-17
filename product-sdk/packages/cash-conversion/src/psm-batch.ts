@@ -52,6 +52,7 @@ import {
     priceDelivery,
     priceDispatchFee,
     realForwardedProgram,
+    unpricedDispatch,
     weighAndPrice,
     withFeeMargin,
 } from "./funding-program.js";
@@ -162,8 +163,9 @@ export function buildPsmBatch(api: AssetHubProgramApi, args: PsmBatchArgs): PsmB
 
 /**
  * Every cost of the batch, measured against the batch itself: all in the external, the dispatch in
- * the native as well. Fails when the runtime declines a read, and with `DepositBelowFeesError` when
- * the deposit does not cover what is held back from the mint.
+ * the native as well. Fails when the runtime declines a read, with `NoPoolPriceError` when no pool
+ * prices the dispatch fee in the external, and with `DepositBelowFeesError` when the deposit does
+ * not cover what is held back from the mint.
  */
 export function estimatePsmBatchFees(args: {
     api: AssetHubProgramApi;
@@ -263,11 +265,7 @@ export function estimatePsmBatchFees(args: {
             args.feePayer,
             external,
         );
-        if (!dispatch.ok) {
-            throw new CashConversionError(`${what}: ${dispatch.error.message}`, {
-                cause: dispatch.error,
-            });
-        }
+        if (!dispatch.ok) throw unpricedDispatch(what, dispatch.error);
 
         const feeAllowanceExternal = withFeeMargin(localExternal + deliveryExternal);
         return {

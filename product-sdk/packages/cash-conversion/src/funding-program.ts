@@ -69,6 +69,7 @@ import { describeDispatchError } from "./dispatch-error.js";
 import {
     CashConversionError,
     DepositBelowFeesError,
+    NoPoolPriceError,
     ProgramRejectedError,
     attempt,
 } from "./errors.js";
@@ -1014,6 +1015,15 @@ export function priceDispatchFee(
     });
 }
 
+/**
+ * A failed `priceDispatchFee` as an estimator reports it: named by `what`, and still a
+ * `NoPoolPriceError` when the pool gave no price, so a caller can tell that from a failed read.
+ */
+export function unpricedDispatch(what: string, error: CashConversionError): CashConversionError {
+    const Reported = error instanceof NoPoolPriceError ? NoPoolPriceError : CashConversionError;
+    return new Reported(`${what}: ${error.message}`, { cause: error });
+}
+
 /** The min_balance of `asset`, as the fee estimators need it, or the error that stops them. */
 export async function minBalanceOf(
     api: AssetHubAssetReads,
@@ -1031,7 +1041,8 @@ export async function minBalanceOf(
 
 /**
  * Every cost of the asset-fed pool tier's program, measured against the program itself: all in the
- * asset, the dispatch in the native as well. Fails when the runtime declines a read, and with
+ * asset, the dispatch in the native as well. Fails when the runtime declines a read, with
+ * `NoPoolPriceError` when no pool prices the dispatch fee in the asset, and with
  * `DepositBelowFeesError` when the deposit does not cover what is held back.
  */
 export function estimateAssetProgramFees(args: {
@@ -1154,11 +1165,7 @@ export function estimateAssetProgramFees(args: {
             args.feePayer,
             args.asset,
         );
-        if (!dispatch.ok) {
-            throw new CashConversionError(`${what}: ${dispatch.error.message}`, {
-                cause: dispatch.error,
-            });
-        }
+        if (!dispatch.ok) throw unpricedDispatch(what, dispatch.error);
 
         const feeAllowanceExternal = withFeeMargin(localExternal + deliveryExternal);
         return {
@@ -1176,7 +1183,8 @@ export function estimateAssetProgramFees(args: {
 
 /**
  * Every cost of the direct tier's program, measured against the program itself: all in the
- * underlying, the dispatch in the native as well. Fails when the runtime declines a read, and with
+ * underlying, the dispatch in the native as well. Fails when the runtime declines a read, with
+ * `NoPoolPriceError` when no pool prices the dispatch fee in the underlying, and with
  * `DepositBelowFeesError` when the deposit does not cover what is held back.
  */
 export function estimateDirectProgramFees(args: {
@@ -1274,11 +1282,7 @@ export function estimateDirectProgramFees(args: {
             args.feePayer,
             underlying,
         );
-        if (!dispatch.ok) {
-            throw new CashConversionError(`${what}: ${dispatch.error.message}`, {
-                cause: dispatch.error,
-            });
-        }
+        if (!dispatch.ok) throw unpricedDispatch(what, dispatch.error);
 
         const feeAllowanceExternal = withFeeMargin(localExternal + deliveryExternal);
         return {

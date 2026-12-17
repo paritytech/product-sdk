@@ -46,6 +46,17 @@ export class NoCashTransferError extends CashConversionError {
 }
 
 /**
+ * Asset Hub gives no price for the amount: the pair has no pool, or its pool holds too little for
+ * it. The chain answered, so this is not a read that failed.
+ */
+export class NoPoolPriceError extends CashConversionError {
+    constructor(message: string, options?: ErrorOptions) {
+        super(message, options);
+        this.name = "NoPoolPriceError";
+    }
+}
+
+/**
  * The deposit does not cover what a program keeps out of the conversion for its own fees. A
  * caller pricing a deposit already on the account reads it as nothing to convert.
  */
