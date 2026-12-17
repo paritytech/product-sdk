@@ -18,7 +18,7 @@ export interface ExistentialDepositRead {
     constants: { Balances: { ExistentialDeposit(): Promise<bigint> } };
 }
 
-/** How `sendableNative` is told to count. */
+/** How the native an account can send is counted. */
 export interface SendableNativeOptions {
     /** Hold the existential deposit back whatever the account's references say. */
     keepAlive?: boolean;

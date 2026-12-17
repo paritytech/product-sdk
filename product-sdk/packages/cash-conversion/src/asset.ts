@@ -318,8 +318,9 @@ export interface AssetHubDepositReads extends ExistentialDepositRead {
 }
 
 /**
- * What `who` holds of the asset at `location` on Asset Hub: the native it can send
- * (`sendableNative`), or the holding in the pallet the location names. All of it reads as the
+ * What `who` holds of the asset at `location` on Asset Hub. For the native that is what it can
+ * send: the free balance less the larger of what a freeze and the existential deposit hold back.
+ * For any other asset it is the holding in the pallet the location names. All of it reads as the
  * deposit, so `who` is an account that holds nothing of the asset but what it was sent to convert.
  * `0n` when nothing, which is also what an asset the chain does not have reads as. The best block
  * answers unless another is named, and a caller deciding that a deposit has arrived names the

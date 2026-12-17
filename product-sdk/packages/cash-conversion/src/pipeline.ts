@@ -7,7 +7,7 @@
  * fees in the native, exchanges the rest through the pool inside the XCM holding and sends the
  * result to the account's People address. On the PSM tier one batch mints CASH and sends it, its
  * fees paid in the external. The pool tier fed with an asset exchanges it for the native and the
- * native for CASH, its fees paid in the asset. On the dotUSD tier the deposit is the CASH asset
+ * native for CASH, its fees paid in the asset. On the direct tier the deposit is the CASH asset
  * itself, sent with nothing to exchange.
  *
  * EVERYTHING THE ACCOUNT HOLDS IS CONVERTED AND MOVED. The account serves one run, so anything
@@ -786,7 +786,7 @@ async function gateOf(
         }
         const fees = await read(
             estimateDirectProgramFees({ ...probe, depositUnderlying: balances.deposit }),
-            "dotUSD program fee estimate",
+            "direct program fee estimate",
         );
         return {
             depositNeeded: frozen ?? assetDepositNeeded(buyNow, fees),
@@ -1026,14 +1026,14 @@ async function swapThroughAssetPool(
 }
 
 /**
- * The dotUSD tier: send everything the dispatch fee with its margin and what is held back leave.
+ * The direct tier: send everything the dispatch fee with its margin and what is held back leave.
  * Nothing is exchanged, so there is no quote to take and no price to wait for.
  */
-async function sendDotUsd(conversion: Conversion, fees: AssetLegFees): Promise<void> {
+async function sendDirect(conversion: Conversion, fees: AssetLegFees): Promise<void> {
     const { input, balances, forTarget, earmark } = conversion;
     const { api, network } = input;
     const cash = network.cash.location;
-    const what = "dotUSD program";
+    const what = "direct program";
     const carve = (dispatchFee: bigint) => {
         const send = convertibleOf({
             what,
@@ -1300,7 +1300,7 @@ async function tick(input: TickInput, state: TickState): Promise<TickOutcome> {
         earmark,
     };
     if (route.tier === "direct") {
-        await sendDotUsd(conversion, pricedFees(gate, "dotUSD"));
+        await sendDirect(conversion, pricedFees(gate, "direct"));
     } else if (route.tier === "psm") {
         await mintThroughPsm(conversion, route, pricedFees(gate, "psm"));
     } else if (isAssetPoolRoute(route)) {

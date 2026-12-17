@@ -166,8 +166,8 @@ const ASSET_TERMS: ConversionTerms = {
     quotedDeposit: ASSET_DEPOSIT,
 };
 
-// The dotUSD tier: the same target from a deposit of CASH itself, every fee in it.
-const DOTUSD: ConversionRoute = { tier: "direct" };
+// The direct tier: the same target from a deposit of CASH itself, every fee in it.
+const DIRECT: ConversionRoute = { tier: "direct" };
 /** The program's dispatch fee as it is charged in CASH: the pool's price for DISPATCH. */
 const DISPATCH_CASH = 4_000n;
 /** CASH's min_balance on the scripted chain. */
@@ -182,11 +182,11 @@ const BEYOND_SEND = MIN_BALANCE_CASH + withFeeMargin(DISPATCH_CASH + LOCAL_ASSET
  * The CASH a top-up is sized at: the target with its buffer, the min_balance and one cushion over
  * every fee. Nothing is exchanged, so there is no quote in it.
  */
-const DOTUSD_DEPOSIT = BUY + BEYOND_SEND;
-const DOTUSD_TERMS: ConversionTerms = {
+const DIRECT_DEPOSIT = BUY + BEYOND_SEND;
+const DIRECT_TERMS: ConversionTerms = {
     feesIn: "asset",
     remoteFeeBuffer: BUFFER,
-    quotedDeposit: DOTUSD_DEPOSIT,
+    quotedDeposit: DIRECT_DEPOSIT,
 };
 
 /** The account on People, as the program names it and as People's events show it. */
@@ -1408,11 +1408,11 @@ function fundedAssetPool(opts: Parameters<typeof scriptedAssetPoolWorld>[0] = {}
 }
 
 /**
- * Scripted Asset Hub and People for the dotUSD tier: a holding of CASH itself, its fee reads, and
+ * Scripted Asset Hub and People for the direct tier: a holding of CASH itself, its fee reads, and
  * the program as the runtime runs it. There is no pool to exchange through: a program that asks
  * for an exchange fails, and the one price the tier reads is the dispatch fee's in CASH.
  */
-function scriptedDotUsdWorld(
+function scriptedDirectWorld(
     opts: {
         arrivalAfterReads?: number;
         peopleDryRunError?: string;
@@ -1511,7 +1511,7 @@ function scriptedDotUsdWorld(
         },
     });
     const cashOnly = (id: number, options?: { at?: string }) => {
-        if (id !== cashId) throw new Error(`asset ${id} read on the dotUSD tier`);
+        if (id !== cashId) throw new Error(`asset ${id} read on the direct tier`);
         if (options?.at !== "best" && options?.at !== "finalized") {
             throw new Error(`read at ${String(options?.at)}`);
         }
@@ -1523,7 +1523,7 @@ function scriptedDotUsdWorld(
                 BlockHash: chain.BlockHash,
                 Account: {
                     getValue: async () => {
-                        throw new Error("native read on the dotUSD tier");
+                        throw new Error("native read on the direct tier");
                     },
                 },
             },
@@ -1556,10 +1556,10 @@ function scriptedDotUsdWorld(
                     expect([give, get]).toEqual([CASH, NATIVE]);
                     if (out === DISPATCH) return state.dispatchCash;
                     if (out === DISPATCH + 1n) return dispatchOnProgram();
-                    throw new Error(`a quote for ${out} of the native on the dotUSD tier`);
+                    throw new Error(`a quote for ${out} of the native on the direct tier`);
                 },
                 quote_price_exact_tokens_for_tokens: async () => {
-                    throw new Error("exact-in quote on the dotUSD tier");
+                    throw new Error("exact-in quote on the direct tier");
                 },
             },
             DryRunApi: {
@@ -1620,10 +1620,10 @@ function scriptedDotUsdWorld(
     return { state, chain, nonce: chain.nonce, people, peopleApi, api };
 }
 
-/** The dotUSD world holding the deposit the top-up was sized at. */
-function fundedDotUsd(opts: Parameters<typeof scriptedDotUsdWorld>[0] = {}) {
-    const world = scriptedDotUsdWorld(opts);
-    world.state.cashAh = DOTUSD_DEPOSIT;
+/** The direct tier's world holding the deposit the top-up was sized at. */
+function fundedDirect(opts: Parameters<typeof scriptedDirectWorld>[0] = {}) {
+    const world = scriptedDirectWorld(opts);
+    world.state.cashAh = DIRECT_DEPOSIT;
     return world;
 }
 
@@ -3034,28 +3034,28 @@ describe("tickOnce on the pool tier fed with an asset", () => {
     });
 });
 
-describe("tickOnce on the dotUSD tier", () => {
-    const driveDotUsd = (
+describe("tickOnce on the direct tier", () => {
+    const driveDirect = (
         world: Driveable,
         ticks: number,
         state: TickState = freshTickState(),
         overrides: Partial<TickInput> = {},
-    ) => drive(world, ticks, state, DOTUSD, DOTUSD_TERMS, overrides);
+    ) => drive(world, ticks, state, DIRECT, DIRECT_TERMS, overrides);
 
     it("sends the CASH with no exchange one tick at a time: program, arrival, done", async () => {
-        const world = scriptedDotUsdWorld({ arrivalAfterReads: 2 });
-        const idle = await driveDotUsd(world, 1);
+        const world = scriptedDirectWorld({ arrivalAfterReads: 2 });
+        const idle = await driveDirect(world, 1);
         expect(idle.steps).toEqual(["await-deposit"]);
         expect(idle.state.fundsSeenAt).toBeNull();
 
-        world.state.cashAh = DOTUSD_DEPOSIT;
-        const run = await driveDotUsd(world, 6, idle.state);
+        world.state.cashAh = DIRECT_DEPOSIT;
+        const run = await driveDirect(world, 6, idle.state);
         expect(run.steps).toEqual(["convert", "await-arrival", "done"]);
         expect(run.txs).toEqual(["convert"]);
         expect(run.state).toMatchObject({ attempts: 1, xcmSubmitted: true });
         // Everything the dispatch fee with its margin and the held-back part leave is sent: the
         // target with its buffer.
-        const send = DOTUSD_DEPOSIT - DISPATCH_CASH_KEPT - HELD_BACK_CASH;
+        const send = DIRECT_DEPOSIT - DISPATCH_CASH_KEPT - HELD_BACK_CASH;
         expect(send).toBe(BUY);
         expect(world.state.cashOnPeople).toBe(send - BUFFER);
         // The account keeps the min_balance, the unspent part of the fee allowance and the
@@ -3086,19 +3086,19 @@ describe("tickOnce on the dotUSD tier", () => {
     });
 
     it("gates on the target, then on the sized deposit: short of the bare target waits without the fee reads", async () => {
-        const world = scriptedDotUsdWorld();
+        const world = scriptedDirectWorld();
         world.state.cashAh = BUY - 1n;
-        expect((await driveDotUsd(world, 1)).steps).toEqual(["await-deposit"]);
+        expect((await driveDirect(world, 1)).steps).toEqual(["await-deposit"]);
         expect(world.state.assetReads).toBe(0);
         // From the bare target up the fees are priced, and the sized deposit is what is waited for.
         world.state.cashAh = BUY;
-        expect((await driveDotUsd(world, 1)).steps).toEqual(["await-deposit"]);
+        expect((await driveDirect(world, 1)).steps).toEqual(["await-deposit"]);
         expect(world.state.assetReads).toBeGreaterThan(0);
-        world.state.cashAh = DOTUSD_DEPOSIT - 1n;
-        expect((await driveDotUsd(world, 1)).steps).toEqual(["await-deposit"]);
+        world.state.cashAh = DIRECT_DEPOSIT - 1n;
+        expect((await driveDirect(world, 1)).steps).toEqual(["await-deposit"]);
         expect(world.state.txs).toEqual([]);
-        world.state.cashAh = DOTUSD_DEPOSIT;
-        expect((await driveDotUsd(world, 1)).steps).toEqual(["convert"]);
+        world.state.cashAh = DIRECT_DEPOSIT;
+        expect((await driveDirect(world, 1)).steps).toEqual(["convert"]);
     });
 
     it("holds the gate at the deposit the top-up was sized at: the native rising since does not raise it, nor its falling lower it", async () => {
@@ -3112,20 +3112,20 @@ describe("tickOnce on the dotUSD tier", () => {
             deliveryExternal: DELIVERY_ASSET,
             minBalanceExternal: MIN_BALANCE_CASH,
         });
-        expect(live).toBeGreaterThan(DOTUSD_DEPOSIT);
+        expect(live).toBeGreaterThan(DIRECT_DEPOSIT);
 
-        const world = fundedDotUsd({ arrivalAfterReads: 1 });
+        const world = fundedDirect({ arrivalAfterReads: 1 });
         world.state.dispatchCash = moved;
-        const run = await driveDotUsd(world, 4);
+        const run = await driveDirect(world, 4);
         expect(run.steps).toEqual(["convert", "done"]);
         // The margin gave up what the rise took, and the target still landed.
         expect(world.state.cashOnPeople).toBe(SETTLE);
 
         // Nor does the native falling lower it: the sized figure is what the buyer was asked.
-        const short = scriptedDotUsdWorld();
+        const short = scriptedDirectWorld();
         short.state.dispatchCash = DISPATCH_CASH / 2n;
-        short.state.cashAh = DOTUSD_DEPOSIT - 1n;
-        expect((await driveDotUsd(short, 1)).steps).toEqual(["await-deposit"]);
+        short.state.cashAh = DIRECT_DEPOSIT - 1n;
+        expect((await driveDirect(short, 1)).steps).toEqual(["await-deposit"]);
         expect(short.state.txs).toEqual([]);
     });
 
@@ -3134,15 +3134,15 @@ describe("tickOnce on the dotUSD tier", () => {
         const owed = BUY - onPeople;
         const needed = owed + BEYOND_SEND;
 
-        const world = scriptedDotUsdWorld({ arrivalAfterReads: 1 });
+        const world = scriptedDirectWorld({ arrivalAfterReads: 1 });
         world.state.cashOnPeople = onPeople;
         world.state.cashAh = owed - 1n;
-        expect((await driveDotUsd(world, 1)).steps).toEqual(["await-deposit"]);
+        expect((await driveDirect(world, 1)).steps).toEqual(["await-deposit"]);
         expect(world.state.assetReads).toBe(0);
         world.state.cashAh = needed - 1n;
-        expect((await driveDotUsd(world, 1)).steps).toEqual(["await-deposit"]);
+        expect((await driveDirect(world, 1)).steps).toEqual(["await-deposit"]);
         world.state.cashAh = needed;
-        const run = await driveDotUsd(world, 3);
+        const run = await driveDirect(world, 3);
         expect(run.steps).toEqual(["convert", "done"]);
         expect(world.state.cashOnPeople).toBe(
             onPeople + needed - DISPATCH_CASH_KEPT - HELD_BACK_CASH - BUFFER,
@@ -3150,10 +3150,10 @@ describe("tickOnce on the dotUSD tier", () => {
     });
 
     it("sends everything the account holds; the surplus lands as extra CASH", async () => {
-        const deposit = DOTUSD_DEPOSIT + 1_000_000n;
-        const world = scriptedDotUsdWorld({ arrivalAfterReads: 1 });
+        const deposit = DIRECT_DEPOSIT + 1_000_000n;
+        const world = scriptedDirectWorld({ arrivalAfterReads: 1 });
         world.state.cashAh = deposit;
-        const run = await driveDotUsd(world, 4);
+        const run = await driveDirect(world, 4);
         expect(run.steps).toEqual(["convert", "done"]);
         expect(world.state.cashOnPeople).toBe(
             deposit - DISPATCH_CASH_KEPT - HELD_BACK_CASH - BUFFER,
@@ -3164,17 +3164,17 @@ describe("tickOnce on the dotUSD tier", () => {
     });
 
     it("prices the dispatch fee on the program it sends, and builds it again when the estimate priced short", async () => {
-        const world = fundedDotUsd({
+        const world = fundedDirect({
             dispatchOnProgram: DISPATCH_CASH + 25n,
             arrivalAfterReads: 1,
         });
-        const run = await driveDotUsd(world, 4);
+        const run = await driveDirect(world, 4);
         expect(run.steps).toEqual(["convert", "done"]);
         // The estimate's probe and the first carve are each priced as carved from the whole
         // deposit: the fee has a part per byte, and an amount's encoding grows with the amount.
         expect(world.state.priced).toEqual([
-            DOTUSD_DEPOSIT - MIN_BALANCE_CASH,
-            DOTUSD_DEPOSIT - DISPATCH_CASH_KEPT - MIN_BALANCE_CASH,
+            DIRECT_DEPOSIT - MIN_BALANCE_CASH,
+            DIRECT_DEPOSIT - DISPATCH_CASH_KEPT - MIN_BALANCE_CASH,
         ]);
         // The margin gives up the 25 units, so the program still sends the target with its buffer.
         const [tx] = world.state.txs;
@@ -3190,28 +3190,28 @@ describe("tickOnce on the dotUSD tier", () => {
         // The chain charges more than was kept out, past the min_balance too: the program asks
         // for more than the account still holds and fails at its first instruction.
         const charge = DISPATCH_CASH_KEPT + MIN_BALANCE_CASH + 1n;
-        const world = fundedDotUsd({ dispatchAtSubmit: charge, arrivalAfterReads: 1 });
+        const world = fundedDirect({ dispatchAtSubmit: charge, arrivalAfterReads: 1 });
         const state = freshTickState();
-        await expect(driveDotUsd(world, 1, state)).rejects.toThrow(
-            /dotUSD program dispatch rejected: WithdrawAsset failed with FailedToTransactAsset/,
+        await expect(driveDirect(world, 1, state)).rejects.toThrow(
+            /direct program dispatch rejected: WithdrawAsset failed with FailedToTransactAsset/,
         );
-        expect(world.state.cashAh).toBe(DOTUSD_DEPOSIT - charge);
+        expect(world.state.cashAh).toBe(DIRECT_DEPOSIT - charge);
         expect(state).toMatchObject({ attempts: 1, xcmSubmitted: false, rejections: 1 });
 
         // Short of the sized figure by the fee, the run waits for more.
-        expect((await driveDotUsd(world, 1, state)).steps).toEqual(["await-deposit"]);
+        expect((await driveDirect(world, 1, state)).steps).toEqual(["await-deposit"]);
         expect(world.state.txs).toHaveLength(1);
         // The fee is made up and the chain charges what was priced: the next tick sends.
         world.state.cashAh += charge;
         world.state.dispatchAtSubmit = undefined;
-        const retry = await driveDotUsd(world, 3, state);
+        const retry = await driveDirect(world, 3, state);
         expect(retry.steps).toEqual(["convert", "done"]);
         expect(state).toMatchObject({ attempts: 2, rejections: 0 });
     });
 
     it("pays a charge above the priced fee from the fee's margin", async () => {
-        const world = fundedDotUsd({ dispatchAtSubmit: DISPATCH_CASH_KEPT, arrivalAfterReads: 1 });
-        const run = await driveDotUsd(world, 3);
+        const world = fundedDirect({ dispatchAtSubmit: DISPATCH_CASH_KEPT, arrivalAfterReads: 1 });
+        const run = await driveDirect(world, 3);
         expect(run.steps).toEqual(["convert", "done"]);
         expect(world.state.cashOnPeople).toBe(SETTLE);
         // The margin is gone, and the min_balance and the unspent allowance are whole.
@@ -3219,7 +3219,7 @@ describe("tickOnce on the dotUSD tier", () => {
     });
 
     it("does not submit a program People refuses or that would land short, with nothing spent", async () => {
-        const refusals: Array<[Parameters<typeof scriptedDotUsdWorld>[0], RegExp]> = [
+        const refusals: Array<[Parameters<typeof scriptedDirectWorld>[0], RegExp]> = [
             [
                 { peopleDryRunError: "TooExpensive" },
                 /not submitted: the forwarded program fails on People with TooExpensive/,
@@ -3230,26 +3230,26 @@ describe("tickOnce on the dotUSD tier", () => {
             ],
         ];
         for (const [opts, reason] of refusals) {
-            const world = fundedDotUsd(opts);
+            const world = fundedDirect(opts);
             const state = freshTickState();
-            await expect(driveDotUsd(world, 1, state)).rejects.toThrow(reason);
+            await expect(driveDirect(world, 1, state)).rejects.toThrow(reason);
             expect(world.state.txs).toEqual([]);
-            expect(world.state.cashAh).toBe(DOTUSD_DEPOSIT);
+            expect(world.state.cashAh).toBe(DIRECT_DEPOSIT);
             expect(state).toMatchObject({ attempts: 0, xcmSubmitted: false });
         }
     });
 
     it("finds the CASH the program left in People's trap from what the dry run received, whatever the fee's own swaps say", async () => {
-        const world = fundedDotUsd({ trapOnLanding: true });
+        const world = fundedDirect({ trapOnLanding: true });
         const state = freshTickState();
-        expect((await driveDotUsd(world, 1, state)).steps).toEqual(["convert"]);
+        expect((await driveDirect(world, 1, state)).steps).toEqual(["convert"]);
         // Nothing is exchanged, so the inclusion's events hold only the fee's swaps, the unused
         // part swapped back into CASH among them. What went out is what the program was built
         // to send.
-        const sent = DOTUSD_DEPOSIT - DISPATCH_CASH_KEPT - HELD_BACK_CASH;
+        const sent = DIRECT_DEPOSIT - DISPATCH_CASH_KEPT - HELD_BACK_CASH;
         expect(state.sentToPeople).toBe(sent);
         expect(state.peopleFeeCash).toBe(BUFFER);
-        const error = await caught(driveDotUsd(world, 1, state));
+        const error = await caught(driveDirect(world, 1, state));
         expect(error).toBeInstanceOf(FundingTrappedError);
         expect(error).toMatchObject({
             amount: sent - CHARGED_BEFORE_TRAP,
@@ -3301,7 +3301,7 @@ describe("the submit, and the arrival on People", () => {
             [funded(), POOL, NATIVE_TERMS],
             [fundedPsm({ arrivalAfterReads: 1 }), PSM, PSM_TERMS],
             [fundedAssetPool({ arrivalAfterReads: 1 }), ASSET_POOL, ASSET_TERMS],
-            [fundedDotUsd({ arrivalAfterReads: 1 }), DOTUSD, DOTUSD_TERMS],
+            [fundedDirect({ arrivalAfterReads: 1 }), DIRECT, DIRECT_TERMS],
         ];
         for (const [world, route, terms] of tiers) {
             const facts: ConversionFact[] = [];
@@ -3344,7 +3344,7 @@ describe("the submit, and the arrival on People", () => {
             [native, POOL, NATIVE_TERMS],
             [fundedPsm({ remoteFee: buffer }), PSM, PSM_TERMS],
             [fundedAssetPool({ remoteFee: buffer }), ASSET_POOL, ASSET_TERMS],
-            [fundedDotUsd({ remoteFee: buffer }), DOTUSD, DOTUSD_TERMS],
+            [fundedDirect({ remoteFee: buffer }), DIRECT, DIRECT_TERMS],
         ];
         for (const [world, route, terms] of tiers) {
             const sized = { ...terms, remoteFeeBuffer: buffer };

@@ -71,7 +71,6 @@ export type {
     ReadOptions,
 } from "./asset.js";
 
-export { sendableNative } from "./native-balance.js";
 export type {
     ExistentialDepositRead,
     NativeAccount,
