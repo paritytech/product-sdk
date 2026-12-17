@@ -1,5 +1,13 @@
 # @parity/product-sdk-contracts
 
+## 0.12.4
+
+### Patch Changes
+
+- @parity/product-sdk-signer@0.18.2
+- @parity/product-sdk-keys@0.5.17
+- @parity/product-sdk-tx@0.5.17
+
 ## 0.12.3
 
 ### Patch Changes

@@ -1,5 +1,15 @@
 # @parity/product-sdk-bulletin
 
+## 0.14.4
+
+### Patch Changes
+
+- Updated dependencies [23b541c]
+  - @parity/product-sdk-descriptors@0.18.0
+  - @parity/product-sdk-chain-client@0.14.4
+  - @parity/product-sdk-host@0.38.1
+  - @parity/product-sdk-tx@0.5.17
+
 ## 0.14.3
 
 ### Patch Changes

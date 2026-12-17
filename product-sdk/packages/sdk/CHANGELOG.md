@@ -1,5 +1,28 @@
 # @parity/product-sdk
 
+## 0.52.0
+
+### Minor Changes
+
+- 23b541c: Re-pin the descriptors to the live runtime of `polkadot-asset-hub`, `polkadot-bulletin`, `polkadot-individuality`.
+  Refresh the stack copies of `paseo-next-v2`, `previewnet` from their links.
+
+### Patch Changes
+
+- Updated dependencies [23b541c]
+  - @parity/product-sdk-descriptors@0.18.0
+  - @parity/product-sdk-chain-client@0.14.4
+  - @parity/product-sdk-cloud-storage@0.14.4
+  - @parity/product-sdk-host@0.38.1
+  - @parity/product-sdk-individuality@0.13.3
+  - @parity/product-sdk-nfts@0.5.1
+  - @parity/product-sdk-local-storage@0.3.33
+  - @parity/product-sdk-signer@0.18.2
+  - @parity/product-sdk-keys@0.5.17
+  - @parity/product-sdk-contracts@0.12.4
+  - @parity/product-sdk-tx@0.5.17
+  - @parity/product-sdk-reputation@0.4.1
+
 ## 0.51.0
 
 ### Minor Changes

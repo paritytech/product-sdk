@@ -1,5 +1,12 @@
 # @parity/product-sdk-host
 
+## 0.38.1
+
+### Patch Changes
+
+- Updated dependencies [23b541c]
+  - @parity/product-sdk-descriptors@0.18.0
+
 ## 0.38.0
 
 ### Minor Changes
