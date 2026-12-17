@@ -142,7 +142,7 @@ export {
 } from "./psm-batch.js";
 export type { PsmBatch, PsmBatchArgs } from "./psm-batch.js";
 
-export { SLIPPAGE_BPS, quoteDepositValue, sizeFunding } from "./sizing.js";
+export { quoteDepositValue, sizeFunding } from "./sizing.js";
 export type {
     AssetSizing,
     AssetTerms,
