@@ -67,9 +67,10 @@ jobs:
                     echo "::error::product-sdk/ in $SHA differs from #$pr's last commit, the one its release gate tested: main changed before the PR was updated. This run doesn't publish anything: run this workflow from the Actions tab to gate main and publish it."
                     exit 1
                   fi
-                  # A run that skips the check, after another label or a dispatch, leaves a skipped one.
-                  gate=$(gh api -X GET "repos/$REPOSITORY/commits/$head/check-runs" -f check_name="$GATE_CHECK" -f filter=latest \
-                    --jq '[.check_runs[] | select(.conclusion != "skipped")][0].conclusion // "missing"')
+                  # The last verdict to complete counts. Older runs could leave a skipped
+                  # one, and a label leaves one that repeats the verdict before it.
+                  gate=$(gh api -X GET "repos/$REPOSITORY/commits/$head/check-runs" -f check_name="$GATE_CHECK" -f filter=all \
+                    --jq '[.check_runs[] | select(.status == "completed" and .conclusion != "skipped")] | sort_by(.completed_at) | last | .conclusion // "missing"')
                   if [ "$gate" != success ]; then
                     echo "::error::\"$GATE_CHECK\" is $gate on #$pr ($head). This run doesn't publish anything: rerun the gate on the PR, then this run."
                     exit 1
