@@ -3,10 +3,11 @@
 /**
  * Errors raised by `@parity/product-sdk-cash-conversion`.
  *
- * The functions that read a chain or a stack descriptor return a `Result`, so these arrive on
- * the `err` channel rather than as throws. The pure helpers return plain values and throw on
- * input they cannot read. Narrow with `isErrorOf(e, NoCashTransferError)` from `@parity/result`,
- * or recognise any SDK error with `isSdkError(e)` from `@parity/product-sdk-errors`.
+ * The functions that read a chain, a stack descriptor or a saved route return a `Result`, so
+ * these arrive on the `err` channel rather than as throws. The pure helpers return plain values
+ * and throw on input they cannot read. Narrow with `isErrorOf(e, NoCashTransferError)` from
+ * `@parity/result`, or recognise any SDK error with `isSdkError(e)` from
+ * `@parity/product-sdk-errors`.
  */
 import type { SdkError } from "@parity/product-sdk-errors";
 

@@ -33,16 +33,20 @@ import type {
 } from "./asset.js";
 import type { chooseCashTransfer } from "./cash-transfer.js";
 import type { PeopleBalanceReads, peopleAssetBalance, peopleNativeBalance } from "./people.js";
+import type { PsmReads, chooseRoute, mintingOpen, readRedeemCapacity } from "./route.js";
 import type { StackDescriptor, conversionNetwork } from "./stack.js";
 
 type AssetHubApi = AssetHubAssetReads & AssetHubFeeQuotes;
 type PaseoAssetHub = TypedApi<typeof paseo_asset_hub>;
 
 function assetHub(_api: AssetHubApi): void {}
+function psm(_api: PsmReads): void {}
 function people(_api: PeopleBalanceReads): void {}
 
 assetHub({} as PaseoAssetHub);
 assetHub({} as TypedApi<typeof polkadot_asset_hub>);
+psm({} as PaseoAssetHub);
+psm({} as TypedApi<typeof polkadot_asset_hub>);
 people({} as TypedApi<typeof paseo_individuality>);
 
 // A chain client as `getChainAPI()` returns one: the typed APIs under `assetHub` and
@@ -60,7 +64,10 @@ type EveryChain = Parameters<typeof conversionNetwork>[0] &
     Parameters<typeof priceNativeFeeIn>[0] &
     Parameters<typeof peopleNativeBalance>[0] &
     Parameters<typeof peopleAssetBalance>[0] &
-    Parameters<typeof chooseCashTransfer>[0];
+    Parameters<typeof chooseCashTransfer>[0] &
+    Parameters<typeof chooseRoute>[0] &
+    Parameters<typeof mintingOpen>[0] &
+    Parameters<typeof readRedeemCapacity>[0];
 
 function chainClient(_chain: EveryChain): void {}
 
