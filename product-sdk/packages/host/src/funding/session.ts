@@ -140,11 +140,25 @@ export interface CancelOffer {
 /** A failure reason, or the tag of one that carries no data. */
 export type FailureCode = Exclude<FundingFailure, { tag: "Other" }>["tag"];
 
-/** Top-ups the core takes for one session. */
-const TOP_UP_LIMIT = 3;
+/** The parts a session credits in: the core takes three top-ups for one session. */
+const CREDIT_PARTS = [0, 1, 2] as const;
 
+/** Which of a session's credits a top-up is. */
+export type CreditPart = (typeof CREDIT_PARTS)[number];
+
+/** The journal steps the session names itself; a credit's is `topup/<part>`. */
+const CREDIT_STEP = "topup";
+const PAYMENT_STEP = "payment";
+const REFUND_STEP = "refund";
 /** The journal step {@link FundingSession.markPaymentSeen} writes. */
 const PAYMENT_SEEN_STEP = "payment-seen";
+
+/** Whether `step` is one the session names itself, which an action cannot take. */
+const isSessionStep = (step: string) =>
+    step === PAYMENT_STEP ||
+    step === REFUND_STEP ||
+    step === PAYMENT_SEEN_STEP ||
+    step.startsWith(`${CREDIT_STEP}/`);
 
 /** Check `url` is https with a host and no credentials, as the host requires. */
 function checkHttps(url: string, what: string): URL {
@@ -241,6 +255,8 @@ export type SessionCancel = CancelOffer & { state: "offered" | "accepted" };
 export interface SessionControls {
     /** Run the session on `signal` from now on, as when it settles an accepted cancel. */
     rebind(signal: AbortSignal): void;
+    /** The core's last ranked step: what it held when the session was handed over, then every step reported since. */
+    lastStep(): FundingUpdate | undefined;
     /** Run the session's end hooks. */
     runEndHooks(): Promise<void>;
     /** Drop the session's stored state, once the core no longer serves it. */
@@ -269,8 +285,8 @@ export function sessionControls<S>(session: FundingSession<S>): SessionControls 
  *
  * Read the provider's state from {@link state}, change it with
  * {@link checkpoint}, report with the update helpers, and move funds only
- * through {@link credit}, {@link collect}, {@link refund} (or the lower-level
- * {@link topUp} and {@link request}), and {@link action} for anything external.
+ * through {@link credit}, {@link collect} and {@link refund}, and
+ * {@link action} for anything external.
  */
 export class FundingSession<S> {
     readonly intent: string;
@@ -325,6 +341,7 @@ export class FundingSession<S> {
             rebind: (signal) => {
                 this.#signal = signal;
             },
+            lastStep: () => this.#lastStep,
             runEndHooks: () => this.#runEndHooks(),
             forgetState: () => this.#forgetState(),
             reportFailure: (reason) => this.#reportFailure(reason),
@@ -345,11 +362,6 @@ export class FundingSession<S> {
     /** The provider's state as last checkpointed, or its initial state. Change it through {@link checkpoint}. */
     get state(): Readonly<S> {
         return this.#state;
-    }
-
-    /** The core's last ranked step: what it held when the session was handed over, then every step reported since. */
-    get lastStep(): FundingUpdate | undefined {
-        return this.#lastStep;
     }
 
     /**
@@ -375,11 +387,6 @@ export class FundingSession<S> {
      */
     async markPaymentSeen(): Promise<void> {
         await this.#start(PAYMENT_SEEN_STEP, "paymentSeen");
-    }
-
-    /** The id for `step` in this session; see {@link deriveId}. */
-    deriveId(step: string): HexString {
-        return deriveId(this.intent, step);
     }
 
     /** Run `cleanup` when the session ends, whatever way it ends. */
@@ -493,7 +500,7 @@ export class FundingSession<S> {
      *   as already reported. Any other refusal throws
      *   {@link ReportRefusedError}, a provider bug.
      */
-    report(update: FundingUpdate): Promise<ReportOutcome> {
+    #send(update: FundingUpdate): Promise<ReportOutcome> {
         return this.#report(update, this.signal);
     }
 
@@ -588,11 +595,11 @@ export class FundingSession<S> {
     }
 
     #inbound(step: FundingInboundUpdate): Promise<ReportOutcome> {
-        return this.report({ tag: "In", value: step });
+        return this.#send({ tag: "In", value: step });
     }
 
     #outbound(step: FundingOutboundUpdate): Promise<ReportOutcome> {
-        return this.report({ tag: "Out", value: step });
+        return this.#send({ tag: "Out", value: step });
     }
 
     /** Inbound: waiting for the user to pay the provider. */
@@ -625,8 +632,8 @@ export class FundingSession<S> {
             : this.#outbound({ tag: "Converting" });
     }
 
-    /** Inbound: name a top-up this session started. Prefer {@link credit}. */
-    crediting(topUpId: HexString, amount: bigint): Promise<ReportOutcome> {
+    /** Inbound: name a top-up this session started. */
+    #crediting(topUpId: HexString, amount: bigint): Promise<ReportOutcome> {
         return this.#inbound({ tag: "Crediting", value: { topUpId, amount } });
     }
 
@@ -640,8 +647,8 @@ export class FundingSession<S> {
         return this.#inbound({ tag: "Deposit", value: { deposit } });
     }
 
-    /** Outbound: name a payment request this session started. Prefer {@link collect}. */
-    collecting(paymentId: HexString, amount: bigint): Promise<ReportOutcome> {
+    /** Outbound: name a payment request this session started. */
+    #collecting(paymentId: HexString, amount: bigint): Promise<ReportOutcome> {
         return this.#outbound({ tag: "Collecting", value: { paymentId, amount } });
     }
 
@@ -655,14 +662,14 @@ export class FundingSession<S> {
         return this.#outbound({ tag: "PayoutRetrying" });
     }
 
-    /** Outbound, after a failed payout or an accepted cancel: name the top-up refunding the user. Prefer {@link refund}. */
-    refunding(topUpId: HexString, amount: bigint): Promise<ReportOutcome> {
+    /** Outbound, after a failed payout or an accepted cancel: name the top-up refunding the user. */
+    #refunding(topUpId: HexString, amount: bigint): Promise<ReportOutcome> {
         return this.#outbound({ tag: "Refunding", value: { topUpId, amount } });
     }
 
     /** The provider's references for the session, shown in the user's history. */
     details(details: { transactionId?: string; reference?: string }): Promise<ReportOutcome> {
-        return this.report({ tag: "Details", value: details });
+        return this.#send({ tag: "Details", value: details });
     }
 
     /**
@@ -674,7 +681,7 @@ export class FundingSession<S> {
      */
     async progress(fact: FundingFact, atMs?: number): Promise<boolean> {
         try {
-            await this.report({
+            await this.#send({
                 tag: "Progress",
                 value: { detail: { fact, atMs: atMs === undefined ? undefined : BigInt(atMs) } },
             });
@@ -773,7 +780,7 @@ export class FundingSession<S> {
      * amount, and {@link SessionOverError} when the core takes no new top-up
      * for the session.
      */
-    async topUp(
+    async #topUp(
         step: string,
         topUp: { amount: bigint; source: PaymentTopUpSource; into?: number },
     ): Promise<{ id: HexString; resumed: boolean }> {
@@ -809,7 +816,7 @@ export class FundingSession<S> {
     }
 
     /** Follow a top-up to `Claimed { finalized: true }`, `ClaimedPartially` or `NotClaimed`. */
-    followTopUp(id: HexString): Promise<TopUpOutcome> {
+    #followTopUp(id: HexString): Promise<TopUpOutcome> {
         return follow<HostPaymentTopUpStatusSubscribeItem, TopUpOutcome>(
             () => this.#client.payment.topUpStatusSubscribe({ request: { id } }),
             (status) => {
@@ -827,37 +834,37 @@ export class FundingSession<S> {
     }
 
     /**
-     * Credit the user: start the top-up for `step` (such as `"topup/0"`), name
-     * it in a `Crediting` report, and follow it until it is final. The core
-     * takes up to three top-ups per session.
+     * Credit the user: start a top-up, name it in a `Crediting` report, and
+     * follow it until it is final. A session credits in up to three parts,
+     * the core's limit: `part` says which, 0 by default. Asked again for the
+     * same part after a restart, it finds that part's top-up again; a part
+     * cannot change its amount.
      */
-    async credit(
-        step: string,
-        topUp: { amount: bigint; source: PaymentTopUpSource },
-    ): Promise<TopUpOutcome> {
-        const credits = Object.values(this.#journal).filter((entry) => entry.kind === "topUp");
-        if (!this.#journal[step] && credits.length >= TOP_UP_LIMIT) {
-            throw new RangeError(`the core takes at most ${TOP_UP_LIMIT} top-ups per session`);
+    async credit(topUp: {
+        amount: bigint;
+        source: PaymentTopUpSource;
+        part?: CreditPart;
+    }): Promise<TopUpOutcome> {
+        const part = topUp.part ?? 0;
+        if (!CREDIT_PARTS.includes(part)) {
+            throw new RangeError(`a session credits in parts 0 to ${CREDIT_PARTS.length - 1}`);
         }
-        const { id } = await this.topUp(step, topUp);
-        await this.crediting(id, topUp.amount);
-        return this.followTopUp(id);
+        const { id } = await this.#topUp(`${CREDIT_STEP}/${part}`, topUp);
+        await this.#crediting(id, topUp.amount);
+        return this.#followTopUp(id);
     }
 
     /**
      * Refund a withdrawal whose payout failed, or whose cancel the user
-     * accepted: start the top-up for `step` (`"refund"` by convention), name it
-     * in a `Refunding` report, and follow it. The core refuses a refund above
-     * what the user paid, and one that is not exactly the accepted offer's
+     * accepted: start the session's one refund top-up, name it in a
+     * `Refunding` report, and follow it. The core refuses a refund above what
+     * the user paid, and one that is not exactly the accepted offer's
      * `refund`.
      */
-    async refund(
-        step: string,
-        topUp: { amount: bigint; source: PaymentTopUpSource },
-    ): Promise<TopUpOutcome> {
-        const { id } = await this.topUp(step, topUp);
-        await this.refunding(id, topUp.amount);
-        return this.followTopUp(id);
+    async refund(topUp: { amount: bigint; source: PaymentTopUpSource }): Promise<TopUpOutcome> {
+        const { id } = await this.#topUp(REFUND_STEP, topUp);
+        await this.#refunding(id, topUp.amount);
+        return this.#followTopUp(id);
     }
 
     /**
@@ -869,7 +876,7 @@ export class FundingSession<S> {
      * cover it or leaves the prompt unanswered, and {@link SessionOverError}
      * when the core takes no new payment for the session.
      */
-    async request(
+    async #request(
         step: string,
         payment: { amount: bigint; destination: HexString; from?: number },
     ): Promise<{ id: HexString; resumed: boolean }> {
@@ -908,10 +915,6 @@ export class FundingSession<S> {
     }
 
     /** Follow a payment to `Completed`, `ClaimedPartially` or `Failed`. */
-    followPayment(id: HexString): Promise<PaymentOutcome> {
-        return this.#followPayment(id, this.signal);
-    }
-
     async #followPayment(id: HexString, signal: AbortSignal): Promise<PaymentOutcome> {
         const outcome = await follow<HostPaymentStatusSubscribeItem, PaymentOutcome>(
             () => this.#client.payment.statusSubscribe({ request: { id } }),
@@ -932,37 +935,39 @@ export class FundingSession<S> {
     }
 
     /**
-     * Collect from the user: request the payment for `step` (`"payment"` by
-     * convention), name it in a `Collecting` report, and follow it. A resumed
-     * session may find the payment completed and the withdrawal released
-     * already, which is fine. A payment the host never took, because the user
-     * never approved it, throws {@link PaymentRefusedError} (`Unanswered`).
+     * Collect from the user: request the session's one payment, name it in a
+     * `Collecting` report, and follow it. A resumed session may find the
+     * payment completed and the withdrawal released already, which is fine.
+     * A payment the host never took, because the user never approved it,
+     * throws {@link PaymentRefusedError} (`Unanswered`).
      */
-    async collect(
-        step: string,
-        payment: { amount: bigint; destination: HexString },
-    ): Promise<PaymentOutcome> {
-        const { id } = await this.request(step, payment);
+    async collect(payment: { amount: bigint; destination: HexString }): Promise<PaymentOutcome> {
+        const { id } = await this.#request(PAYMENT_STEP, payment);
         try {
-            await this.collecting(id, payment.amount);
+            await this.#collecting(id, payment.amount);
         } catch (error) {
             if (error instanceof ReportRefusedError && error.tag === "NotStarted") {
                 throw new PaymentRefusedError("Unanswered");
             }
             if (!(error instanceof SessionOverError)) throw error;
         }
-        return this.followPayment(id);
+        return this.#followPayment(id, this.signal);
     }
 
     /**
      * Run an external, idempotent action for `step`, such as creating an
-     * onramp order, keyed by the step's id. The step is journaled and saved
+     * onramp order, keyed by the step's id. `step` is the provider's own name
+     * for it, any but the session's own (`topup/…`, `payment`, `refund`,
+     * `payment-seen`). The step is journaled and saved
      * before `run` starts; after a restart, a step that started but did not
      * finish runs again with the same id (so the provider's API must treat it
      * as its idempotency key), and a finished one returns its saved result
      * without running. The result must be small and JSON-serializable.
      */
     async action<R>(step: string, run: (id: HexString) => Promise<R>): Promise<R> {
+        if (isSessionStep(step)) {
+            throw new RangeError(`step ${step} is the session's own; name the action otherwise`);
+        }
         const entry = this.#journal[step];
         if (entry?.done) return entry.result as R;
         const id = await this.#start(step, "action");
@@ -988,7 +993,7 @@ export class FundingSession<S> {
             }
             return existing.id;
         }
-        const entry: JournalEntry = { kind, id: this.deriveId(step), at: Date.now() };
+        const entry: JournalEntry = { kind, id: deriveId(this.intent, step), at: Date.now() };
         if (amount !== undefined) entry.amount = amount;
         await this.#journalStart(step, entry);
         return entry.id;
@@ -1007,7 +1012,7 @@ export class FundingSession<S> {
      * once the user taps its notice; until then this waits. A newer frame for
      * the session replaces a waiting one, which resolves `Dismissed`.
      */
-    async presentFrame(target: FundingFrameTarget): Promise<FundingFrameOutcome> {
+    async #presentFrame(target: FundingFrameTarget): Promise<FundingFrameOutcome> {
         try {
             const response = await this.#retry(() =>
                 call(
@@ -1029,7 +1034,7 @@ export class FundingSession<S> {
         const params = new URLSearchParams(existing);
         for (const [key, value] of Object.entries(query)) params.set(key, value);
         params.set("intent", this.intent);
-        return this.presentFrame({ tag: "App", value: { route: `${path}?${params}` } });
+        return this.#presentFrame({ tag: "App", value: { route: `${path}?${params}` } });
     }
 
     /**
@@ -1040,14 +1045,14 @@ export class FundingSession<S> {
     async presentPage(url: string, returnUrl?: string): Promise<PageResult> {
         checkHttps(url, "page url");
         if (returnUrl !== undefined) checkHttps(returnUrl, "return url");
-        const outcome = await this.presentFrame({ tag: "Page", value: { url, returnUrl } });
+        const outcome = await this.#presentFrame({ tag: "Page", value: { url, returnUrl } });
         if (outcome.tag !== "Returned") return { tag: outcome.tag };
         const reached = new URL(outcome.value.url);
         return { tag: "Returned", url: reached, params: reached.searchParams };
     }
 
     /**
-     * Close the frame {@link presentFrame} opened, or drop one that waits to
+     * Close the frame {@link presentApp} or {@link presentPage} opened, or drop one that waits to
      * open, once the provider is done with it, such as a card payment the
      * user made; that call resolves `Closed` and the host shows the session's
      * progress instead. Closing with no frame open does nothing.

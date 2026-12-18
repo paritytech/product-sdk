@@ -416,7 +416,7 @@ export function serveFunding<S>(
         const entry = held.get(session.intent);
         if (!entry) return;
         entry.ready = undefined;
-        entry.assignment = { ...entry.assignment, lastUpdate: session.lastStep };
+        entry.assignment = { ...entry.assignment, lastUpdate: sessionControls(session).lastStep() };
         restartLater(session.intent, error);
     };
 

@@ -71,7 +71,7 @@ serveFunding<State>(
             }
             await session.paymentReceived({ finalized: true });
             const account = await session.account();
-            await session.credit("topup/0", { amount: session.amount!, source: account.topUpSource() });
+            await session.credit({ amount: session.amount!, source: account.topUpSource() });
             await session.delivered();
         },
     },
@@ -87,12 +87,11 @@ reads the state it last checkpointed.
 
 A worker can be killed between any two lines. The library makes the dangerous steps safe by construction:
 
-- **Funds move only through journaled steps.** `credit`, `collect` and `refund` (and the lower-level
-  `topUp` and `request`) write their step to a journal and save it **before** asking the host to move
-  funds, for this session (`funding: intent`, which the core needs to let a report name them). The id comes
-  from `deriveId(intent, step)`, so a restarted worker asks again under the same id and the host answers
-  `AlreadyExists`, or the core answers that it no longer takes funds because it settled them: the funds
-  move once, and the session carries on from their report and status.
+- **Funds move only through journaled steps.** `credit`, `collect` and `refund` write their step to a
+  journal and save it **before** asking the host to move funds, for this session. The session names the
+  steps and derives each id from the intent and the step, so a restarted worker asks again under the same
+  id and the host answers `AlreadyExists`, or the core answers that it no longer takes funds because it
+  settled them: the funds move once, and the session carries on from their report and status.
 - **External calls go through `session.action(step, run)`.** `run` gets the step's id; pass it to your
   API as the idempotency key. A step that started but did not finish runs again with the same key; a
   finished one returns its saved result.
@@ -102,11 +101,13 @@ A worker can be killed between any two lines. The library makes the dangerous st
 - **Waits are saved too.** Save the time you wait for, then `session.waitUntil(at)`, so a restart waits
   only the rest.
 
-Steps by convention: `"topup/0"`, `"topup/1"`, `"topup/2"` (the core takes three top-ups per session),
-`"payment"`, `"refund"`, `"order"`.
+A session has one payment (`collect`), one refund (`refund`) and up to three credits, the core's limit:
+`credit({ amount, source })` is the first, and `part: 1` or `part: 2` the others, when the user's money
+arrives in parts. Asked again for the same part after a restart it finds that part's top-up; a part
+cannot change its amount. Only `action` takes a name, your own, such as `"order"`.
 
-The state lives in the worker's own host storage, under `sessionStateKey(intent)`
-(`product-sdk:funding-provider:session:<intent>`); keep your own keys out of that prefix. It is JSON with
+The state lives in the worker's own host storage, under
+`product-sdk:funding-provider:session:<intent>`; keep your own keys out of that prefix. It is JSON with
 bigints kept as they are, inside a versioned envelope. Bump `version` on an incompatible change and give
 `migrate`; anything unreadable starts the session from `initial`, but the journal survives, so funds still
 never move twice. A full storage throws `StorageFullError`. The state is dropped once the session ends;
@@ -116,9 +117,8 @@ refused because funds are moving).
 ## Reports
 
 Report through the helpers: `awaitingPayment`, `paymentReceived`, `converting`, `delivered`, `deposit`,
-`details`, `payout`, `payoutRetrying`, and `fail(reason)`. `crediting`, `collecting` and `refunding` are
-sent for you by `credit`, `collect` and `refund`. On the wire an inbound step is `{ tag: "In", value }`
-and an outbound one `{ tag: "Out", value }`; `updateName(update)` gives the step's own name.
+`details`, `payout`, `payoutRetrying`, and `fail(reason)`. `Crediting`, `Collecting` and `Refunding` are
+sent for you by `credit`, `collect` and `refund`.
 
 `session.progress(fact, atMs?)` tells the host what the provider is doing within the current step, for the
 line under its status: `Confirmations { done, required }`, `Parts`, `Attempt`, `Scheduled`, `ExpectedBy`,
@@ -144,7 +144,7 @@ How a session ends:
 | user cancel before money moved | answered `Stopped`; the core ends it `Failed { Cancelled }` |
 | user accepts a cancel offer | `onAssigned` is stopped and `onCancelAccepted` settles the cancel, even when `onAssigned` swallows the abort and resolves |
 | any other throw | logged, and the session runs again after a doubling wait |
-| `maxRestarts` throws in a row (default 6) | if no money moved: reported `Failed { Other { code: "provider_stuck" } }` (`PROVIDER_STUCK`); if it did, it keeps running again |
+| `maxRestarts` throws in a row (default 6) | if no money moved: reported `Failed { Other { code: "provider_stuck" } }`; if it did, it keeps running again |
 
 ## Cancelling
 
@@ -174,7 +174,7 @@ onCancelRequest: (session) =>
         : { refuse: "The payout already left" },
 async onCancelAccepted(session) {
     const reserve = await session.account("reserve");
-    await session.refund("refund", { amount: session.cancel!.refund, source: reserve.topUpSource() });
+    await session.refund({ amount: session.cancel!.refund, source: reserve.topUpSource() });
 },
 ```
 
@@ -201,7 +201,7 @@ async onCancelAccepted(session) {
 ```ts
 async onAssigned(session) {
     if (session.state.phase === "new") {
-        const paid = await session.collect("payment", { amount: session.amount!, destination: MY_ACCOUNT });
+        const paid = await session.collect({ amount: session.amount!, destination: MY_ACCOUNT });
         if (paid.tag !== "Completed") session.fail("Cancelled");
         await session.checkpoint({ phase: "released" });
     }
@@ -212,7 +212,7 @@ async onAssigned(session) {
     }
     if (session.state.phase === "refunding") {
         const reserve = await session.account("reserve");
-        await session.refund("refund", { amount: session.amount!, source: reserve.topUpSource() });
+        await session.refund({ amount: session.amount!, source: reserve.topUpSource() });
     }
 }
 ```
@@ -299,7 +299,7 @@ settles at once from status scripts you can set. `resumeAtEveryCheckpoint` runs 
 once more for every call the worker makes (storage writes included), crashing it right after that call and
 resuming a fresh worker on the storage the host kept. It fails if the session ends differently, if funds
 start under a different id than without a crash, or if a report is refused `NotStarted`. `updates` lists
-step names as `updateName` gives them. Pass `drive` to act as the user during every run, such as cancelling
+step names, as `updateName` from the same entry gives them for an update the fake recorded. Pass `drive` to act as the user during every run, such as cancelling
 once the withdrawal is released and accepting the offer with `host.cancel(intent)` and
 `host.confirmCancel(intent, true)`. Use `createFakeFundingHost` directly for anything else: asks, cancels,
 frames, faults. `frame: () => "open"` keeps a frame open until `closeFrame`, `lapseOffers: false`

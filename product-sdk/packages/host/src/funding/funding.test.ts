@@ -75,7 +75,7 @@ function cardProvider(api = onramp()): FundingProviderHandlers<CardState> {
             }
             await session.paymentReceived({ finalized: true });
             const account = await session.account();
-            await session.credit("topup/0", {
+            await session.credit({
                 amount: session.amount ?? 0n,
                 source: account.topUpSource(),
             });
@@ -94,7 +94,7 @@ const refundingProvider: FundingProviderHandlers<PayoutState> = {
     async onAssigned(session) {
         const amount = session.amount ?? 0n;
         if (session.state.phase === "new") {
-            const paid = await session.collect("payment", { amount, destination: PAYEE });
+            const paid = await session.collect({ amount, destination: PAYEE });
             if (paid.tag !== "Completed") return session.fail("Cancelled");
             await session.checkpoint({ phase: "released" });
         }
@@ -104,7 +104,7 @@ const refundingProvider: FundingProviderHandlers<PayoutState> = {
             await session.checkpoint({ phase: "refunding" });
         }
         const reserve = await session.account("reserve");
-        await session.refund("refund", { amount, source: reserve.topUpSource() });
+        await session.refund({ amount, source: reserve.topUpSource() });
     },
 };
 
@@ -345,21 +345,52 @@ describe("serveFunding", () => {
 });
 
 describe("funds", () => {
-    test("starting a top-up again under its step resumes it", async () => {
+    test("crediting the same part again resumes its top-up", async () => {
         const host = createFakeFundingHost();
         const intent = host.assign({ direction: "In", amount: 50n });
-        const results: Array<{ resumed: boolean }> = [];
         const worker = await serve(
             host,
             {
                 ...cardProvider(),
                 async onAssigned(session) {
                     const source = (await session.account()).topUpSource();
-                    results.push(await session.topUp("topup/0", { amount: 50n, source }));
+                    await session.credit({ amount: 50n, source });
                     // A second worker would find the step in its journal; force the
                     // host round trip to show AlreadyExists is a resume.
-                    results.push(await session.topUp("topup/0", { amount: 50n, source }));
-                    await session.crediting(deriveId(session.intent, "topup/0"), 50n);
+                    await session.credit({ amount: 50n, source });
+                    await session.delivered();
+                },
+            },
+            CARD_SPEC,
+        );
+        const session = await host.settled(intent);
+        worker.abort();
+        expect(session.stage).toEqual({ tag: "Delivered", credited: 50n });
+        const topUps = host.log.filter((entry) => entry.call === "topUp");
+        expect(topUps.map((entry) => (entry.request as { id: HexString }).id)).toEqual([
+            deriveId(intent, "topup/0"),
+            deriveId(intent, "topup/0"),
+        ]);
+        expect(topUps.map((entry) => entry.answer)).toEqual(["ok", "AlreadyExists"]);
+    });
+
+    test("each part of a credit is a top-up of its own, and there are three", async () => {
+        const host = createFakeFundingHost();
+        const intent = host.assign({ direction: "In", amount: 50n });
+        let thrown: unknown;
+        const worker = await serve(
+            host,
+            {
+                ...cardProvider(),
+                async onAssigned(session) {
+                    const source = (await session.account()).topUpSource();
+                    await session.credit({ amount: 20n, source });
+                    await session.credit({ amount: 30n, source, part: 1 });
+                    try {
+                        await session.credit({ amount: 1n, source, part: 3 as never });
+                    } catch (error) {
+                        thrown = error;
+                    }
                     await session.delivered();
                 },
             },
@@ -367,14 +398,35 @@ describe("funds", () => {
         );
         await host.settled(intent);
         worker.abort();
-        expect(results).toEqual([
-            { id: deriveId(intent, "topup/0"), resumed: false },
-            { id: deriveId(intent, "topup/0"), resumed: true },
+        expect(thrown).toBeInstanceOf(RangeError);
+        const topUps = host.log.filter((entry) => entry.call === "topUp");
+        expect(topUps.map((entry) => (entry.request as { id: HexString }).id)).toEqual([
+            deriveId(intent, "topup/0"),
+            deriveId(intent, "topup/1"),
         ]);
-        expect(host.log.filter((entry) => entry.call === "topUp").map((e) => e.answer)).toEqual([
-            "ok",
-            "AlreadyExists",
-        ]);
+    });
+
+    test("an action cannot take one of the session's own steps", async () => {
+        const host = createFakeFundingHost();
+        const intent = host.assign({ direction: "In", amount: 50n });
+        const thrown: unknown[] = [];
+        const worker = await serve(
+            host,
+            {
+                ...cardProvider(),
+                async onAssigned(session) {
+                    for (const step of ["topup/0", "payment", "refund", "payment-seen"]) {
+                        await session.action(step, async () => 1).catch((e) => thrown.push(e));
+                    }
+                    session.fail("Cancelled");
+                },
+            },
+            CARD_SPEC,
+        );
+        await host.settled(intent);
+        worker.abort();
+        expect(thrown).toHaveLength(4);
+        for (const error of thrown) expect(error).toBeInstanceOf(RangeError);
     });
 
     test("a step cannot change what it started", async () => {
@@ -387,9 +439,9 @@ describe("funds", () => {
                 ...cardProvider(),
                 async onAssigned(session) {
                     const source = (await session.account()).topUpSource();
-                    await session.topUp("topup/0", { amount: 50n, source });
+                    await session.credit({ amount: 50n, source });
                     try {
-                        await session.topUp("topup/0", { amount: 60n, source });
+                        await session.credit({ amount: 60n, source });
                     } catch (error) {
                         thrown = error;
                     }
@@ -898,7 +950,7 @@ function cancellableWithdrawal({
         async onAssigned(session) {
             const amount = session.amount ?? 0n;
             if (session.state.phase === "new") {
-                const paid = await session.collect("payment", { amount, destination: PAYEE });
+                const paid = await session.collect({ amount, destination: PAYEE });
                 if (paid.tag !== "Completed") return session.fail("Cancelled");
                 await session.checkpoint({ phase: "released" });
             }
@@ -918,7 +970,7 @@ function cancellableWithdrawal({
             const offer = session.cancel;
             if (!offer) throw new Error("no accepted offer");
             const reserve = await session.account("reserve");
-            await session.refund("refund", { amount: offer.refund, source: reserve.topUpSource() });
+            await session.refund({ amount: offer.refund, source: reserve.topUpSource() });
         },
     };
 }
@@ -1325,8 +1377,7 @@ describe("ending a session", () => {
                 ...cardProvider(),
                 async onAssigned(session) {
                     attempts += 1;
-                    const source = (await session.account()).topUpSource();
-                    await session.topUp("topup/0", { amount: 50n, source });
+                    await session.markPaymentSeen();
                     throw new Error("the onramp is down");
                 },
             },
@@ -1636,15 +1687,15 @@ describe("a payout before the release", () => {
             serveFunding<PayoutState>(
                 {
                     onQuote: () => refuse.unavailable(),
-                    // Reports the payout without following the payment, as a
-                    // provider whose payout rail runs on its own might.
+                    // Reports the payout while the payment is still completing,
+                    // as a provider whose payout rail runs on its own might.
                     async onAssigned(session) {
-                        const { id } = await session.request("payment", {
-                            amount: 30n,
-                            destination: PAYEE,
-                        });
-                        await session.collecting(id, 30n);
+                        const collected = session.collect({ amount: 30n, destination: PAYEE });
+                        while (!host.session(intent)?.updates.length) {
+                            await new Promise((resolve) => setTimeout(resolve, 10));
+                        }
                         await session.payout({ tag: "PaidOut" });
+                        await collected;
                     },
                 },
                 { client: host.connect(), state: PAYOUT_SPEC, signal: controller.signal },

@@ -436,6 +436,8 @@ export {
     createFakeFundingHost,
     resumeAtEveryCheckpoint,
 } from "./funding/fake.js";
+// Names the step of an update the fake recorded, such as `"Crediting"`.
+export { updateName } from "./funding/order.js";
 export type {
     FakeCancelConfirmation,
     FakeCancelOutcome,
