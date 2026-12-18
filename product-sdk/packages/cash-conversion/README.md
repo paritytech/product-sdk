@@ -81,7 +81,7 @@ for one less its fee. The pool swaps, fed with the native or with another asset.
 is for the asset CASH is backed by, which moves as it is.
 
 ```ts
-const route = await chooseRoute(client.assetHub, network.value, {
+const route = await chooseRoute(chain, network.value, {
     direction: "mint",
     internalAmount: cashWanted,
     asset: assetHubLocal(1984),
