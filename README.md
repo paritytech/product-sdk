@@ -20,6 +20,7 @@ This repository contains the `@parity/product-sdk` family of packages and toolin
 | `@parity/product-sdk-contracts` | Typed contract interactions on Polkadot Asset Hub |
 | `@parity/product-sdk-cloud-storage` | Upload and retrieve data via Cloud Storage (currently backed by the Polkadot Bulletin Chain) |
 | `@parity/product-sdk-statement-store` | Publish/subscribe client for the Polkadot Statement Store |
+| `@parity/product-sdk-merchant` | Take Polkadot Pay payments as a merchant: payment links, Statement Store topics, and decrypting the payment |
 | `@parity/product-sdk-individuality` | Read a person's personhood state, usernames, and the game and its prize draws, sign up for a game, and dispatch calls under a person origin |
 | `@parity/product-sdk-nfts` | Read Scarcity collections and item catalogues, the claims a player holds, what a claim reveals, and verified artwork |
 | `@parity/product-sdk-keys` | Hierarchical key derivation, session keys, and sr25519 product-account derivation |
@@ -68,6 +69,7 @@ Or open a new Claude Code session and ask "build me a Polkadot app" — the `pro
 | `product-sdk-contracts` | Smart contract calls on Asset Hub (PolkaVM/Solidity) |
 | `product-sdk-cloud-storage` | CID-based upload/retrieve via Cloud Storage |
 | `product-sdk-statement-store` | Publish/subscribe on the Polkadot Statement Store |
+| `product-sdk-merchant` | Taking a Polkadot Pay payment: payment link, topic, decrypting and checking the payment |
 | `product-sdk-individuality` | Personhood / membership state reads, the account to username read, the game and its prize draws, the account and lite sign-up paths, the two-transaction lite bind flow, full-personhood registration, ring-VRF proof contexts and ring locations, and the person, lite-alias and score-participant origin extensions |
 | `product-sdk-nfts` | Scarcity collections and item catalogues, the claims a player holds with the proof a mint spends, what a claim reveals through `previewClaim`, and verified artwork |
 | `product-sdk-pocket-cards` | Pocket cards: building a face, checking it, and drawing it from a worker |
