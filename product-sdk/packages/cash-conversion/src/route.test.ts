@@ -302,10 +302,24 @@ describe("chooseRoute", () => {
     it("the floor is a whole CASH in the underlying's own decimals, not six", async () => {
         const cash = wholeCash(1n, 2);
         const instance = { max_debt: 100n * cash, min_swap_amount: cash, internal_decimals: 2 };
-        const twoLeft = scriptedPsm({ instance, debts: [98n * cash] }).api;
+        const approval: Approval = { status: { type: "AllEnabled" }, decimals: 2 };
+        const twoLeft = scriptedPsm({ instance, approval, debts: [98n * cash] }).api;
         expect(await choose(twoLeft, mint(cash))).toEqual(PSM_AT_DEFAULT_FEE);
-        const underTwo = scriptedPsm({ instance, debts: [98n * cash + 1n] }).api;
+        const underTwo = scriptedPsm({ instance, approval, debts: [98n * cash + 1n] }).api;
         expect(await choose(underTwo, mint(cash))).toEqual(POOL_FED_USDT);
+    });
+
+    it("a pair whose decimals differ is the pool, minting or redeeming: a swap is sized a unit for a unit", async () => {
+        const debts = [30n * CASH];
+        for (const decimals of [2, 18]) {
+            const approval: Approval = { status: { type: "AllEnabled" }, decimals };
+            const uneven = scriptedPsm({ approval, debts }).api;
+            expect(await choose(uneven, mint(CASH))).toEqual(POOL_FED_USDT);
+            expect(await choose(uneven, redeem(CASH))).toEqual(POOL_FED_USDT);
+        }
+        const even = scriptedPsm({ debts }).api;
+        expect(await choose(even, mint(CASH))).toEqual(PSM_AT_DEFAULT_FEE);
+        expect(await choose(even, redeem(CASH))).toEqual(PSM_AT_DEFAULT_FEE);
     });
 
     it("takes the caller's margin in place of the default, either part of it", async () => {
@@ -337,6 +351,19 @@ describe("chooseRoute", () => {
         const redeemable = scriptedPsm({ debts: [30n * CASH] }).api;
         expect(await choose(redeemable, redeem(CASH - 1n))).toEqual(POOL_FED_USDT);
         expect(await choose(redeemable, redeem(CASH))).toEqual(PSM_AT_DEFAULT_FEE);
+    });
+
+    it("a fee of the whole amount is the pool: no gross reaches a net through it", async () => {
+        expect(await choose(scriptedPsm({ mintingFee: 1_000_000 }).api, mint(CASH))).toEqual(
+            POOL_FED_USDT,
+        );
+        expect(await choose(scriptedPsm({ mintingFee: 999_999 }).api, mint(CASH))).toEqual({
+            tier: "psm",
+            external: USDT,
+            feeRate: 999_999,
+        });
+        const redeemable = scriptedPsm({ redemptionFee: 1_000_000, debts: [30n * CASH] }).api;
+        expect(await choose(redeemable, redeem(CASH))).toEqual(POOL_FED_USDT);
     });
 
     it("the native and the underlying need no PSM read: the pool and the direct tier", async () => {
@@ -452,8 +479,10 @@ describe("recordedRoute", () => {
         refused({}, /unknown conversion tier 'undefined'/);
         refused({ tier: "teleport" }, /unknown conversion tier 'teleport'/);
         refused({ tier: "pool", external: "USDT" }, /not a location: 'USDT'/);
-        refused({ tier: "psm", external: USDT }, /fee rate: 'undefined'/);
-        refused({ tier: "psm", external: USDT, feeRate: 0.5 }, /fee rate: '0.5'/);
+        refused({ tier: "psm", external: USDT }, /fee rate short of the whole amount: 'undefined'/);
+        refused({ tier: "psm", external: USDT, feeRate: 0.5 }, /whole amount: '0.5'/);
+        // A whole Permill keeps nothing, so no mint could be sized against it.
+        refused({ tier: "psm", external: USDT, feeRate: 1_000_000 }, /whole amount: '1000000'/);
         refused(
             { tier: "psm", external: { parents: 0 }, feeRate: 5_000 },
             /external asset location: '\{"parents":0\}'/,
