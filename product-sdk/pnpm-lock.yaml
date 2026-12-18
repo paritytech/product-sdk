@@ -569,6 +569,22 @@ importers:
         specifier: ^3.0.0
         version: 3.2.6(@types/node@26.6.5)
 
+  packages/coin-payment:
+    dependencies:
+      '@parity/truapi':
+        specifier: 'catalog:'
+        version: 0.34.0
+    devDependencies:
+      tsup:
+        specifier: 'catalog:'
+        version: 8.5.1(postcss@8.5.15)(typescript@5.9.3)
+      typescript:
+        specifier: 'catalog:'
+        version: 5.9.3
+      vitest:
+        specifier: 'catalog:'
+        version: 3.2.6(@types/node@26.6.5)
+
   packages/contracts:
     dependencies:
       '@parity/product-sdk-address':
@@ -831,6 +847,22 @@ importers:
         specifier: ^3.0.0
         version: 3.2.6(@types/node@22.19.17)
 
+  packages/merchant-payments:
+    dependencies:
+      '@parity/product-sdk-coin-payment':
+        specifier: workspace:*
+        version: link:../coin-payment
+    devDependencies:
+      tsup:
+        specifier: 'catalog:'
+        version: 8.5.1(postcss@8.5.15)(typescript@5.9.3)
+      typescript:
+        specifier: 'catalog:'
+        version: 5.9.3
+      vitest:
+        specifier: 'catalog:'
+        version: 3.2.6(@types/node@26.6.5)
+
   packages/nfts:
     dependencies:
       '@parity/product-sdk-errors':
@@ -954,6 +986,9 @@ importers:
       '@parity/product-sdk-cloud-storage':
         specifier: workspace:*
         version: link:../cloud-storage
+      '@parity/product-sdk-coin-payment':
+        specifier: workspace:*
+        version: link:../coin-payment
       '@parity/product-sdk-contracts':
         specifier: workspace:*
         version: link:../contracts
@@ -981,6 +1016,9 @@ importers:
       '@parity/product-sdk-logger':
         specifier: workspace:*
         version: link:../logger
+      '@parity/product-sdk-merchant-payments':
+        specifier: workspace:*
+        version: link:../merchant-payments
       '@parity/product-sdk-nfts':
         specifier: workspace:*
         version: link:../nfts
