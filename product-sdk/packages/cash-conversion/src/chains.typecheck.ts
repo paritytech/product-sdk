@@ -26,10 +26,14 @@ import type { Descriptor } from "@parity/trinity-stack";
 import type { ChainDefinition, PolkadotClient, TypedApi, getTypedCodecs } from "polkadot-api";
 import type {
     AssetHubAssetReads,
-    AssetHubFeeQuotes,
+    AssetHubDepositReads,
+    AssetHubPoolQuotes,
     Location,
     priceNativeFeeIn,
+    quoteExactIn,
+    quoteExactOut,
     readAssetFacts,
+    readDeposit,
     readMinBalance,
 } from "./asset.js";
 import type { chooseCashTransfer } from "./cash-transfer.js";
@@ -51,7 +55,7 @@ import type { PsmReads, chooseRoute, mintingOpen, readRedeemCapacity } from "./r
 import type { PeopleNetworkReads, StackDescriptor, conversionNetwork } from "./stack.js";
 import type { PeopleCodecs, PeopleTrapReads, findTrap } from "./trap.js";
 
-type AssetHubApi = AssetHubAssetReads & AssetHubFeeQuotes;
+type AssetHubApi = AssetHubAssetReads & AssetHubDepositReads & AssetHubPoolQuotes;
 type PaseoAssetHub = TypedApi<typeof paseo_asset_hub>;
 type PaseoPeople = TypedApi<typeof paseo_individuality>;
 
@@ -89,6 +93,9 @@ type EveryChain = Parameters<typeof conversionNetwork>[0] &
     Parameters<typeof mintingOpen>[0] &
     Parameters<typeof readRedeemCapacity>[0] &
     Parameters<typeof readMinBalance>[0] &
+    Parameters<typeof readDeposit>[0] &
+    Parameters<typeof quoteExactIn>[0] &
+    Parameters<typeof quoteExactOut>[0] &
     Parameters<typeof priceDispatchFee>[0] &
     Parameters<typeof buildPsmBatch>[0] &
     Parameters<typeof dryRunFundingProgram>[0]["chain"] &

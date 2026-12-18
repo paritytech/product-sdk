@@ -8,7 +8,7 @@ import { isErrorOf, unwrapErr, unwrapOk } from "@parity/result";
 import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
 import { describe, expect, it } from "vitest";
 import { NATIVE } from "./asset.js";
-import { DepositBelowFeesError } from "./errors.js";
+import { DepositBelowFeesError, NoPoolPriceError } from "./errors.js";
 import {
     buildDirectFundingProgram,
     estimateDirectProgramFees,
@@ -195,6 +195,16 @@ describe("estimateDirectProgramFees", () => {
         for (const args of seen.executed) {
             expect(args.max_weight).toEqual({ ref_time: 2_904_318_000n, proof_size: 23_335n });
         }
+        // The program it prices is carved from the deposit: everything but the min_balance is
+        // withdrawn, which keeps the account alive, and the measured fees go to the fees register.
+        const priced = seen.executed.at(-1)!;
+        expect(instruction(priced, "WithdrawAsset")).toEqual([
+            { id: CASH_LOCATION, fun: { type: "Fungible", value: input.depositUnderlying - 1n } },
+        ]);
+        expect((instruction(priced, "PayFees") as { asset: Fungible }).asset).toEqual({
+            id: CASH_LOCATION,
+            fun: { type: "Fungible", value: 5_095n + 75_455n },
+        });
         expect(fees).toEqual({
             localExternal: 5_095n,
             deliveryExternal: 75_455n,
@@ -225,13 +235,13 @@ describe("estimateDirectProgramFees", () => {
                 }),
             ).message,
         ).toMatch(/no such asset/);
-        expect(
-            unwrapErr(
-                await estimateDirectProgramFees({
-                    chain: recordingApi({ dispatchExternal: undefined }).chain,
-                    ...input,
-                }),
-            ).message,
-        ).toMatch(/cannot price the dispatch fee/);
+        const unpriced = unwrapErr(
+            await estimateDirectProgramFees({
+                chain: recordingApi({ dispatchExternal: undefined }).chain,
+                ...input,
+            }),
+        );
+        expect(unpriced.message).toMatch(/cannot price the dispatch fee/);
+        expect(isErrorOf(unpriced, NoPoolPriceError)).toBe(true);
     });
 });
