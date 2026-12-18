@@ -146,6 +146,19 @@ export {
 } from "./psm-batch.js";
 export type { PsmBatch, PsmBatchArgs } from "./psm-batch.js";
 
+export { quoteDepositValue, sizeFunding } from "./sizing.js";
+export type {
+    AssetSizing,
+    AssetTerms,
+    ConversionTerms,
+    DepositValue,
+    FundingSizing,
+    NativeSizing,
+    NativeTerms,
+    SizingApi,
+    SizingContext,
+} from "./sizing.js";
+
 export { findTrap } from "./trap.js";
 export type { PeopleCodecs, PeopleTrapReads, Trap } from "./trap.js";
 
