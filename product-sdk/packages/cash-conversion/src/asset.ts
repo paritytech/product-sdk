@@ -1,0 +1,283 @@
+// Copyright 2026 Parity Technologies (UK) Ltd.
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Assets as Asset Hub keys them, by XCM location, and the facts read about one from the chain.
+ * Nothing here names a network or an asset: the caller names the asset, and the chain says
+ * whether it can be received and converted.
+ */
+import { type Result, err, normalizeError, ok } from "@parity/result";
+import type { Enum, FixedSizeArray, SizedHex } from "polkadot-api";
+import { CashConversionError } from "./errors.js";
+
+/** A consensus system a junction names: XCM v5's `NetworkId`. */
+export type NetworkId = Enum<{
+    ByGenesis: SizedHex<32>;
+    ByFork: { block_number: bigint; block_hash: SizedHex<32> };
+    Polkadot: undefined;
+    Kusama: undefined;
+    Ethereum: { chain_id: bigint };
+    BitcoinCore: undefined;
+    BitcoinCash: undefined;
+    PolkadotBulletin: undefined;
+}>;
+
+type BodyId = Enum<{
+    Unit: undefined;
+    Moniker: SizedHex<4>;
+    Index: number;
+    Executive: undefined;
+    Technical: undefined;
+    Legislative: undefined;
+    Judicial: undefined;
+    Defense: undefined;
+    Administration: undefined;
+    Treasury: undefined;
+}>;
+
+type BodyPart = Enum<{
+    Voice: undefined;
+    Members: { count: number };
+    Fraction: { nom: number; denom: number };
+    AtLeastProportion: { nom: number; denom: number };
+    MoreThanProportion: { nom: number; denom: number };
+}>;
+
+/** One step of an XCM v5 location. */
+export type Junction = Enum<{
+    Parachain: number;
+    AccountId32: { network?: NetworkId | undefined; id: SizedHex<32> };
+    AccountIndex64: { network?: NetworkId | undefined; index: bigint };
+    AccountKey20: { network?: NetworkId | undefined; key: SizedHex<20> };
+    PalletInstance: number;
+    GeneralIndex: bigint;
+    GeneralKey: { length: number; data: SizedHex<32> };
+    OnlyChild: undefined;
+    Plurality: { id: BodyId; part: BodyPart };
+    GlobalConsensus: NetworkId;
+}>;
+
+/** The steps of an XCM v5 location: none, or one to eight junctions. */
+export type Junctions = Enum<{
+    Here: undefined;
+    X1: Junction;
+    X2: FixedSizeArray<2, Junction>;
+    X3: FixedSizeArray<3, Junction>;
+    X4: FixedSizeArray<4, Junction>;
+    X5: FixedSizeArray<5, Junction>;
+    X6: FixedSizeArray<6, Junction>;
+    X7: FixedSizeArray<7, Junction>;
+    X8: FixedSizeArray<8, Junction>;
+}>;
+
+/**
+ * An XCM v5 location, which every chain here keys assets, pools and fee payment by. Spelled
+ * here as every XCM v5 runtime's metadata spells it, so consumers get the type whatever module
+ * resolution they compile under; `chains.typecheck.ts` proves it equal to the generated one.
+ */
+export type Location = { parents: number; interior: Junctions };
+
+/** Which block a read answers from. Left out, or with `at` undefined, it is the best block. */
+export type ReadOptions = { at?: string };
+
+/** The index of pallet-assets on Asset Hub, where every Asset Hub runtime places it. */
+export const ASSETS_PALLET_INSTANCE = 50;
+
+/** The relay chain's native asset as any parachain keys it: one hop up. */
+export const NATIVE: Location = { parents: 1, interior: { type: "Here", value: undefined } };
+
+/** A pallet-assets asset as Asset Hub keys it. */
+export function assetHubLocal(assetId: number): Location {
+    return {
+        parents: 0,
+        interior: {
+            type: "X2",
+            value: [
+                { type: "PalletInstance", value: ASSETS_PALLET_INSTANCE },
+                { type: "GeneralIndex", value: BigInt(assetId) },
+            ],
+        },
+    };
+}
+
+/** An Asset Hub pallet-assets asset as a sibling parachain keys it: through Asset Hub itself. */
+export function assetHubLocalFromSibling(assetHubParaId: number, assetId: number): Location {
+    return {
+        parents: 1,
+        interior: {
+            type: "X3",
+            value: [
+                { type: "Parachain", value: assetHubParaId },
+                { type: "PalletInstance", value: ASSETS_PALLET_INSTANCE },
+                { type: "GeneralIndex", value: BigInt(assetId) },
+            ],
+        },
+    };
+}
+
+/** The pallet-assets id of an Asset Hub asset, or `undefined` for any other location. */
+export function localAssetId(location: Location): number | undefined {
+    if (location.parents !== 0 || location.interior.type !== "X2") return undefined;
+    const [pallet, index] = location.interior.value;
+    if (pallet.type !== "PalletInstance" || pallet.value !== ASSETS_PALLET_INSTANCE)
+        return undefined;
+    if (index.type !== "GeneralIndex" || index.value > 0xffff_ffffn) return undefined;
+    return Number(index.value);
+}
+
+/** Whether `location` is the relay chain's native asset. */
+export const isNative = (location: Location): boolean =>
+    location.parents === 1 && location.interior.type === "Here";
+
+type AssetDetails = { min_balance: bigint; is_sufficient: boolean };
+type AssetMetadata = { symbol: Uint8Array; decimals: number };
+
+/**
+ * What the package reads about an asset on Asset Hub. A typed API generated from an Asset Hub's
+ * metadata satisfies it; `chains.typecheck.ts` checks the descriptors in this repository do.
+ */
+export interface AssetHubAssetReads {
+    query: {
+        Assets: {
+            Asset: {
+                getValue(id: number, options?: ReadOptions): Promise<AssetDetails | undefined>;
+            };
+            Metadata: { getValue(id: number, options?: ReadOptions): Promise<AssetMetadata> };
+        };
+        ForeignAssets: {
+            Asset: {
+                getValue(id: Location, options?: ReadOptions): Promise<AssetDetails | undefined>;
+            };
+            Metadata: { getValue(id: Location, options?: ReadOptions): Promise<AssetMetadata> };
+        };
+        AssetConversion: {
+            /** Keyed by the pair, native first; the value is the pool's LP token id. */
+            Pools: {
+                getValue(
+                    id: [Location, Location],
+                    options?: ReadOptions,
+                ): Promise<number | undefined>;
+            };
+        };
+    };
+}
+
+/** What the chain says about an asset that might be deposited. */
+export interface AssetFacts {
+    symbol: string;
+    decimals: number;
+    /** The smallest holding the chain keeps; a smaller deposit is lost. */
+    minBalance: bigint;
+    /** Whether an account holding nothing else may hold it, so an empty account can receive it. */
+    sufficient: boolean;
+    /**
+     * Whether a pool with the native exists, which paying fees in it and converting it need. A
+     * pool that exists may hold too little for an amount: only its quote says.
+     */
+    hasNativePool: boolean;
+}
+
+/**
+ * Whether the asset can be converted: an empty account can receive it, and a pool prices it.
+ * Whether a given amount converts is for the pool's quote to say.
+ */
+export const canConvert = (facts: AssetFacts): boolean => facts.sufficient && facts.hasNativePool;
+
+/**
+ * The facts about `location` on Asset Hub, read from pallet-assets or pallet-foreign-assets as
+ * the location decides, and from the pools. The native asset is no pallet asset and is refused.
+ */
+export async function readAssetFacts(
+    chain: { assetHub: AssetHubAssetReads },
+    location: Location,
+    { at = "best" }: ReadOptions = {},
+): Promise<Result<AssetFacts, CashConversionError>> {
+    if (isNative(location)) {
+        return err(new CashConversionError("the native asset has no pallet-assets facts"));
+    }
+    try {
+        const reads = assetReads(chain.assetHub, location);
+        const options = { at };
+        const [details, metadata, pool] = await Promise.all([
+            reads.asset(options),
+            reads.metadata(options),
+            chain.assetHub.query.AssetConversion.Pools.getValue([NATIVE, location], options),
+        ]);
+        if (details === undefined)
+            return err(new CashConversionError("Asset Hub has no such asset"));
+        return ok({
+            symbol: new TextDecoder().decode(metadata.symbol),
+            decimals: metadata.decimals,
+            minBalance: details.min_balance,
+            sufficient: details.is_sufficient,
+            hasNativePool: pool !== undefined,
+        });
+    } catch (cause) {
+        return err(normalizeError(cause, CashConversionError));
+    }
+}
+
+/** The pallet that holds `location`, local assets under their id and the rest under the location. */
+function assetReads(api: AssetHubAssetReads, location: Location) {
+    const id = localAssetId(location);
+    if (id === undefined) {
+        return {
+            asset: (options: ReadOptions) =>
+                api.query.ForeignAssets.Asset.getValue(location, options),
+            metadata: (options: ReadOptions) =>
+                api.query.ForeignAssets.Metadata.getValue(location, options),
+        };
+    }
+    return {
+        asset: (options: ReadOptions) => api.query.Assets.Asset.getValue(id, options),
+        metadata: (options: ReadOptions) => api.query.Assets.Metadata.getValue(id, options),
+    };
+}
+
+/** The pool quote that fees are priced with, as an Asset Hub typed API exposes it. */
+export interface AssetHubFeeQuotes {
+    apis: {
+        AssetConversionApi: {
+            quote_price_tokens_for_exact_tokens(
+                asset1: Location,
+                asset2: Location,
+                amount: bigint,
+                includeFee: boolean,
+                options?: ReadOptions,
+            ): Promise<bigint | undefined>;
+        };
+    };
+}
+
+/** Which block a fee quote reads from, and what to call the asset when the pool cannot price it. */
+export type FeeQuoteOptions = ReadOptions & { symbol?: string };
+
+/**
+ * `feeNative` as ChargeAssetTxPayment takes it in the asset at `location`: the pallet swaps
+ * exactly the native fee out of the asset's pool, so the charge is the exact-out quote for it,
+ * pool fee included. Fails when the pool cannot price it.
+ */
+export async function priceNativeFeeIn(
+    chain: { assetHub: AssetHubFeeQuotes },
+    location: Location,
+    feeNative: bigint,
+    { symbol = "this asset", at = "best" }: FeeQuoteOptions = {},
+): Promise<Result<bigint, CashConversionError>> {
+    try {
+        const priced =
+            await chain.assetHub.apis.AssetConversionApi.quote_price_tokens_for_exact_tokens(
+                location,
+                NATIVE,
+                feeNative,
+                true,
+                { at },
+            );
+        if (priced === undefined) {
+            return err(
+                new CashConversionError(`the pool cannot price the dispatch fee in ${symbol}`),
+            );
+        }
+        return ok(priced);
+    } catch (cause) {
+        return err(normalizeError(cause, CashConversionError));
+    }
+}
