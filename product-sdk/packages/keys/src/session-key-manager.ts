@@ -1,7 +1,7 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 import { generateMnemonic } from "@polkadot-labs/hdkd-helpers";
-import type { LocalKvStore } from "@parity/product-sdk-local-storage";
+import type { HostLocalStorage, LocalKvStore } from "@parity/product-sdk-local-storage";
 
 import { seedToAccount } from "./seed-to-account.js";
 import type { SessionKeyInfo } from "./types.js";
@@ -32,7 +32,7 @@ export class SessionKeyManager {
 
     /**
      * Create a new session key from a fresh mnemonic.
-     * Persists the mnemonic to the store.
+     * Persists the mnemonic to the store, and rejects when the store write fails.
      */
     async create(): Promise<SessionKeyInfo> {
         const mnemonic = generateMnemonic();
@@ -42,7 +42,7 @@ export class SessionKeyManager {
 
     /**
      * Load an existing session key from the store.
-     * Returns null if no mnemonic is stored.
+     * Returns null if no mnemonic is stored, and rejects when the store read fails.
      */
     async get(): Promise<SessionKeyInfo | null> {
         const mnemonic = await this.store.get(this.name);
@@ -52,6 +52,7 @@ export class SessionKeyManager {
 
     /**
      * Load existing or create a new session key.
+     * Rejects when the store read fails, so a stored key is never replaced because it couldn't be read.
      */
     async getOrCreate(): Promise<SessionKeyInfo> {
         const existing = await this.get();
@@ -67,7 +68,7 @@ export class SessionKeyManager {
     }
 
     /**
-     * Clear the stored mnemonic from the store.
+     * Clear the stored mnemonic from the store. Rejects when the store call fails.
      */
     async clear(): Promise<void> {
         await this.store.remove(this.name);
@@ -144,6 +145,27 @@ if (import.meta.vitest) {
             const loaded = await skm.getOrCreate();
             expect(loaded.mnemonic).toBe(created.mnemonic);
             expect(loaded.account.ss58Address).toBe(created.account.ss58Address);
+        });
+
+        test("getOrCreate keeps the stored key when the host read fails", async () => {
+            const { createLocalKvStore } = await import("@parity/product-sdk-local-storage");
+            const data = new Map<string, string>([["default", TEST_MNEMONIC]]);
+            const store = await createLocalKvStore({
+                hostLocalStorage: {
+                    async readString() {
+                        throw new Error("host read failed");
+                    },
+                    async writeString(key: string, value: string) {
+                        data.set(key, value);
+                    },
+                    async clear(key: string) {
+                        data.delete(key);
+                    },
+                } as unknown as HostLocalStorage,
+            });
+            const skm = new SessionKeyManager({ store });
+            await expect(skm.getOrCreate()).rejects.toThrow("host read failed");
+            expect(data.get("default")).toBe(TEST_MNEMONIC);
         });
 
         test("clear removes mnemonic from store", async () => {

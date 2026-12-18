@@ -8,12 +8,12 @@ Package: `@parity/product-sdk-local-storage`
 function createLocalKvStore(options?: LocalKvStoreOptions): Promise<LocalKvStore>
 ```
 
-Create a key-value store with automatic backend detection.
+Create a key-value store backed by the host's localStorage.
 
 **Backend selection:**
-1. If `options.hostLocalStorage` provided → host backend
-2. If inside container → try host storage, fallback to localStorage
-3. Otherwise → browser localStorage
+1. If `options.hostLocalStorage` provided → that host storage
+2. If inside a container → the host's storage
+3. Otherwise → throws `Host storage unavailable`. There is no browser localStorage fallback.
 
 ## LocalKvStore Interface
 
@@ -26,6 +26,8 @@ interface LocalKvStore {
   setJSON(key: string, value: unknown): Promise<void>;
 }
 ```
+
+Every method rejects with the host's error when the host call fails. `get` and `getJSON` resolve to `null` only for a missing key, so a failed read is never mistaken for one. `getJSON` also rejects when the stored value isn't valid JSON.
 
 ## LocalKvStoreOptions
 
@@ -40,5 +42,4 @@ interface LocalKvStoreOptions {
 
 ```ts
 export type { HostLocalStorage } from "@parity/product-sdk-host";
-export { default as Dexie, type Table } from "dexie";
 ```
