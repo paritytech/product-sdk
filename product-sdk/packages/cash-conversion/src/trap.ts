@@ -126,7 +126,7 @@ export function trapScanSpan(peopleFee: bigint | null): bigint {
  * skipped: a partial read would answer null for an account that has a trap.
  */
 export function findTrap(args: {
-    peopleApi: PeopleTrapReads;
+    chain: { individuality: PeopleTrapReads };
     codecs: PeopleCodecs;
     network: ConversionNetwork;
     claimerHex: string;
@@ -140,9 +140,10 @@ export function findTrap(args: {
     mustLand: bigint;
 }): Promise<Result<Trap | null, CashConversionError>> {
     return attempt(async () => {
+        const people = args.chain.individuality;
         // Read at the finalized block, as the arrival is: a trap ends the conversion for good, and
         // a trap seen in a best block the chain then replaces would end it for nothing.
-        const entries = await args.peopleApi.query.PolkadotXcm.AssetTraps.getEntries({
+        const entries = await people.query.PolkadotXcm.AssetTraps.getEntries({
             at: "finalized",
         });
         const counted = new Set(
@@ -159,7 +160,7 @@ export function findTrap(args: {
                 if (counted.has(key.toLowerCase())) return { amount, key };
             }
         }
-        const events = await args.peopleApi.query.System.Events.getValue({ at: "finalized" });
+        const events = await people.query.System.Events.getValue({ at: "finalized" });
         for (const record of events) {
             const event = record.event as { type: string; value: { type: string; value: unknown } };
             if (event.type !== "PolkadotXcm" || event.value.type !== "AssetsTrapped") continue;

@@ -113,7 +113,7 @@ function fakeAssetHub(opts: {
             },
         },
     };
-    return { api, reads, readAt, quotes };
+    return { chain: { assetHub: api }, reads, readAt, quotes };
 }
 
 const bigints = (_: string, value: unknown) =>
@@ -192,8 +192,8 @@ describe("readAssetFacts", () => {
     };
 
     it("reads a local asset from pallet-assets by id, with its pool", async () => {
-        const { api, reads } = fakeAssetHub({ local: { 1984: usdt }, pools: [USDT] });
-        const facts = unwrapOk(await readAssetFacts(api, USDT));
+        const { chain, reads } = fakeAssetHub({ local: { 1984: usdt }, pools: [USDT] });
+        const facts = unwrapOk(await readAssetFacts(chain, USDT));
         expect(facts).toStrictEqual({
             symbol: "USDT",
             decimals: 6,
@@ -207,10 +207,10 @@ describe("readAssetFacts", () => {
 
     it("reads the best block when told nothing, and the block it is told to, on all three reads", async () => {
         const best = fakeAssetHub({ local: { 1984: usdt } });
-        await readAssetFacts(best.api, USDT, {});
+        await readAssetFacts(best.chain, USDT, {});
         expect(best.readAt).toStrictEqual([{ at: "best" }, { at: "best" }, { at: "best" }]);
         const finalized = fakeAssetHub({ foreign: [[KSM, ksm]] });
-        await readAssetFacts(finalized.api, KSM, { at: "finalized" });
+        await readAssetFacts(finalized.chain, KSM, { at: "finalized" });
         expect(finalized.readAt).toStrictEqual([
             { at: "finalized" },
             { at: "finalized" },
@@ -219,8 +219,8 @@ describe("readAssetFacts", () => {
     });
 
     it("reads a foreign asset from pallet-foreign-assets by location", async () => {
-        const { api, reads } = fakeAssetHub({ foreign: [[KSM, ksm]], pools: [KSM] });
-        expect(unwrapOk(await readAssetFacts(api, KSM))).toStrictEqual({
+        const { chain, reads } = fakeAssetHub({ foreign: [[KSM, ksm]], pools: [KSM] });
+        expect(unwrapOk(await readAssetFacts(chain, KSM))).toStrictEqual({
             symbol: "KSM",
             decimals: 12,
             minBalance: 1_000_000_000n,
@@ -232,32 +232,32 @@ describe("readAssetFacts", () => {
 
     it("cannot convert an asset without a pool, or one an empty account cannot hold", async () => {
         const unpooled = fakeAssetHub({ local: { 1984: usdt } });
-        expect(canConvert(unwrapOk(await readAssetFacts(unpooled.api, USDT)))).toBe(false);
+        expect(canConvert(unwrapOk(await readAssetFacts(unpooled.chain, USDT)))).toBe(false);
         const insufficient = fakeAssetHub({
             local: { 1984: { ...usdt, sufficient: false } },
             pools: [USDT],
         });
-        expect(canConvert(unwrapOk(await readAssetFacts(insufficient.api, USDT)))).toBe(false);
+        expect(canConvert(unwrapOk(await readAssetFacts(insufficient.chain, USDT)))).toBe(false);
     });
 
     it("refuses the native, which has no pallet-assets facts", async () => {
-        const { api, reads } = fakeAssetHub({});
-        const error = unwrapErr(await readAssetFacts(api, NATIVE));
+        const { chain, reads } = fakeAssetHub({});
+        const error = unwrapErr(await readAssetFacts(chain, NATIVE));
         expect(isErrorOf(error, CashConversionError)).toBe(true);
         expect(reads).toStrictEqual([]);
     });
 
     it("fails on an asset the chain does not have", async () => {
-        const { api } = fakeAssetHub({ pools: [USDT] });
-        expect(unwrapErr(await readAssetFacts(api, USDT)).message).toMatch(/no such asset/);
+        const { chain } = fakeAssetHub({ pools: [USDT] });
+        expect(unwrapErr(await readAssetFacts(chain, USDT)).message).toMatch(/no such asset/);
     });
 
     it("returns a read that did not answer on the error channel", async () => {
-        const { api } = fakeAssetHub({});
-        api.query.Assets.Asset.getValue = async () => {
+        const { chain } = fakeAssetHub({});
+        chain.assetHub.query.Assets.Asset.getValue = async () => {
             throw new Error("socket closed");
         };
-        const error = unwrapErr(await readAssetFacts(api, USDT));
+        const error = unwrapErr(await readAssetFacts(chain, USDT));
         expect(isErrorOf(error, CashConversionError)).toBe(true);
         expect(error.message).toBe("socket closed");
     });
@@ -265,15 +265,15 @@ describe("readAssetFacts", () => {
 
 describe("priceNativeFeeIn", () => {
     it("asks the pool for the exact-out quote of the native fee, pool fee included, at the best block", async () => {
-        const { api, quotes } = fakeAssetHub({ quote: 123n });
-        expect(unwrapOk(await priceNativeFeeIn(api, USDT, 1_000n))).toBe(123n);
+        const { chain, quotes } = fakeAssetHub({ quote: 123n });
+        expect(unwrapOk(await priceNativeFeeIn(chain, USDT, 1_000n))).toBe(123n);
         expect(quotes).toStrictEqual([[USDT, NATIVE, 1_000n, true, { at: "best" }]]);
     });
 
     it("reads the block it is told to, and fails with NoPoolPriceError naming the asset when the pool cannot price it", async () => {
-        const { api, quotes } = fakeAssetHub({ quote: undefined });
+        const { chain, quotes } = fakeAssetHub({ quote: undefined });
         const error = unwrapErr(
-            await priceNativeFeeIn(api, USDT, 1_000n, { at: "finalized", symbol: "USDT" }),
+            await priceNativeFeeIn(chain, USDT, 1_000n, { at: "finalized", symbol: "USDT" }),
         );
         expect(isErrorOf(error, NoPoolPriceError)).toBe(true);
         expect(error.message).toBe("the pool cannot price the dispatch fee in USDT");
@@ -281,12 +281,12 @@ describe("priceNativeFeeIn", () => {
     });
 
     it("returns a quote that did not answer on the error channel, as a failed read and not as a pool without a price", async () => {
-        const { api } = fakeAssetHub({
+        const { chain } = fakeAssetHub({
             quote: async () => {
                 throw new Error("socket closed");
             },
         });
-        const error = unwrapErr(await priceNativeFeeIn(api, USDT, 1_000n));
+        const error = unwrapErr(await priceNativeFeeIn(chain, USDT, 1_000n));
         expect(error.message).toBe("socket closed");
         expect(isErrorOf(error, NoPoolPriceError)).toBe(false);
     });
@@ -340,17 +340,17 @@ function fakeBalances(held: {
             },
         },
     };
-    return { api, reads };
+    return { chain: { assetHub: api }, reads };
 }
 
 describe("readDeposit", () => {
     const WHO = "5Account";
 
     it("reads the native the account can send, a local asset by id and a foreign one by location, each from its own pallet", async () => {
-        const { api, reads } = fakeBalances({ native: 7n, local: { 1984: 8n }, foreign: 9n });
-        expect(unwrapOk(await readDeposit(api, NATIVE, WHO))).toBe(7n);
-        expect(unwrapOk(await readDeposit(api, USDT, WHO))).toBe(8n);
-        expect(unwrapOk(await readDeposit(api, KSM, WHO))).toBe(9n);
+        const { chain, reads } = fakeBalances({ native: 7n, local: { 1984: 8n }, foreign: 9n });
+        expect(unwrapOk(await readDeposit(chain, NATIVE, WHO))).toBe(7n);
+        expect(unwrapOk(await readDeposit(chain, USDT, WHO))).toBe(8n);
+        expect(unwrapOk(await readDeposit(chain, KSM, WHO))).toBe(9n);
         expect(reads).toStrictEqual([
             ["System.Account", WHO, { at: "best" }],
             ["Assets.Account", 1984, WHO, { at: "best" }],
@@ -359,25 +359,25 @@ describe("readDeposit", () => {
     });
 
     it("leaves the existential deposit out of the native of an account the chain keeps open, and of any account when told to", async () => {
-        const closable = fakeBalances({ native: 700n }).api;
-        const keptOpen = fakeBalances({ native: 700n, consumers: 1 }).api;
+        const closable = fakeBalances({ native: 700n }).chain;
+        const keptOpen = fakeBalances({ native: 700n, consumers: 1 }).chain;
         expect(unwrapOk(await readDeposit(closable, NATIVE, WHO))).toBe(700n);
         expect(unwrapOk(await readDeposit(keptOpen, NATIVE, WHO))).toBe(600n);
         expect(unwrapOk(await readDeposit(closable, NATIVE, WHO, { keepAlive: true }))).toBe(600n);
     });
 
     it("is nothing where the account holds none of the asset", async () => {
-        const { api } = fakeBalances({ local: { 1337: 8n } });
-        expect(unwrapOk(await readDeposit(api, USDT, WHO))).toBe(0n);
-        expect(unwrapOk(await readDeposit(api, KSM, WHO))).toBe(0n);
-        expect(unwrapOk(await readDeposit(api, NATIVE, WHO))).toBe(0n);
+        const { chain } = fakeBalances({ local: { 1337: 8n } });
+        expect(unwrapOk(await readDeposit(chain, USDT, WHO))).toBe(0n);
+        expect(unwrapOk(await readDeposit(chain, KSM, WHO))).toBe(0n);
+        expect(unwrapOk(await readDeposit(chain, NATIVE, WHO))).toBe(0n);
     });
 
     it("reads the block it is told to, a tag or a hash", async () => {
-        const { api, reads } = fakeBalances({});
-        await readDeposit(api, NATIVE, WHO, { at: "finalized" });
-        await readDeposit(api, USDT, WHO, { at: "0xb10c" });
-        await readDeposit(api, KSM, WHO, { at: "finalized" });
+        const { chain, reads } = fakeBalances({});
+        await readDeposit(chain, NATIVE, WHO, { at: "finalized" });
+        await readDeposit(chain, USDT, WHO, { at: "0xb10c" });
+        await readDeposit(chain, KSM, WHO, { at: "finalized" });
         expect(reads.map((read) => read.at(-1))).toStrictEqual([
             { at: "finalized" },
             { at: "0xb10c" },
@@ -386,11 +386,11 @@ describe("readDeposit", () => {
     });
 
     it("returns a read that did not answer on the error channel", async () => {
-        const { api } = fakeBalances({});
-        api.query.Assets.Account.getValue = async () => {
+        const { chain } = fakeBalances({});
+        chain.assetHub.query.Assets.Account.getValue = async () => {
             throw new Error("socket closed");
         };
-        const error = unwrapErr(await readDeposit(api, USDT, WHO));
+        const error = unwrapErr(await readDeposit(chain, USDT, WHO));
         expect(isErrorOf(error, CashConversionError)).toBe(true);
         expect(error.message).toBe("socket closed");
     });
@@ -413,45 +413,45 @@ function fakePool(answer: bigint | undefined | (() => Promise<bigint | undefined
             },
         },
     };
-    return { api, asked };
+    return { chain: { assetHub: api }, asked };
 }
 
 describe("the pool quotes", () => {
     it("quoteExactIn asks what an amount buys, the pool's fee taken, at the best block", async () => {
-        const { api, asked } = fakePool(42n);
-        expect(unwrapOk(await quoteExactIn(api, NATIVE, USDT, 1_000n))).toBe(42n);
+        const { chain, asked } = fakePool(42n);
+        expect(unwrapOk(await quoteExactIn(chain, NATIVE, USDT, 1_000n))).toBe(42n);
         expect(asked).toStrictEqual([["exact in", NATIVE, USDT, 1_000n, true, { at: "best" }]]);
     });
 
     it("quoteExactIn answers null, not an error, when the chain gives no price, as for a pair with no pool", async () => {
-        const { api } = fakePool(undefined);
-        expect(unwrapOk(await quoteExactIn(api, NATIVE, USDT, 1_000n))).toBeNull();
+        const { chain } = fakePool(undefined);
+        expect(unwrapOk(await quoteExactIn(chain, NATIVE, USDT, 1_000n))).toBeNull();
     });
 
     it("quoteExactOut asks what buys an amount, the pool's fee included, at the best block", async () => {
-        const { api, asked } = fakePool(42n);
-        expect(unwrapOk(await quoteExactOut(api, USDT, NATIVE, 1_000n))).toBe(42n);
+        const { chain, asked } = fakePool(42n);
+        expect(unwrapOk(await quoteExactOut(chain, USDT, NATIVE, 1_000n))).toBe(42n);
         expect(asked).toStrictEqual([["exact out", USDT, NATIVE, 1_000n, true, { at: "best" }]]);
     });
 
     it("quoteExactOut fails with NoPoolPriceError when the pool cannot price it, which a caller can tell from a read that failed", async () => {
         const unpriced = unwrapErr(
-            await quoteExactOut(fakePool(undefined).api, USDT, NATIVE, 1_000n),
+            await quoteExactOut(fakePool(undefined).chain, USDT, NATIVE, 1_000n),
         );
         expect(isErrorOf(unpriced, NoPoolPriceError)).toBe(true);
         expect(unpriced.message).toMatch(/no pool quotes this amount/);
         const dead = fakePool(async () => {
             throw new Error("socket closed");
         });
-        const failed = unwrapErr(await quoteExactOut(dead.api, USDT, NATIVE, 1_000n));
+        const failed = unwrapErr(await quoteExactOut(dead.chain, USDT, NATIVE, 1_000n));
         expect(isErrorOf(failed, CashConversionError)).toBe(true);
         expect(isErrorOf(failed, NoPoolPriceError)).toBe(false);
     });
 
     it("both read the block they are told to and return a quote that did not answer on the error channel", async () => {
-        const { api, asked } = fakePool(1n);
-        await quoteExactIn(api, NATIVE, USDT, 1n, { at: "finalized" });
-        await quoteExactOut(api, NATIVE, USDT, 1n, { at: "finalized" });
+        const { chain, asked } = fakePool(1n);
+        await quoteExactIn(chain, NATIVE, USDT, 1n, { at: "finalized" });
+        await quoteExactOut(chain, NATIVE, USDT, 1n, { at: "finalized" });
         expect(asked.map((call) => call.at(-1))).toStrictEqual([
             { at: "finalized" },
             { at: "finalized" },
@@ -459,10 +459,10 @@ describe("the pool quotes", () => {
         const dead = fakePool(async () => {
             throw new Error("socket closed");
         });
-        expect(unwrapErr(await quoteExactIn(dead.api, NATIVE, USDT, 1n)).message).toBe(
+        expect(unwrapErr(await quoteExactIn(dead.chain, NATIVE, USDT, 1n)).message).toBe(
             "socket closed",
         );
-        expect(unwrapErr(await quoteExactOut(dead.api, NATIVE, USDT, 1n)).message).toBe(
+        expect(unwrapErr(await quoteExactOut(dead.chain, NATIVE, USDT, 1n)).message).toBe(
             "socket closed",
         );
     });

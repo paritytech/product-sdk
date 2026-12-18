@@ -28,7 +28,7 @@ import {
     sizePsmMint,
 } from "./psm-batch.js";
 import type { PsmRoute } from "./route.js";
-import { peopleUnder } from "./stack.fixture.js";
+import { connectedTo } from "./stack.fixture.js";
 import { conversionNetwork } from "./stack.js";
 
 type Instruction = { type: string; value: unknown };
@@ -37,7 +37,7 @@ type Call = { type: string; value: { type: string; value: unknown } };
 type ExecuteArgs = { message: { value: Instruction[] }; max_weight: unknown };
 
 const NETWORK = unwrapOk(
-    await conversionNetwork(peopleUnder(), {
+    await conversionNetwork(connectedTo("0xa"), {
         chains: [
             { role: "AssetHub", genesisHash: "0xa", paraId: 1500 },
             { role: "People", genesisHash: "0xb", paraId: 1502 },
@@ -271,13 +271,13 @@ function recordingApi(
             },
         },
     };
-    return { api: api as never, seen };
+    return { chain: { assetHub: api as never }, seen };
 }
 
 describe("buildPsmBatch", () => {
     it("is batch_all of the mint then the execute, and nothing else", () => {
-        const { api, seen } = recordingApi();
-        const { batch, execArgs } = buildPsmBatch(api, BATCH);
+        const { chain, seen } = recordingApi();
+        const { batch, execArgs } = buildPsmBatch(chain, BATCH);
         const calls = (seen.batch as { calls: Call[] }).calls;
         expect(calls.map((call) => `${call.type}.${call.value.type}`)).toEqual([
             "Psm.mint",
@@ -289,8 +289,8 @@ describe("buildPsmBatch", () => {
     });
 
     it("mints against the network's locations, the external amount, and the route's fee verbatim as max_fee", () => {
-        const { api, seen } = recordingApi();
-        buildPsmBatch(api, { ...BATCH, route: { ...ROUTE, feeRate: 7_500 } });
+        const { chain, seen } = recordingApi();
+        buildPsmBatch(chain, { ...BATCH, route: { ...ROUTE, feeRate: 7_500 } });
         expect(seen.mint).toEqual({
             internal_asset: CASH_LOCATION,
             external_asset: USDT,
@@ -300,8 +300,8 @@ describe("buildPsmBatch", () => {
     });
 
     it("withdraws the fee allowance in USDT and the minted CASH, pays the XCM's fees in USDT, teleports the CASH with the remote program, and refunds the surplus to the account: no exchange", () => {
-        const { api, seen } = recordingApi();
-        buildPsmBatch(api, BATCH);
+        const { chain, seen } = recordingApi();
+        buildPsmBatch(chain, BATCH);
         const execute = seen.execute as ExecuteArgs;
         expect(execute.max_weight).toEqual(FUNDING_PROGRAM_MAX_WEIGHT);
         expect(execute.message.value.map((i) => i.type)).toEqual([
@@ -381,8 +381,8 @@ describe("buildPsmBatch", () => {
     });
 
     it("sends the CASH by reserve deposit when the chains allow no teleport: ReserveDeposit for the fees and the holding alike", () => {
-        const { api, seen } = recordingApi();
-        buildPsmBatch(api, { ...BATCH, transfer: "reserve" });
+        const { chain, seen } = recordingApi();
+        buildPsmBatch(chain, { ...BATCH, transfer: "reserve" });
         const execute = seen.execute as ExecuteArgs;
         const transfer = execute.message.value.find((i) => i.type === "InitiateTransfer")!
             .value as {
@@ -466,9 +466,9 @@ describe("buildPsmBatch", () => {
     });
 
     it("declares the weight ceiling it is given", () => {
-        const { api, seen } = recordingApi();
+        const { chain, seen } = recordingApi();
         const maxWeight = { ref_time: 2_358_560_232n, proof_size: 61_000n };
-        buildPsmBatch(api, { ...BATCH, maxWeight });
+        buildPsmBatch(chain, { ...BATCH, maxWeight });
         expect((seen.execute as ExecuteArgs).max_weight).toEqual(maxWeight);
     });
 });
@@ -486,13 +486,13 @@ describe("estimatePsmBatchFees", () => {
     const usdtV5 = { type: "V5", value: USDT };
 
     it("prices the XCM's execution and delivery and the batch's dispatch all in the external, holds back min_balance plus the cushioned allowance", async () => {
-        const { api, seen } = recordingApi({
+        const { chain, seen } = recordingApi({
             dispatchNative: 900_000_000n,
             localExternal: 4_000n,
             deliveryExternal: 250n,
             dispatchExternal: 68_000n,
         });
-        const fees = unwrapOk(await estimatePsmBatchFees({ api, ...input }));
+        const fees = unwrapOk(await estimatePsmBatchFees({ chain, ...input }));
         expect(fees).toEqual({
             localExternal: 4_000n,
             deliveryExternal: 250n,
@@ -557,8 +557,8 @@ describe("estimatePsmBatchFees", () => {
 
     it("dry-runs the batch as the account for the real forwarded program, not the bare execute", async () => {
         const forwarded = { type: "V5", value: [{ type: "ReceiveTeleportedAsset", value: [] }] };
-        const { api, seen } = recordingApi({ forwarded });
-        unwrapOk(await estimatePsmBatchFees({ api, ...input, dryRunFrom: "5Account" }));
+        const { chain, seen } = recordingApi({ forwarded });
+        unwrapOk(await estimatePsmBatchFees({ chain, ...input, dryRunFrom: "5Account" }));
         const [origin, call] = seen.dryRun!;
         expect(origin).toEqual({ type: "system", value: { type: "Signed", value: "5Account" } });
         expect((call as Call).type).toBe("Utility");
@@ -575,15 +575,15 @@ describe("estimatePsmBatchFees", () => {
         expect(FEE_MARGIN_BPS).toBe(1_000n);
         expect(withFeeMargin(80_539n)).toBe(88_593n);
         expect(withFeeMargin(80_539n)).toBeGreaterThanOrEqual(81_000n);
-        const { api } = recordingApi({ localExternal: 2_256n, deliveryExternal: 28_857n });
-        const fees = unwrapOk(await estimatePsmBatchFees({ api, ...input }));
+        const { chain } = recordingApi({ localExternal: 2_256n, deliveryExternal: 28_857n });
+        const fees = unwrapOk(await estimatePsmBatchFees({ chain, ...input }));
         expect(fees.feeAllowanceExternal).toBe(34_225n);
         expect(fees.feeAllowanceExternal).toBeGreaterThanOrEqual(2_256n + 29_032n);
     });
 
     it("holds back the min_balance and the cushioned allowance, and nothing else", async () => {
-        const { api } = recordingApi({ localExternal: 2_256n, deliveryExternal: 28_857n });
-        const fees = unwrapOk(await estimatePsmBatchFees({ api, ...input }));
+        const { chain } = recordingApi({ localExternal: 2_256n, deliveryExternal: 28_857n });
+        const fees = unwrapOk(await estimatePsmBatchFees({ chain, ...input }));
         // The allowance covers the XCM's own fees with the cushion on top, which is all the program
         // withdraws; the dispatch fee is charged outside the mint and reported apart.
         expect(fees.heldBackExternal).toBe(fees.minBalanceExternal + fees.feeAllowanceExternal);
@@ -593,7 +593,7 @@ describe("estimatePsmBatchFees", () => {
     it("refuses a deposit that does not cover what is held back, and an external Asset Hub does not know", async () => {
         const short = unwrapErr(
             await estimatePsmBatchFees({
-                api: recordingApi().api,
+                chain: recordingApi().chain,
                 ...input,
                 depositExternal: 80_000n,
             }),
@@ -602,7 +602,7 @@ describe("estimatePsmBatchFees", () => {
         expect(isErrorOf(short, DepositBelowFeesError)).toBe(true);
         const unknown = unwrapErr(
             await estimatePsmBatchFees({
-                api: recordingApi({ minBalance: undefined }).api,
+                chain: recordingApi({ minBalance: undefined }).chain,
                 ...input,
             }),
         );
@@ -610,8 +610,8 @@ describe("estimatePsmBatchFees", () => {
     });
 
     it("refuses when the pool cannot price the dispatch fee in the external", async () => {
-        const { api } = recordingApi({ dispatchExternal: undefined });
-        const unpriced = unwrapErr(await estimatePsmBatchFees({ api, ...input }));
+        const { chain } = recordingApi({ dispatchExternal: undefined });
+        const unpriced = unwrapErr(await estimatePsmBatchFees({ chain, ...input }));
         expect(unpriced.message).toMatch(/cannot price the dispatch fee/);
         expect(isErrorOf(unpriced, NoPoolPriceError)).toBe(true);
     });
@@ -656,7 +656,7 @@ describe("dryRunPsmBatch", () => {
     }) {
         const seen: { call?: Call; origin?: unknown; peopleOrigin?: unknown; program?: unknown } =
             {};
-        const { api: recording } = recordingApi();
+        const recording = recordingApi().chain.assetHub;
         const api = {
             ...(recording as object),
             apis: {
@@ -758,15 +758,15 @@ describe("dryRunPsmBatch", () => {
                 },
             },
         };
-        return { api: api as never, peopleApi: peopleApi as never, seen };
+        const chain = { assetHub: api as never, individuality: peopleApi as never };
+        return { chain, seen };
     }
 
     const run = (chains: ReturnType<typeof scriptedChains>, mustLand = 5_000_000n) =>
         dryRunPsmBatch({
-            api: chains.api,
-            peopleApi: chains.peopleApi,
+            chain: chains.chain,
             network: NETWORK,
-            batch: buildPsmBatch(chains.api, BATCH),
+            batch: buildPsmBatch(chains.chain, BATCH),
             from: "5Account",
             beneficiaryHex: BENEFICIARY_HEX,
             mustLand,

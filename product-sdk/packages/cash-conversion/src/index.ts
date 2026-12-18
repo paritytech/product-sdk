@@ -3,11 +3,13 @@
 /**
  * @parity/product-sdk-cash-conversion — an asset on Asset Hub becoming CASH on People, and back.
  *
- * The package hard-codes no network and no asset. It reads the network from a Trinity stack
- * descriptor and from People, takes the chains as typed APIs the caller connected through the
- * host, and asks Asset Hub whether a given asset can be received and converted.
+ * The package hard-codes no network and no asset. Every function that reads a chain takes the
+ * chain client the caller got from the host, and its type names the part it reads. The network
+ * is the stack of the Asset Hub that client is connected to, and Asset Hub says whether a given
+ * asset can be received and converted.
  *
  * ```ts
+ * import { getChainAPI } from "@parity/product-sdk-chain-client";
  * import {
  *     assetHubLocal,
  *     canConvert,
@@ -15,10 +17,11 @@
  *     readAssetFacts,
  * } from "@parity/product-sdk-cash-conversion";
  *
- * const network = await conversionNetwork(client.people, descriptor);
+ * const chain = await getChainAPI();
+ * const network = await conversionNetwork(chain);
  * if (!network.ok) throw network.error;
  * // `assetId` is the pallet-assets id, on this network's Asset Hub, of the asset to ask about.
- * const asset = await readAssetFacts(client.assetHub, assetHubLocal(assetId));
+ * const asset = await readAssetFacts(chain, assetHubLocal(assetId));
  * if (asset.ok && canConvert(asset.value)) {
  *     console.log(`${asset.value.symbol} can be converted into CASH`);
  * }
@@ -79,6 +82,7 @@ export type {
 
 export { conversionNetwork } from "./stack.js";
 export type {
+    ChainSpecSource,
     ConversionChain,
     ConversionNetwork,
     PeopleNetworkReads,

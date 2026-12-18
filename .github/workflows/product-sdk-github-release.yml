@@ -1,0 +1,95 @@
+name: "product-sdk: GitHub release"
+
+# Creates the GitHub release for a workspace release once npm has every package
+# it tagged, with notes from the packages' CHANGELOGs. The publish job of
+# product-sdk-release.yml starts it with the umbrella version it tagged; from the
+# Actions tab, it creates the release of a version that has none.
+on:
+    workflow_dispatch:
+        inputs:
+            version:
+                description: "Umbrella version, e.g. 0.50.0"
+                required: true
+
+permissions:
+    contents: read
+
+jobs:
+    release:
+        name: Create the GitHub release
+        runs-on: parity-default
+        permissions:
+            contents: write
+        # One group per release, so a release waiting for npm never holds up or
+        # replaces another.
+        concurrency:
+            group: product-sdk-github-release-${{ inputs.version }}
+            cancel-in-progress: false
+        steps:
+            - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+              with:
+                  fetch-depth: 0
+                  persist-credentials: false
+
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+              with:
+                  node-version: "22"
+
+            - name: Find the release
+              id: find
+              env:
+                  VERSION: ${{ inputs.version }}
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  set -euo pipefail
+                  tag="@parity/product-sdk@$VERSION"
+                  if ! sha=$(git rev-list -n 1 "refs/tags/$tag" 2>/dev/null); then
+                    echo "::error::There is no tag $tag"
+                    exit 1
+                  fi
+                  if gh release view "$tag" > /dev/null 2>&1; then
+                    echo "::notice::$tag already has a GitHub release"
+                    exit 0
+                  fi
+                  newest=$(git tag --list '@parity/product-sdk@*' --sort=-v:refname | head -n 1)
+                  {
+                    echo "sha=$sha"
+                    echo "tag=$tag"
+                    echo "version=${tag##*@}"
+                    if [ "$tag" = "$newest" ]; then echo "latest=true"; else echo "latest=false"; fi
+                  } >> "$GITHUB_OUTPUT"
+
+            # The Release workflow hands the packages to npm_publish_automation,
+            # which publishes them on its own, so wait for npm to have them.
+            - name: Wait for npm
+              if: steps.find.outputs.tag != ''
+              env:
+                  SHA: ${{ steps.find.outputs.sha }}
+              run: |
+                  set -euo pipefail
+                  pending=$(git tag --points-at "$SHA" --list '@parity/*@*')
+                  for _ in $(seq 60); do
+                    missing=""
+                    for tag in $pending; do
+                      [ "$(npm view "$tag" version 2> /dev/null)" = "${tag##*@}" ] || missing="$missing $tag"
+                    done
+                    pending=$missing
+                    [ -z "$pending" ] && exit 0
+                    sleep 30
+                  done
+                  echo "::error::npm still doesn't have$pending after 30 minutes, so the GitHub release isn't created. Once they are published, run this workflow from the Actions tab."
+                  exit 1
+
+            - name: Create the release
+              if: steps.find.outputs.tag != ''
+              env:
+                  SHA: ${{ steps.find.outputs.sha }}
+                  TAG: ${{ steps.find.outputs.tag }}
+                  VERSION: ${{ steps.find.outputs.version }}
+                  LATEST: ${{ steps.find.outputs.latest }}
+                  REPOSITORY: ${{ github.repository }}
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  set -euo pipefail
+                  node .github/scripts/product-sdk-release-notes.mjs "$SHA" "$REPOSITORY" > "$RUNNER_TEMP/notes.md"
+                  gh release create "$TAG" --verify-tag --title "v$VERSION" --latest="$LATEST" --notes-file "$RUNNER_TEMP/notes.md"

@@ -107,7 +107,7 @@ export type SizingApi = AssetHubProgramApi & AssetHubPoolQuotes & ExistentialDep
  * `NoPoolPriceError` when either pool gives no price.
  */
 export function quoteAssetForCash(
-    api: AssetHubPoolQuotes,
+    chain: { assetHub: AssetHubPoolQuotes },
     network: ConversionNetwork,
     asset: Location,
     cashOut: bigint,
@@ -115,8 +115,8 @@ export function quoteAssetForCash(
 ): Promise<Result<{ nativeIn: bigint; assetIn: bigint }, CashConversionError>> {
     return attempt(async () => {
         const cash = network.cash.location;
-        const nativeIn = okValue(await quoteExactOut(api, NATIVE, cash, cashOut, options));
-        const assetIn = okValue(await quoteExactOut(api, asset, NATIVE, nativeIn, options));
+        const nativeIn = okValue(await quoteExactOut(chain, NATIVE, cash, cashOut, options));
+        const assetIn = okValue(await quoteExactOut(chain, asset, NATIVE, nativeIn, options));
         return { nativeIn, assetIn };
     });
 }
@@ -126,17 +126,17 @@ export function quoteAssetForCash(
  * that native buys. Null when either pool gives no price.
  */
 export function quoteCashForAsset(
-    api: AssetHubPoolQuotes,
+    chain: { assetHub: AssetHubPoolQuotes },
     network: ConversionNetwork,
     asset: Location,
     assetIn: bigint,
     options?: ReadOptions,
 ): Promise<Result<{ nativeOut: bigint; cashOut: bigint } | null, CashConversionError>> {
     return attempt(async () => {
-        const nativeOut = okValue(await quoteExactIn(api, asset, NATIVE, assetIn, options));
+        const nativeOut = okValue(await quoteExactIn(chain, asset, NATIVE, assetIn, options));
         if (nativeOut === null) return null;
         const cashOut = okValue(
-            await quoteExactIn(api, NATIVE, network.cash.location, nativeOut, options),
+            await quoteExactIn(chain, NATIVE, network.cash.location, nativeOut, options),
         );
         return cashOut === null ? null : { nativeOut, cashOut };
     });
@@ -144,9 +144,8 @@ export function quoteCashForAsset(
 
 /** What a sizing reads through, the same for every tier. */
 export interface SizingContext {
-    api: SizingApi;
-    /** People's API, for the dry run that prices the destination's execution fee. */
-    peopleApi: PeopleProgramApi;
+    /** People is read for the dry run that prices the destination's execution fee. */
+    chain: { assetHub: SizingApi; individuality: PeopleProgramApi };
     network: ConversionNetwork;
     /** How the CASH moves to People, as `chooseCashTransfer` answered. */
     transfer: CashTransfer;
@@ -222,7 +221,7 @@ const NO_ONE = `0x${"00".repeat(32)}`;
 async function destinationFee(context: SizingContext, amount: bigint): Promise<bigint> {
     return okValue(
         await estimateDestinationFeeCash({
-            peopleApi: context.peopleApi,
+            chain: context.chain,
             network: context.network,
             beneficiaryHex: NO_ONE,
             amount,
@@ -269,7 +268,7 @@ export function sizeFunding(
     },
 ): Promise<Result<FundingSizing, CashConversionError>> {
     return attempt(async () => {
-        const { api, network, route, transfer, feePayer, slippageBps } = args;
+        const { chain, network, route, transfer, feePayer, slippageBps } = args;
         if (slippageBps < 0n) {
             throw new CashConversionInputError(
                 `a headroom of ${slippageBps} basis points is below zero`,
@@ -278,7 +277,7 @@ export function sizeFunding(
         const remoteFeeBuffer = await destinationFee(args, args.target);
         const buyTarget = args.target + remoteFeeBuffer;
         const probe = {
-            api,
+            chain,
             network,
             beneficiaryHex: NO_ONE,
             remoteFeesCash: destinationEarmark(buyTarget, remoteFeeBuffer),
@@ -309,7 +308,7 @@ export function sizeFunding(
         if (isAssetPoolRoute(route)) {
             // The plain two-hop quote is the gate; the ask carries the headroom once, on the asset.
             const { nativeIn, assetIn } = okValue(
-                await quoteAssetForCash(api, network, route.external, buyTarget),
+                await quoteAssetForCash(chain, network, route.external, buyTarget),
             );
             const assetInMax = withHeadroom(assetIn, slippageBps);
             const fees = okValue(
@@ -330,7 +329,7 @@ export function sizeFunding(
         }
 
         const nativeIn = okValue(
-            await quoteExactOut(api, NATIVE, network.cash.location, buyTarget),
+            await quoteExactOut(chain, NATIVE, network.cash.location, buyTarget),
         );
         const nativeInMax = withHeadroom(nativeIn, slippageBps);
         const fees = okValue(
@@ -431,9 +430,9 @@ async function cashReachedBy(
     args: ValueArgs,
     remoteFeeBuffer: bigint,
 ): Promise<{ cash: bigint; keepNativeForFees?: bigint } | null> {
-    const { api, network, route, deposit, slippageBps } = args;
+    const { chain, network, route, deposit, slippageBps } = args;
     const probe = {
-        api,
+        chain,
         network,
         beneficiaryHex: NO_ONE,
         remoteFeesCash: destinationEarmark(deposit, remoteFeeBuffer),
@@ -465,7 +464,7 @@ async function cashReachedBy(
         if (isAssetPoolRoute(route)) {
             const asset = route.external;
             // Only a magnitude for the probe: the deposit itself stands in where the pool gives none.
-            const nativeForDeposit = okValue(await quoteExactIn(api, asset, NATIVE, deposit));
+            const nativeForDeposit = okValue(await quoteExactIn(chain, asset, NATIVE, deposit));
             const fees = okValue(
                 await estimateAssetProgramFees({
                     ...probe,
@@ -477,7 +476,7 @@ async function cashReachedBy(
             );
             const left = leftAfter(beyondSpend(fees));
             if (left === null) return null;
-            const quoted = priced(okValue(await quoteCashForAsset(api, network, asset, left)));
+            const quoted = priced(okValue(await quoteCashForAsset(chain, network, asset, left)));
             return { cash: lessSlippage(quoted.cashOut, slippageBps) };
         }
         const fees = okValue(
@@ -490,7 +489,9 @@ async function cashReachedBy(
         const keepNativeForFees = fees.payFeesNative + fees.dispatchNative;
         const spend = leftAfter(keepNativeForFees);
         if (spend === null) return null;
-        const cash = priced(okValue(await quoteExactIn(api, NATIVE, network.cash.location, spend)));
+        const cash = priced(
+            okValue(await quoteExactIn(chain, NATIVE, network.cash.location, spend)),
+        );
         return { cash: lessSlippage(cash, slippageBps), keepNativeForFees };
     } catch (cause) {
         // A deposit under what the program keeps out for its own fees has nothing to convert.

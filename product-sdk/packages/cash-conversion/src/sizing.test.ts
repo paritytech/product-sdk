@@ -25,11 +25,11 @@ import {
     sizeFunding,
     withHeadroom,
 } from "./sizing.js";
-import { peopleUnder } from "./stack.fixture.js";
+import { connectedTo } from "./stack.fixture.js";
 import { conversionNetwork } from "./stack.js";
 
 const NETWORK = unwrapOk(
-    await conversionNetwork(peopleUnder(), {
+    await conversionNetwork(connectedTo("0xa"), {
         chains: [
             { role: "AssetHub", genesisHash: "0xa", paraId: 1500 },
             { role: "People", genesisHash: "0xb", paraId: 1502 },
@@ -221,8 +221,7 @@ function scriptedChains(
     };
     return {
         context: {
-            api: api as never,
-            peopleApi: peopleApi as never,
+            chain: { assetHub: api as never, individuality: peopleApi as never },
             network: NETWORK,
             transfer: "teleport" as const,
             feePayer: FEE_PAYER,
@@ -278,22 +277,22 @@ describe("the sums a deposit is sized with", () => {
 
     it("quotes an asset for CASH hop by hop: the native that buys the CASH, then the asset that buys that native", async () => {
         const { context } = scriptedChains();
-        expect(unwrapOk(await quoteAssetForCash(context.api, NETWORK, USDC, BUY))).toStrictEqual({
+        expect(unwrapOk(await quoteAssetForCash(context.chain, NETWORK, USDC, BUY))).toStrictEqual({
             nativeIn: 40_000_212_000n,
             assetIn: 9_090_958n,
         });
         expect(
-            unwrapOk(await quoteCashForAsset(context.api, NETWORK, USDC, 7_889_799n)),
+            unwrapOk(await quoteCashForAsset(context.chain, NETWORK, USDC, 7_889_799n)),
         ).toStrictEqual({ nativeOut: 34_715_115_600n, cashOut: 8_678_778n });
     });
 
     it("fails the quote for CASH when a pool gives no price, and answers null for what an asset buys", async () => {
         for (const noPoolFor of [1337, 50000413]) {
             const { context } = scriptedChains({ noPoolFor });
-            const error = unwrapErr(await quoteAssetForCash(context.api, NETWORK, USDC, BUY));
+            const error = unwrapErr(await quoteAssetForCash(context.chain, NETWORK, USDC, BUY));
             expect(error.message).toMatch(/no pool quotes this amount/);
             expect(isErrorOf(error, NoPoolPriceError)).toBe(true);
-            expect(unwrapOk(await quoteCashForAsset(context.api, NETWORK, USDC, 1n))).toBeNull();
+            expect(unwrapOk(await quoteCashForAsset(context.chain, NETWORK, USDC, 1n))).toBeNull();
         }
     });
 });

@@ -19,7 +19,7 @@ import {
     pricedAfterSpend,
     withFeeMargin,
 } from "./funding-program.js";
-import { peopleUnder } from "./stack.fixture.js";
+import { connectedTo } from "./stack.fixture.js";
 import { conversionNetwork } from "./stack.js";
 
 type Instruction = { type: string; value: unknown };
@@ -27,7 +27,7 @@ type Fungible = { id: unknown; fun: { type: string; value: bigint } };
 type ExecuteArgs = { message: { value: Instruction[] }; max_weight: unknown };
 
 const NETWORK = unwrapOk(
-    await conversionNetwork(peopleUnder(), {
+    await conversionNetwork(connectedTo("0xa"), {
         chains: [
             { role: "AssetHub", genesisHash: "0xa", paraId: 1500 },
             { role: "People", genesisHash: "0xb", paraId: 1502 },
@@ -276,7 +276,7 @@ function recordingApi(
             },
         },
     };
-    return { api: api as never, seen };
+    return { chain: { assetHub: api as never }, seen };
 }
 
 describe("forwardedProgramStandIn", () => {
@@ -322,13 +322,13 @@ describe("estimateAssetProgramFees", () => {
     };
 
     it("prices execution, delivery and the dispatch all in the asset, and holds back min_balance plus the cushioned allowance", async () => {
-        const { api, seen } = recordingApi({
+        const { chain, seen } = recordingApi({
             dispatchNative: 1_234n,
             localExternal: 2_256n,
             deliveryExternal: 28_857n,
             dispatchExternal: 8_765n,
         });
-        const fees = unwrapOk(await estimateAssetProgramFees({ api, ...input }));
+        const fees = unwrapOk(await estimateAssetProgramFees({ chain, ...input }));
         expect(seen.assetRead).toBe(1337);
         // The weighed shape is the program itself, carved from the deposit with a quarter of it as
         // the allowance and floors the exchanges cannot miss.
@@ -392,8 +392,8 @@ describe("estimateAssetProgramFees", () => {
 
     it("dry-runs the bare execute as the account for the real forwarded program, with the weighed ceiling", async () => {
         const forwarded = { type: "V5", value: [{ type: "ReceiveTeleportedAsset", value: [] }] };
-        const { api, seen } = recordingApi({ forwarded });
-        unwrapOk(await estimateAssetProgramFees({ api, ...input, dryRunFrom: "5Account" }));
+        const { chain, seen } = recordingApi({ forwarded });
+        unwrapOk(await estimateAssetProgramFees({ chain, ...input, dryRunFrom: "5Account" }));
         expect(seen.dryRun![0]).toEqual({
             type: "system",
             value: { type: "Signed", value: "5Account" },
@@ -414,8 +414,8 @@ describe("estimateAssetProgramFees", () => {
     });
 
     it("never hands the pool tier's fallback ceiling to a call it prices or dry-runs", async () => {
-        const { api, seen } = recordingApi({ forwarded: { type: "V5", value: [] } });
-        unwrapOk(await estimateAssetProgramFees({ api, ...input, dryRunFrom: "5Account" }));
+        const { chain, seen } = recordingApi({ forwarded: { type: "V5", value: [] } });
+        unwrapOk(await estimateAssetProgramFees({ chain, ...input, dryRunFrom: "5Account" }));
         expect(seen.executed.length).toBeGreaterThan(0);
         for (const args of seen.executed) {
             expect(args.max_weight).not.toEqual(FUNDING_PROGRAM_MAX_WEIGHT);
@@ -424,8 +424,8 @@ describe("estimateAssetProgramFees", () => {
     });
 
     it("reads the asset under its own id, pays in it and carves the program from it, whichever asset feeds the program", async () => {
-        const { api, seen } = recordingApi();
-        unwrapOk(await estimateAssetProgramFees({ api, ...input, asset: USDT }));
+        const { chain, seen } = recordingApi();
+        unwrapOk(await estimateAssetProgramFees({ chain, ...input, asset: USDT }));
         expect(seen.assetRead).toBe(1984);
         expect(seen.reserves).toEqual([NATIVE, USDT]);
         expect(seen.feeOptions).toEqual({ asset: USDT });
@@ -438,7 +438,7 @@ describe("estimateAssetProgramFees", () => {
     it("refuses a deposit that does not cover what is held back, an asset Asset Hub does not know, a pool with no reserves, and an unpriceable dispatch", async () => {
         const short = unwrapErr(
             await estimateAssetProgramFees({
-                api: recordingApi().api,
+                chain: recordingApi().chain,
                 ...input,
                 depositAsset: 90_000n,
             }),
@@ -448,7 +448,7 @@ describe("estimateAssetProgramFees", () => {
         expect(
             unwrapErr(
                 await estimateAssetProgramFees({
-                    api: recordingApi({ minBalance: undefined }).api,
+                    chain: recordingApi({ minBalance: undefined }).chain,
                     ...input,
                 }),
             ).message,
@@ -465,7 +465,7 @@ describe("estimateAssetProgramFees", () => {
         }
         const unpriced = unwrapErr(
             await estimateAssetProgramFees({
-                api: recordingApi({ dispatchExternal: undefined }).api,
+                chain: recordingApi({ dispatchExternal: undefined }).chain,
                 ...input,
             }),
         );
