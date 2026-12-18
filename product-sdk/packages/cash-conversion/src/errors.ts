@@ -25,8 +25,9 @@ export class CashConversionError extends Error implements SdkError {
 }
 
 /**
- * The stack descriptor is not one a conversion can run on: a chain, the payment asset or Coinage
- * is missing, or a chain or the payment asset is there twice.
+ * The stack is not one a conversion can run on: a chain, the payment asset or Coinage is missing,
+ * or a chain or the payment asset is there twice. Raised as well when no known stack has the
+ * connected Asset Hub, and when a descriptor is of another Asset Hub than the connected one.
  */
 export class StackDescriptorError extends CashConversionError {
     constructor(message: string, options?: ErrorOptions) {
