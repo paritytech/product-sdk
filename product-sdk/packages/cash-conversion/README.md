@@ -186,8 +186,7 @@ what it was sent to convert.
 if (!transfer.ok) throw transfer.error;
 
 const sizing = await sizeFunding({
-    api: client.assetHub,
-    peopleApi: client.people,
+    chain,
     network: network.value,
     transfer: transfer.value,
     feePayer,
