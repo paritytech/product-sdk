@@ -13,11 +13,11 @@ import { CashConversionError } from "./errors.js";
 import type { Inclusion, TxWatch, TxWatchEvent } from "./funding-program.js";
 import { includedInBlock, isConverted, sentAmountOf } from "./pipeline.js";
 import type { ConversionRoute } from "./route.js";
-import { peopleUnder } from "./stack.fixture.js";
+import { connectedTo } from "./stack.fixture.js";
 import { conversionNetwork } from "./stack.js";
 
 const NETWORK = unwrapOk(
-    await conversionNetwork(peopleUnder(), {
+    await conversionNetwork(connectedTo("0xa"), {
         chains: [
             { role: "AssetHub", genesisHash: "0xa", paraId: 1500 },
             { role: "People", genesisHash: "0xb", paraId: 1502 },

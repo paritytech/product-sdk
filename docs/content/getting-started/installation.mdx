@@ -13,7 +13,9 @@ Install the unified entry point:
 pnpm add @parity/product-sdk
 ```
 
-This re-exports every module and provides `createApp()`. For most applications, this is all you need.
+It provides `createApp()`, which gives your app the wallet, local storage, chain access and Cloud Storage in one object. For most applications, this is all you need.
+
+For anything more specific, the umbrella also carries most packages as sub-paths, such as `@parity/product-sdk/chain`; the table below gives each one. A few modules exist only in the umbrella: [`/identity`](/api/sdk/identity) (dotNS names), [`/profile`](/api/sdk/profile) (a person's avatar), [`/react`](/api/sdk/react) (React hooks) and [`/testing`](/api/sdk/testing) (test fakes).
 
 ## Individual packages
 
@@ -23,29 +25,38 @@ Install only what you use:
 pnpm add @parity/product-sdk-chain-client @parity/product-sdk-tx
 ```
 
-| Package | Role |
-|---------|------|
-| `@parity/product-sdk-chain-client` | Multi-chain PAPI client |
-| `@parity/product-sdk-tx` | Transaction submission and batching |
-| `@parity/product-sdk-signer` | Multi-provider signer manager |
-| `@parity/product-sdk-contracts` | Typed Asset Hub contract calls |
-| `@parity/product-sdk-cloud-storage` | Cloud Storage upload and retrieval |
-| `@parity/product-sdk-statement-store` | Statement Store publish/subscribe |
-| `@parity/product-sdk-keys` | Hierarchical key derivation |
-| `@parity/product-sdk-local-storage` | Key-value storage abstraction |
-| `@parity/product-sdk-host` | Container detection and host APIs |
-| `@parity/product-sdk-address` | SS58/H160 encoding and conversion |
-| `@parity/product-sdk-crypto` | Cryptographic primitives |
-| `@parity/product-sdk-descriptors` | PAPI chain descriptors |
-| `@parity/product-sdk-logger` | Structured logging |
-| `@parity/product-sdk-utils` | Encoding and balance formatting |
+| Package | Role | Umbrella sub-path |
+|---------|------|-------------------|
+| `@parity/product-sdk-chain-client` | Multi-chain PAPI client | `/chain` |
+| `@parity/product-sdk-tx` | Transaction submission and batching | |
+| `@parity/product-sdk-signer` | Signer manager for the host and dev accounts | `/wallet` |
+| `@parity/product-sdk-contracts` | Typed contract calls on Asset Hub (`pallet-revive`) | `/contracts` |
+| `@parity/product-sdk-cloud-storage` | Cloud Storage upload and retrieval | `/cloud-storage` |
+| `@parity/product-sdk-statement-store` | Statement Store publish/subscribe | |
+| `@parity/product-sdk-individuality` | Personhood, usernames, the game and its prize draws | `/individuality` |
+| `@parity/product-sdk-nfts` | Scarcity NFT collections and item catalogues | `/nfts` |
+| `@parity/product-sdk-reputation` | Honour scores and attestations | `/reputation` |
+| `@parity/product-sdk-renderer` | The product renderer protocol, and a checker for card faces | `/renderer` |
+| `@parity/product-sdk-react-renderer` | Pocket card faces and custom chat messages written in JSX | |
+| `@parity/product-sdk-keys` | Hierarchical key derivation | |
+| `@parity/product-sdk-local-storage` | Key-value storage abstraction | `/local-storage` |
+| `@parity/product-sdk-host` | Container detection and host APIs | `/host` |
+| `@parity/product-sdk-address` | SS58/H160 encoding and conversion | `/address` |
+| `@parity/product-sdk-crypto` | Cryptographic primitives | `/crypto` |
+| `@parity/product-sdk-descriptors` | PAPI chain descriptors | |
+| `@parity/product-sdk-logger` | Structured logging | |
+| `@parity/product-sdk-utils` | Encoding and balance formatting | |
+| `@parity/product-sdk-errors` | The `SdkError` marker shared by every package | |
+| `@parity/result` | The `Result` type and its helpers | |
+| `@parity/product-sdk-auth` | Sign-in and session signing for CLI apps | |
+| `@parity/product-sdk-terminal` | Pairing with the Polkadot mobile app and signing for CLI apps | |
 
 ## Requirements
 
-- **Node.js** ≥ 20
+- **Node.js** ≥ 20, or ≥ 22.3 for `auth` and `terminal`
 - **Module format**: ESM only. The SDK does not ship CommonJS builds.
 - **TypeScript** ≥ 5.0 if consuming types (strict mode supported)
-- **Runtime host**: the umbrella `@parity/product-sdk` requires a compatible host (Polkadot Desktop, Polkadot Mobile, or a web host like [dot.li](https://dot.li)). For local development, [`@parity/host-api-test-sdk`](https://github.com/paritytech/host-api-test-sdk) embeds a test host in your dev server.
+- **Runtime host**: `createApp()` and chain access need a compatible host (Polkadot Desktop, Polkadot Mobile, or a web host like [dot.li](https://dot.li)). The SDK has no direct RPC fallback. For tests, `@parity/truapi-host` ships a test host: `@parity/truapi-host/testing/playwright` runs your product in an iframe, with dev accounts that sign for real. The example apps' [end-to-end suites](https://github.com/paritytech/product-sdk/tree/main/product-sdk/examples/tx-demo/e2e) use it.
 
 ## Next step
 

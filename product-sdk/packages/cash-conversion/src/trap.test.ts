@@ -8,13 +8,13 @@ import { unwrapOk } from "@parity/result";
 import { Blake2256 } from "@polkadot-api/substrate-bindings";
 import { getTypedCodecs } from "polkadot-api";
 import { describe, expect, it } from "vitest";
-import { peopleUnder } from "./stack.fixture.js";
+import { connectedTo } from "./stack.fixture.js";
 import { conversionNetwork } from "./stack.js";
 import { TRAP_SCAN_MAX, findTrap, trapKey, trapScanSpan } from "./trap.js";
 
 const CASH_ID = 50000413;
 const NETWORK = unwrapOk(
-    await conversionNetwork(peopleUnder(), {
+    await conversionNetwork(connectedTo("0xa"), {
         chains: [
             { role: "AssetHub", genesisHash: "0xa", paraId: 1500 },
             { role: "People", genesisHash: "0xb", paraId: 1502 },
@@ -131,7 +131,7 @@ const EARMARK = 1_000n;
 
 const find = (api: never, sent: bigint, span: bigint) =>
     findTrap({
-        peopleApi: api,
+        chain: { individuality: api },
         codecs: CODECS,
         network: NETWORK,
         claimerHex: CLAIMER_HEX,

@@ -42,34 +42,32 @@ const chainApi = (client: UnsafeApiSource) => client.getUnsafeApi() as ChainApi;
  * cannot answer, nothing on People backs the result: a dry run of the transfer there is what
  * confirms it.
  */
-export async function chooseCashTransfer(args: {
-    assetHub: UnsafeApiSource;
-    people: UnsafeApiSource;
-    network: ConversionNetwork;
-}): Promise<Result<CashTransfer, CashConversionError>> {
+export async function chooseCashTransfer(
+    chain: { raw: { assetHub: UnsafeApiSource; individuality: UnsafeApiSource } },
+    network: ConversionNetwork,
+): Promise<Result<CashTransfer, CashConversionError>> {
     try {
-        return ok(await choose(args));
+        return ok(await choose(chain.raw, network));
     } catch (cause) {
         return err(normalizeError(cause, CashConversionError));
     }
 }
 
-async function choose(args: {
-    assetHub: UnsafeApiSource;
-    people: UnsafeApiSource;
-    network: ConversionNetwork;
-}): Promise<CashTransfer> {
-    const assetHub = chainApi(args.assetHub);
-    const people = chainApi(args.people);
+async function choose(
+    raw: { assetHub: UnsafeApiSource; individuality: UnsafeApiSource },
+    network: ConversionNetwork,
+): Promise<CashTransfer> {
+    const assetHub = chainApi(raw.assetHub);
+    const people = chainApi(raw.individuality);
     if (!(await listsTrustedQueryApi(assetHub))) {
         throw new CashConversionError("Asset Hub's runtime does not implement TrustedQueryApi");
     }
     const peopleAnswers = await listsTrustedQueryApi(people);
 
-    const cashOnAssetHub = someCash(args.network.cash.location);
-    const cashOnPeople = someCash(args.network.cash.locationOnPeople);
-    const peopleLocation = siblingOrigin(args.network.people.paraId);
-    const assetHubLocation = siblingOrigin(args.network.assetHub.paraId);
+    const cashOnAssetHub = someCash(network.cash.location);
+    const cashOnPeople = someCash(network.cash.locationOnPeople);
+    const peopleLocation = siblingOrigin(network.people.paraId);
+    const assetHubLocation = siblingOrigin(network.assetHub.paraId);
 
     const peopleTrusts = async (ask: () => Promise<unknown>) =>
         !peopleAnswers || answerOf(await ask());

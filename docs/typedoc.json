@@ -1,11 +1,6 @@
 {
   "$schema": "https://typedoc.org/schema.json",
-  "entryPoints": [],
   "entryPointStrategy": "packages",
-  "packageOptions": {
-    "entryPoints": ["src/index.ts"]
-  },
-  "json": "generated/api.json",
   "excludeInternal": true,
   "excludePrivate": true,
   "excludeProtected": false,

@@ -140,7 +140,11 @@ export interface PsmBatch {
  * `Utility.batch_all([Psm.mint, PolkadotXcm.execute])`, in that order, and the execute's
  * arguments for describing a rejection.
  */
-export function buildPsmBatch(api: AssetHubProgramApi, args: PsmBatchArgs): PsmBatch {
+export function buildPsmBatch(
+    chain: { assetHub: AssetHubProgramApi },
+    args: PsmBatchArgs,
+): PsmBatch {
+    const { tx } = chain.assetHub;
     const execArgs = buildPsmFundingProgram({
         withdrawCash: args.cashMinted,
         localFees: { id: args.route.external, amount: args.feeAllowanceExternal },
@@ -150,14 +154,14 @@ export function buildPsmBatch(api: AssetHubProgramApi, args: PsmBatchArgs): PsmB
         transfer: args.transfer,
         maxWeight: args.maxWeight,
     });
-    const mint = api.tx.Psm.mint({
+    const mint = tx.Psm.mint({
         internal_asset: args.network.cash.location,
         external_asset: args.route.external,
         external_amount: args.externalIn,
         max_fee: args.route.feeRate,
     });
-    const execute = api.tx.PolkadotXcm.execute(execArgs);
-    const batch = api.tx.Utility.batch_all({ calls: [mint.decodedCall, execute.decodedCall] });
+    const execute = tx.PolkadotXcm.execute(execArgs);
+    const batch = tx.Utility.batch_all({ calls: [mint.decodedCall, execute.decodedCall] });
     return { batch, execArgs };
 }
 
@@ -168,7 +172,7 @@ export function buildPsmBatch(api: AssetHubProgramApi, args: PsmBatchArgs): PsmB
  * not cover what is held back from the mint.
  */
 export function estimatePsmBatchFees(args: {
-    api: AssetHubProgramApi;
+    chain: { assetHub: AssetHubProgramApi };
     network: ConversionNetwork;
     route: PsmRoute;
     beneficiaryHex: string;
@@ -193,9 +197,10 @@ export function estimatePsmBatchFees(args: {
     dryRunFrom?: string;
 }): Promise<Result<AssetLegFees, CashConversionError>> {
     const what = "psm batch fee estimate";
+    const assetHub = args.chain.assetHub;
     return attempt(async () => {
         const external = args.route.external;
-        const minBalance = await minBalanceOf(args.api, external, what);
+        const minBalance = await minBalanceOf(assetHub, external, what);
         // The batch carved from the deposit with `feeAllowance` kept out of the mint beside the
         // min_balance, and no dispatch fee, which is priced on this batch below. Only the amounts'
         // encoded lengths matter to the fees read off it.
@@ -206,7 +211,7 @@ export function estimatePsmBatchFees(args: {
                 dispatchFee: 0n,
                 heldBack: minBalance + feeAllowance,
             });
-            return buildPsmBatch(args.api, {
+            return buildPsmBatch(args.chain, {
                 route: args.route,
                 network: args.network,
                 externalIn,
@@ -223,7 +228,7 @@ export function estimatePsmBatchFees(args: {
         // allowance that clears, so a quarter of the deposit.
         const rough = probe(args.depositExternal / 4n);
         const { maxWeight, localFee: localExternal } = await weighAndPrice(
-            args.api,
+            assetHub,
             rough.execArgs.message,
             external,
             what,
@@ -236,7 +241,7 @@ export function estimatePsmBatchFees(args: {
             (args.dryRunFrom === undefined
                 ? null
                 : await realForwardedProgram(
-                      args.api,
+                      assetHub,
                       rough.batch.decodedCall,
                       args.network,
                       args.dryRunFrom,
@@ -248,7 +253,7 @@ export function estimatePsmBatchFees(args: {
                 args.transfer,
             );
         const deliveryExternal = await priceDelivery(
-            args.api,
+            assetHub,
             args.network,
             forwarded,
             external,
@@ -260,7 +265,7 @@ export function estimatePsmBatchFees(args: {
         // is not yet known to keep out of the probe's mint; a few thousand units do not change a
         // compact encoding's length. The submit prices the batch it sends once more.
         const dispatch = await priceDispatchFee(
-            args.api,
+            args.chain,
             probe(localExternal + deliveryExternal, maxWeight).batch,
             args.feePayer,
             external,
@@ -288,8 +293,7 @@ export function estimatePsmBatchFees(args: {
  * one that would land less than `mustLand` on People.
  */
 export function dryRunPsmBatch(args: {
-    api: AssetHubProgramApi;
-    peopleApi: PeopleProgramApi;
+    chain: { assetHub: AssetHubProgramApi; individuality: PeopleProgramApi };
     network: ConversionNetwork;
     batch: PsmBatch;
     /** The account's address: it signs the batch and holds the external. */
@@ -300,8 +304,7 @@ export function dryRunPsmBatch(args: {
     mustLand: bigint;
 }): Promise<Result<DryRunLanding, CashConversionError>> {
     return dryRunFundingProgram({
-        api: args.api,
-        peopleApi: args.peopleApi,
+        chain: args.chain,
         network: args.network,
         execArgs: args.batch.execArgs,
         call: args.batch.batch.decodedCall,

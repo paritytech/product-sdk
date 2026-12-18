@@ -15,7 +15,7 @@ import {
     peopleDest,
     withFeeMargin,
 } from "./funding-program.js";
-import { peopleUnder } from "./stack.fixture.js";
+import { connectedTo } from "./stack.fixture.js";
 import { conversionNetwork } from "./stack.js";
 
 type Instruction = { type: string; value: unknown };
@@ -23,7 +23,7 @@ type Fungible = { id: unknown; fun: { type: string; value: bigint } };
 type ExecuteArgs = { message: { value: Instruction[] }; max_weight: unknown };
 
 const NETWORK = unwrapOk(
-    await conversionNetwork(peopleUnder(), {
+    await conversionNetwork(connectedTo("0xa"), {
         chains: [
             { role: "AssetHub", genesisHash: "0xa", paraId: 1500 },
             { role: "People", genesisHash: "0xb", paraId: 1502 },
@@ -168,7 +168,7 @@ function recordingApi(
             },
         },
     };
-    return { api: api as never, seen };
+    return { chain: { assetHub: api as never }, seen };
 }
 
 describe("estimateDirectProgramFees", () => {
@@ -182,8 +182,8 @@ describe("estimateDirectProgramFees", () => {
     };
 
     it("prices execution, delivery and the dispatch in the underlying, as measured on Paseo, and holds back min_balance plus the cushioned allowance", async () => {
-        const { api, seen } = recordingApi();
-        const fees = unwrapOk(await estimateDirectProgramFees({ api, ...input }));
+        const { chain, seen } = recordingApi();
+        const fees = unwrapOk(await estimateDirectProgramFees({ chain, ...input }));
         expect(seen.assetRead).toBe(50000413);
         const asset = { type: "V5", value: CASH_LOCATION };
         expect(seen.localFeeAsset).toEqual(asset);
@@ -220,7 +220,7 @@ describe("estimateDirectProgramFees", () => {
     it("refuses a deposit that does not cover what is held back, an asset Asset Hub does not know, and an unpriceable dispatch", async () => {
         const short = unwrapErr(
             await estimateDirectProgramFees({
-                api: recordingApi().api,
+                chain: recordingApi().chain,
                 ...input,
                 depositUnderlying: 1n,
             }),
@@ -230,14 +230,14 @@ describe("estimateDirectProgramFees", () => {
         expect(
             unwrapErr(
                 await estimateDirectProgramFees({
-                    api: recordingApi({ minBalance: undefined }).api,
+                    chain: recordingApi({ minBalance: undefined }).chain,
                     ...input,
                 }),
             ).message,
         ).toMatch(/no such asset/);
         const unpriced = unwrapErr(
             await estimateDirectProgramFees({
-                api: recordingApi({ dispatchExternal: undefined }).api,
+                chain: recordingApi({ dispatchExternal: undefined }).chain,
                 ...input,
             }),
         );
