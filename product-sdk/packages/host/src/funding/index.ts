@@ -35,10 +35,11 @@ export type {
     QuoteContext,
     ServeFundingOptions,
 } from "./serve.js";
-export { DEFAULT_FUNDING_TIMING, FundingSession } from "./session.js";
+export { DEFAULT_FUNDING_TIMING } from "./session.js";
 export type {
     CancelOffer,
     FailureCode,
+    FundingSession,
     FundingTiming,
     PageResult,
     PaymentOutcome,

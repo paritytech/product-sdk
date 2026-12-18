@@ -922,10 +922,6 @@ export function createFakeFundingHost(options: FakeFundingHostOptions = {}): Fak
                                       toHex(blake2b256(fromHex(context))),
                               }),
                 },
-                worker: {
-                    beginOperation: () => okAsync({ id: 1 }),
-                    endOperation: () => okAsync(undefined),
-                },
                 fundingProvider: {
                     onQuote: (handler: NonNullable<Link["quote"]>) => register("quote", handler),
                     onAssign: (handler: NonNullable<Link["assign"]>) => register("assign", handler),

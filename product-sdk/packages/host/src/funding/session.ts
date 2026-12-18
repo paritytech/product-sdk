@@ -235,6 +235,36 @@ interface Stored<S> {
 export type SessionCancel = CancelOffer & { state: "offered" | "accepted" };
 
 /**
+ * What `serveFunding` does to a session it runs. Kept off the class, so the
+ * session a handler gets cannot do it.
+ */
+export interface SessionControls {
+    /** Run the session on `signal` from now on, as when it settles an accepted cancel. */
+    rebind(signal: AbortSignal): void;
+    /** Run the session's end hooks. */
+    runEndHooks(): Promise<void>;
+    /** Drop the session's stored state, once the core no longer serves it. */
+    forgetState(): Promise<void>;
+    /** Report the session's `Failed` ending, on a signal of its own. */
+    reportFailure(reason: FundingFailure): Promise<ReportOutcome>;
+    /** Save `offer` as open and return the answer the core takes for it. */
+    recordOffer(offer: CancelOffer): Promise<FundingCancelAnswer>;
+    /** Save that the user accepted the offer on `terms`. */
+    markCancelAccepted(terms: { fee: bigint; refund: bigint }): Promise<void>;
+    /** Clear a declined or lapsed offer. Returns whether one was open. */
+    markCancelDeclined(): Promise<boolean>;
+}
+
+const controls = new WeakMap<object, SessionControls>();
+
+/** The controls of a session; for `serveFunding` only, and not exported from the package. */
+export function sessionControls<S>(session: FundingSession<S>): SessionControls {
+    const found = controls.get(session);
+    if (!found) throw new TypeError("not a funding session");
+    return found;
+}
+
+/**
  * A funding session the provider's worker runs, handed to `onAssigned`.
  *
  * Read the provider's state from {@link state}, change it with
@@ -291,6 +321,17 @@ export class FundingSession<S> {
         this.#lastStep = assignment.lastUpdate;
         const rank = assignment.lastUpdate ? updateRank(assignment.lastUpdate) : undefined;
         this.#received = rank !== undefined && rank >= 1;
+        controls.set(this, {
+            rebind: (signal) => {
+                this.#signal = signal;
+            },
+            runEndHooks: () => this.#runEndHooks(),
+            forgetState: () => this.#forgetState(),
+            reportFailure: (reason) => this.#reportFailure(reason),
+            recordOffer: (offer) => this.#recordOffer(offer),
+            markCancelAccepted: (terms) => this.#markCancelAccepted(terms),
+            markCancelDeclined: () => this.#markCancelDeclined(),
+        });
     }
 
     /**
@@ -299,11 +340,6 @@ export class FundingSession<S> {
      */
     get signal(): AbortSignal {
         return this.#signal;
-    }
-
-    /** @internal Run the session on `signal` from now on, as when it settles an accepted cancel. */
-    rebind(signal: AbortSignal): void {
-        this.#signal = signal;
     }
 
     /** The provider's state as last checkpointed, or its initial state. Change it through {@link checkpoint}. */
@@ -351,8 +387,7 @@ export class FundingSession<S> {
         this.#onEnd.add(cleanup);
     }
 
-    /** @internal Run the session's end hooks. */
-    async runEndHooks(): Promise<void> {
+    async #runEndHooks(): Promise<void> {
         for (const cleanup of this.#onEnd) {
             try {
                 await cleanup();
@@ -417,8 +452,7 @@ export class FundingSession<S> {
         return saved;
     }
 
-    /** @internal Drop the session's stored state, once the core no longer serves it. */
-    async forgetState(): Promise<void> {
+    async #forgetState(): Promise<void> {
         await call(
             this.#client.localStorage.clear({ key: sessionStateKey(this.intent) }),
             "localStorage.clear",
@@ -463,11 +497,8 @@ export class FundingSession<S> {
         return this.#report(update, this.signal);
     }
 
-    /**
-     * @internal Report the session's `Failed` ending. Runs on its own signal,
-     * since the session's may be aborted already.
-     */
-    reportFailure(reason: FundingFailure): Promise<ReportOutcome> {
+    /** Runs on its own signal, since the session's may be aborted already. */
+    #reportFailure(reason: FundingFailure): Promise<ReportOutcome> {
         return this.#report({ tag: "Failed", value: { reason } }, new AbortController().signal);
     }
 
@@ -662,11 +693,8 @@ export class FundingSession<S> {
         return this.#cancel === undefined ? undefined : { ...this.#cancel };
     }
 
-    /**
-     * @internal Save `offer` as open, so a restart knows of it, and return the
-     * answer the core takes for it.
-     */
-    async recordOffer(offer: CancelOffer): Promise<FundingCancelAnswer> {
+    /** Saved, so a restart knows of the offer. */
+    async #recordOffer(offer: CancelOffer): Promise<FundingCancelAnswer> {
         if (offer.fee < 0n || offer.refund < 0n) {
             throw new RangeError("a cancel offer's fee and refund cannot be negative");
         }
@@ -705,11 +733,8 @@ export class FundingSession<S> {
         }
     }
 
-    /**
-     * @internal The user accepted the offer on `terms`, the terms the host
-     * showed: save them, so a restart settles the cancel on them.
-     */
-    async markCancelAccepted(terms: { fee: bigint; refund: bigint }): Promise<void> {
+    /** `terms` are the ones the host showed; saved, so a restart settles the cancel on them. */
+    async #markCancelAccepted(terms: { fee: bigint; refund: bigint }): Promise<void> {
         const current = this.#cancel;
         if (
             current?.state === "accepted" &&
@@ -722,8 +747,7 @@ export class FundingSession<S> {
         await this.#save((stored) => ({ ...stored, cancel: accepted }));
     }
 
-    /** @internal The user declined the open offer, or it lapsed. Returns whether one was open. */
-    async markCancelDeclined(): Promise<boolean> {
+    async #markCancelDeclined(): Promise<boolean> {
         if (this.#cancel?.state !== "offered") return false;
         await this.#save((stored) =>
             stored.cancel?.state === "offered" ? { ...stored, cancel: undefined } : stored,
@@ -968,30 +992,6 @@ export class FundingSession<S> {
         if (amount !== undefined) entry.amount = amount;
         await this.#journalStart(step, entry);
         return entry.id;
-    }
-
-    /** Keep the worker alive while `fn` runs, such as during a payout. */
-    async holdWorker<T>(label: string, fn: () => Promise<T>): Promise<T> {
-        let operation: number | undefined;
-        try {
-            operation = (
-                await call(this.#client.worker.beginOperation({ label }), "worker.beginOperation")
-            ).id;
-        } catch (error) {
-            this.#log.warn("could not hold the worker", { intent: this.intent, error });
-        }
-        try {
-            return await fn();
-        } finally {
-            if (operation !== undefined) {
-                await call(
-                    this.#client.worker.endOperation({ id: operation }),
-                    "worker.endOperation",
-                ).catch((error: unknown) =>
-                    this.#log.warn("could not release the worker", { error }),
-                );
-            }
-        }
     }
 
     /** Wait until Unix ms `at`. Save `at` before waiting, so a restart waits only the rest. */

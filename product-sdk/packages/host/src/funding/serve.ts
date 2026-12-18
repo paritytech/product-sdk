@@ -29,6 +29,7 @@ import {
     DEFAULT_FUNDING_TIMING,
     FundingSession,
     type FundingTiming,
+    sessionControls,
 } from "./session.js";
 import { type SavedStateSpec, sessionStateKey } from "./state.js";
 import { sleep } from "./time.js";
@@ -293,7 +294,7 @@ export function serveFunding<S>(
         const { session } = run;
         run.settlingCancel = true;
         run.controller = new AbortController();
-        session.rebind(run.controller.signal);
+        sessionControls(session).rebind(run.controller.signal);
         try {
             if (handlers.onCancelAccepted) await handlers.onCancelAccepted(session);
             else if (session.direction === "In") session.fail("Refunded");
@@ -314,7 +315,7 @@ export function serveFunding<S>(
         restarts.delete(intent);
         const entry = held.get(intent);
         if (entry) entry.ready = undefined;
-        await run.session.runEndHooks();
+        await sessionControls(run.session).runEndHooks();
     };
 
     /**
@@ -332,12 +333,14 @@ export function serveFunding<S>(
             if (oldest !== undefined) finished.delete(oldest);
         }
         if (keepState) return;
-        await run.session.forgetState().catch((error: unknown) =>
-            log.warn("dropping an ended session's state failed", {
-                intent: run.session.intent,
-                error,
-            }),
-        );
+        await sessionControls(run.session)
+            .forgetState()
+            .catch((error: unknown) =>
+                log.warn("dropping an ended session's state failed", {
+                    intent: run.session.intent,
+                    error,
+                }),
+            );
     };
 
     /** The core no longer serves the session, and never hands it back. */
@@ -361,7 +364,7 @@ export function serveFunding<S>(
                 return void (await settleCancel(run));
             }
             if (error instanceof FundingFailed) {
-                const outcome = await session.reportFailure(error.reason);
+                const outcome = await sessionControls(session).reportFailure(error.reason);
                 // Funds are moving, so the core keeps the session and may hand
                 // it back: its state stays.
                 if (outcome === "funds-moving") {
@@ -398,7 +401,7 @@ export function serveFunding<S>(
         const { session } = run;
         log.error("session keeps failing; giving up on it", { intent: session.intent, error });
         try {
-            const outcome = await session.reportFailure(PROVIDER_STUCK);
+            const outcome = await sessionControls(session).reportFailure(PROVIDER_STUCK);
             // The core saw funds start after all, so the session must go on.
             if (outcome === "funds-moving") return runAgain(run, error);
         } catch (reportError) {
@@ -479,7 +482,7 @@ export function serveFunding<S>(
         const { session } = run;
         if (run.cancelAccepted) return refused(DEFAULT_REFUSAL);
         const open = session.cancel;
-        if (open?.state === "offered") return session.recordOffer(open);
+        if (open?.state === "offered") return sessionControls(session).recordOffer(open);
         let reply = handlers.onCancel ? await handlers.onCancel(session) : undefined;
         if (typeof reply === "boolean") {
             reply = !session.cancellable
@@ -511,14 +514,14 @@ export function serveFunding<S>(
             });
             return refused(DEFAULT_REFUSAL);
         }
-        return session.recordOffer(reply.offer);
+        return sessionControls(session).recordOffer(reply.offer);
     };
 
     /** Hear the user's answer to the offer, once it is saved. */
     const hearDecision = async (run: Running<S>, decision: FundingCancelDecision) => {
         if (decision.tag === "Accepted") {
             if (run.cancelAccepted) return;
-            await run.session.markCancelAccepted(decision.value);
+            await sessionControls(run.session).markCancelAccepted(decision.value);
             // The core may pass the decision on again while the first is
             // saving: only the first stops the session.
             if (run.cancelAccepted) return;
@@ -526,7 +529,8 @@ export function serveFunding<S>(
             run.controller.abort();
             return;
         }
-        if (await run.session.markCancelDeclined()) handlers.onCancelDeclined?.(run.session);
+        if (await sessionControls(run.session).markCancelDeclined())
+            handlers.onCancelDeclined?.(run.session);
     };
 
     const quote = async (ask: FundingQuoteAsk, signal: AbortSignal) => {

@@ -206,7 +206,7 @@ async onAssigned(session) {
         await session.checkpoint({ phase: "released" });
     }
     if (session.state.phase === "released") {
-        const outcome = await session.holdWorker("payout", () => myApi.payout(...));
+        const outcome = await myApi.payout(...);
         await session.payout(outcome.ok ? { tag: "PaidOut" } : { tag: "Failed", value: { reason: outcome.reason } });
         await session.checkpoint({ phase: outcome.ok ? "done" : "refunding" });
     }

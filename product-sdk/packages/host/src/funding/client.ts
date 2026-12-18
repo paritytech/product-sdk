@@ -16,11 +16,11 @@ type PublicSurface<C> = { [K in keyof C]: C[K] };
 
 /**
  * The domains a funding provider calls: `fundingProvider`, `payment`,
- * `localStorage`, `entropy` and `worker`. A test passes its own, such as the
- * fake from `@parity/product-sdk-host/testing`.
+ * `localStorage` and `entropy`. A test passes its own, such as the fake from
+ * `@parity/product-sdk-host/testing`.
  */
 export type FundingClient = {
-    [D in "fundingProvider" | "payment" | "localStorage" | "entropy" | "worker"]: PublicSurface<
+    [D in "fundingProvider" | "payment" | "localStorage" | "entropy"]: PublicSurface<
         TrUApiClient[D]
     >;
 };

@@ -99,10 +99,8 @@ const refundingProvider: FundingProviderHandlers<PayoutState> = {
             await session.checkpoint({ phase: "released" });
         }
         if (session.state.phase === "released") {
-            await session.holdWorker("payout", async () => {
-                await session.converting();
-                await session.payout({ tag: "Failed", value: { reason: "the bank refused it" } });
-            });
+            await session.converting();
+            await session.payout({ tag: "Failed", value: { reason: "the bank refused it" } });
             await session.checkpoint({ phase: "refunding" });
         }
         const reserve = await session.account("reserve");
@@ -904,12 +902,10 @@ function cancellableWithdrawal({
                 if (paid.tag !== "Completed") return session.fail("Cancelled");
                 await session.checkpoint({ phase: "released" });
             }
-            await session.holdWorker("payout", async () => {
-                await session.converting();
-                await session.waitUntil(Date.now() + payoutAfterMs);
-                await session.untilCancelDecided();
-                await session.payout({ tag: "PaidOut" });
-            });
+            await session.converting();
+            await session.waitUntil(Date.now() + payoutAfterMs);
+            await session.untilCancelDecided();
+            await session.payout({ tag: "PaidOut" });
         },
         onCancelRequest: (session) => ({
             offer: {
