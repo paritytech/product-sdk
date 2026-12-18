@@ -24,7 +24,7 @@ import {
     unpricedDispatch,
     withFeeMargin,
 } from "./funding-program.js";
-import { peopleUnder } from "./stack.fixture.js";
+import { connectedTo } from "./stack.fixture.js";
 import { conversionNetwork } from "./stack.js";
 
 type Instruction = { type: string; value: unknown };
@@ -32,7 +32,7 @@ type Fungible = { id: unknown; fun: { type: string; value: bigint } };
 type ExecuteArgs = { message: { value: Instruction[] }; max_weight: unknown };
 
 const NETWORK = unwrapOk(
-    await conversionNetwork(peopleUnder(), {
+    await conversionNetwork(connectedTo("0xa"), {
         chains: [
             { role: "AssetHub", genesisHash: "0xa", paraId: 1500 },
             { role: "People", genesisHash: "0xb", paraId: 1502 },
@@ -236,7 +236,7 @@ function recordingApi(
             },
         },
     };
-    return { api: api as never, seen };
+    return { chain: { assetHub: api as never }, seen };
 }
 
 describe("estimateFundingProgramFees", () => {
@@ -251,12 +251,12 @@ describe("estimateFundingProgramFees", () => {
     };
 
     it("prices execution and delivery in native, exactly, and the dispatch on the final call", async () => {
-        const { api, seen } = recordingApi({
+        const { chain, seen } = recordingApi({
             dispatchNative: 900_000_000n,
             localNative: 400_000_000n,
             deliveryNative: 25_000_000n,
         });
-        const fees = unwrapOk(await estimateFundingProgramFees({ api, ...input }));
+        const fees = unwrapOk(await estimateFundingProgramFees({ chain, ...input }));
         expect(fees).toEqual({
             localNative: 400_000_000n,
             deliveryNative: 25_000_000n,
@@ -291,8 +291,8 @@ describe("estimateFundingProgramFees", () => {
 
     it("dry-runs the program as the account for the real forwarded program, with no exchange floor", async () => {
         const forwarded = { type: "V5", value: [{ type: "ReceiveTeleportedAsset", value: [] }] };
-        const { api, seen } = recordingApi({ forwarded });
-        unwrapOk(await estimateFundingProgramFees({ api, ...input, dryRunFrom: "5Account" }));
+        const { chain, seen } = recordingApi({ forwarded });
+        unwrapOk(await estimateFundingProgramFees({ chain, ...input, dryRunFrom: "5Account" }));
         expect(seen.dryRun![0]).toEqual({
             type: "system",
             value: { type: "Signed", value: "5Account" },
@@ -304,9 +304,9 @@ describe("estimateFundingProgramFees", () => {
     });
 
     it("refuses a native balance that does not cover the program's own fees", async () => {
-        const { api } = recordingApi({ localNative: 400_000_000n, deliveryNative: 25_000_000n });
+        const { chain } = recordingApi({ localNative: 400_000_000n, deliveryNative: 25_000_000n });
         const error = unwrapErr(
-            await estimateFundingProgramFees({ api, ...input, nativeBalance: 425_000_000n }),
+            await estimateFundingProgramFees({ chain, ...input, nativeBalance: 425_000_000n }),
         );
         expect(isErrorOf(error, DepositBelowFeesError)).toBe(true);
         expect(error.message).toMatch(/does not cover the program's own fees/);
@@ -426,7 +426,7 @@ describe("estimateDestinationFeeCash", () => {
         ];
         const fee = unwrapOk(
             await estimateDestinationFeeCash({
-                peopleApi: peopleApiDryRunning(calls, events),
+                chain: { individuality: peopleApiDryRunning(calls, events) },
                 ...common,
             }),
         );
@@ -476,14 +476,20 @@ describe("estimateDestinationFeeCash", () => {
             },
         } as never;
         expect(
-            unwrapErr(await estimateDestinationFeeCash({ peopleApi: failing, ...common })).message,
+            unwrapErr(
+                await estimateDestinationFeeCash({ chain: { individuality: failing }, ...common }),
+            ).message,
         ).toMatch(/fails on People with TooExpensive/);
         const strangerOnly = peopleApiDryRunning({}, [
             deposited(AccountId(42).dec(new Uint8Array(32).fill(9)), 43n),
         ]);
         expect(
-            unwrapErr(await estimateDestinationFeeCash({ peopleApi: strangerOnly, ...common }))
-                .message,
+            unwrapErr(
+                await estimateDestinationFeeCash({
+                    chain: { individuality: strangerOnly },
+                    ...common,
+                }),
+            ).message,
         ).toMatch(/nothing reached the beneficiary/);
     });
 });

@@ -23,11 +23,11 @@ import {
     withMargin,
     wholeCash,
 } from "./route.js";
-import { peopleUnder } from "./stack.fixture.js";
+import { connectedTo } from "./stack.fixture.js";
 import { conversionNetwork } from "./stack.js";
 
 const NETWORK = unwrapOk(
-    await conversionNetwork(peopleUnder(), {
+    await conversionNetwork(connectedTo("0xa"), {
         chains: [
             { role: "AssetHub", genesisHash: "0xa", paraId: 1500 },
             { role: "People", genesisHash: "0xb", paraId: 1502 },
@@ -152,7 +152,7 @@ const redeem = (internalAmount: bigint): RouteQuery => ({
     asset: USDT,
 });
 const choose = (api: PsmReads, query: RouteQuery) =>
-    chooseRoute(api, NETWORK, query).then(unwrapOk);
+    chooseRoute({ assetHub: api }, NETWORK, query).then(unwrapOk);
 
 describe("chooseRoute", () => {
     it("keys every PSM read by the network's locations, internal first, at the best block", async () => {
@@ -182,7 +182,7 @@ describe("chooseRoute", () => {
 
     it("reads the block it is told to, on every read", async () => {
         const { api, reads } = scriptedPsm();
-        await chooseRoute(api, NETWORK, mint(50n * CASH), { at: "0xabc" });
+        await chooseRoute({ assetHub: api }, NETWORK, mint(50n * CASH), { at: "0xabc" });
         expect(reads.map((read) => read.at(-1))).toEqual(Array(7).fill({ at: "0xabc" }));
     });
 
@@ -388,7 +388,7 @@ describe("chooseRoute", () => {
         api.query.Psm.Psm.getValue = async () => {
             throw new Error("socket closed");
         };
-        const error = unwrapErr(await chooseRoute(api, NETWORK, mint(CASH)));
+        const error = unwrapErr(await chooseRoute({ assetHub: api }, NETWORK, mint(CASH)));
         expect(isErrorOf(error, CashConversionError)).toBe(true);
         expect(error.message).toBe("socket closed");
     });
@@ -397,9 +397,10 @@ describe("chooseRoute", () => {
 describe("readRedeemCapacity and mintingOpen", () => {
     it("read the pair's debt and whether it still mints, at the block they are told", async () => {
         const { api, reads } = scriptedPsm({ debts: [7n * CASH] });
-        expect(unwrapOk(await readRedeemCapacity(api, NETWORK, USDT))).toBe(7n * CASH);
-        expect(unwrapOk(await mintingOpen(api, NETWORK, USDT))).toBe(true);
-        expect(unwrapOk(await mintingOpen(api, NETWORK, USDC, { at: "finalized" }))).toBe(false);
+        const chain = { assetHub: api };
+        expect(unwrapOk(await readRedeemCapacity(chain, NETWORK, USDT))).toBe(7n * CASH);
+        expect(unwrapOk(await mintingOpen(chain, NETWORK, USDT))).toBe(true);
+        expect(unwrapOk(await mintingOpen(chain, NETWORK, USDC, { at: "finalized" }))).toBe(false);
         expect(reads).toEqual([
             ["PsmDebt", INTERNAL, USDT, BEST],
             ["ExternalAssets", INTERNAL, USDT, BEST],
@@ -408,7 +409,7 @@ describe("readRedeemCapacity and mintingOpen", () => {
         const halted = scriptedPsm({
             approval: { status: { type: "MintingDisabled" }, decimals: 6 },
         }).api;
-        expect(unwrapOk(await mintingOpen(halted, NETWORK, USDT))).toBe(false);
+        expect(unwrapOk(await mintingOpen({ assetHub: halted }, NETWORK, USDT))).toBe(false);
     });
 });
 

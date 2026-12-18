@@ -1,5 +1,60 @@
 # @parity/product-sdk
 
+## 0.52.0
+
+### Minor Changes
+
+- 23b541c: Re-pin the descriptors to the live runtime of `polkadot-asset-hub`, `polkadot-bulletin`, `polkadot-individuality`.
+  Refresh the stack copies of `paseo-next-v2`, `previewnet` from their links.
+
+### Patch Changes
+
+- Updated dependencies [23b541c]
+  - @parity/product-sdk-descriptors@0.18.0
+  - @parity/product-sdk-chain-client@0.14.4
+  - @parity/product-sdk-cloud-storage@0.14.4
+  - @parity/product-sdk-host@0.38.1
+  - @parity/product-sdk-individuality@0.13.3
+  - @parity/product-sdk-nfts@0.5.1
+  - @parity/product-sdk-local-storage@0.3.33
+  - @parity/product-sdk-signer@0.18.2
+  - @parity/product-sdk-keys@0.5.17
+  - @parity/product-sdk-contracts@0.12.4
+  - @parity/product-sdk-tx@0.5.17
+  - @parity/product-sdk-reputation@0.4.1
+
+## 0.51.0
+
+### Minor Changes
+
+- aa611e6: `prepareDotNsRegistration` works again, on dotNS 1.1.0 and 2.0.1: it builds the six-field `Registration` the registrar controller takes, where the four-field one it sent before reverted on every network. `maxPrice` defaults to the quoted price and can be passed in the arguments, `pricingVersion` is read from `PopRules`, and the result carries both. The quote is the owner's price at that pricing version, whoever pays, and no longer reads `PopRules.transferFloor`, which `register` never charged and dotNS 2.0.1 removed. `price` and `maxPrice` are in wei, the unit the contracts price in, and the register call now attaches the plancks that cover the price, converted with the chain's `Revive.NativeToEthRatio`, where it attached the wei figure as plancks before. A price above `maxPrice` fails with the new `PriceExceedsMax` reason, before the commit or before the register call is built. `prepareRegisterCall` fails with the new `PricingVersionChanged` reason when the commitment landed under another pricing version, which means preparing again. On dotNS 2.0.1 or later, `isDotNsAvailable` reports a name under a live governance grant as unavailable and `prepareDotNsRegistration` fails with `NameReserved` before the commit; the grant is read from the name whitelist's `granteeOfNode`, which earlier releases do not have. `discoverDotNsAddresses` and `verifyDotNsAddresses` now work on a network whose `DotnsGateway.DispatcherAddress` stores the PoP controller itself. Error messages and docs spell the name `dotNS`.
+- d696841: **Pair with a truapi 0.34.0 host.** `@parity/truapi` moves from `^0.33.0` to `^0.34.0`. The codec version stays at 3, but `TRUAPI_WIRE_SCHEMA_HASH` moves from `4bc9188c850e3b8c` to `8a3547dc87865cf2`, so the schema a product speaks no longer matches a host still on 0.33.0. Every host surface has to move in the same window.
+
+  Text takes four more styles, `HeadlineMedium`, `HeadlineSmall`, `TitleExtraLarge` and `TitleLarge`, and `validateFace` accepts them.
+
+  - `isInsideContainer` is true inside an iframe or with an injected `__HOST_API_TRANSPORT__`; `__HOST_API_PORT__` and `__HOST_WEBVIEW_MARK__` no longer count.
+  - `registerRoom` takes truapi 0.34's room: its `icon` is an `ImageSource` and its `config` has no `reportSeen`, since the host reports `Seen` itself when the product keeps the messages.
+  - Signing requests no longer carry `contacts`.
+  - The terminal adapter hands the core the stack as a build config (`*.build.json`, version 1) and its descriptor, with the reserved-values policy inside the config.
+  - On a stack whose TLD isn't `dot` (Paseo), a `.dot` product id is the stack's `<name>.<tld>` product: its product accounts are new addresses to fund, and data stored under the `.dot` id is not read. The terminal adapter and auth client resolve a `.dot` `appId` or `productId` this way.
+
+### Patch Changes
+
+- Updated dependencies [aa611e6]
+- Updated dependencies [aa611e6]
+- Updated dependencies [d696841]
+  - @parity/product-sdk-contracts@0.12.3
+  - @parity/product-sdk-individuality@0.13.2
+  - @parity/product-sdk-host@0.38.0
+  - @parity/product-sdk-renderer@0.15.0
+  - @parity/product-sdk-reputation@0.4.0
+  - @parity/product-sdk-chain-client@0.14.3
+  - @parity/product-sdk-cloud-storage@0.14.3
+  - @parity/product-sdk-local-storage@0.3.32
+  - @parity/product-sdk-signer@0.18.1
+  - @parity/product-sdk-keys@0.5.16
+  - @parity/product-sdk-tx@0.5.16
+
 ## 0.50.0
 
 ### Minor Changes

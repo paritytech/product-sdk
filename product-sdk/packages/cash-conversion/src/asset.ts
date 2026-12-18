@@ -210,7 +210,7 @@ export const canConvert = (facts: AssetFacts): boolean => facts.sufficient && fa
  * the location decides, and from the pools. The native asset is no pallet asset and is refused.
  */
 export async function readAssetFacts(
-    api: AssetHubAssetReads,
+    chain: { assetHub: AssetHubAssetReads },
     location: Location,
     { at = "best" }: ReadOptions = {},
 ): Promise<Result<AssetFacts, CashConversionError>> {
@@ -218,12 +218,12 @@ export async function readAssetFacts(
         return err(new CashConversionError("the native asset has no pallet-assets facts"));
     }
     try {
-        const reads = assetReads(api, location);
+        const reads = assetReads(chain.assetHub, location);
         const options = { at };
         const [details, metadata, pool] = await Promise.all([
             reads.asset(options),
             reads.metadata(options),
-            api.query.AssetConversion.Pools.getValue([NATIVE, location], options),
+            chain.assetHub.query.AssetConversion.Pools.getValue([NATIVE, location], options),
         ]);
         if (details === undefined)
             return err(new CashConversionError("Asset Hub has no such asset"));
@@ -244,7 +244,7 @@ export async function readAssetFacts(
  * Fails for the native, which has no pallet-assets record, and for an asset the chain lacks.
  */
 export async function readMinBalance(
-    api: AssetHubAssetReads,
+    chain: { assetHub: AssetHubAssetReads },
     location: Location,
     { at = "best" }: ReadOptions = {},
 ): Promise<Result<bigint, CashConversionError>> {
@@ -252,7 +252,7 @@ export async function readMinBalance(
         return err(new CashConversionError("the native asset has no pallet-assets facts"));
     }
     try {
-        const details = await assetReads(api, location).asset({ at });
+        const details = await assetReads(chain.assetHub, location).asset({ at });
         if (details === undefined)
             return err(new CashConversionError("Asset Hub has no such asset"));
         return ok(details.min_balance);
@@ -320,21 +320,22 @@ export interface AssetHubDepositReads {
  * named, and a caller deciding that a deposit has arrived names the finalized one.
  */
 export async function readDeposit(
-    api: AssetHubDepositReads,
+    chain: { assetHub: AssetHubDepositReads },
     location: Location,
     who: string,
     { at = "best" }: ReadOptions = {},
 ): Promise<Result<bigint, CashConversionError>> {
     try {
+        const { query } = chain.assetHub;
         if (isNative(location)) {
-            const account = await api.query.System.Account.getValue(who, { at });
+            const account = await query.System.Account.getValue(who, { at });
             return ok(account.data.free);
         }
         const id = localAssetId(location);
         const holding =
             id === undefined
-                ? await api.query.ForeignAssets.Account.getValue(location, who, { at })
-                : await api.query.Assets.Account.getValue(id, who, { at });
+                ? await query.ForeignAssets.Account.getValue(location, who, { at })
+                : await query.Assets.Account.getValue(id, who, { at });
         return ok(holding?.balance ?? 0n);
     } catch (cause) {
         return err(normalizeError(cause, CashConversionError));
@@ -369,20 +370,17 @@ export interface AssetHubPoolQuotes extends AssetHubFeeQuotes {
  * the pool is deep enough for it.
  */
 export async function quoteExactIn(
-    api: AssetHubPoolQuotes,
+    chain: { assetHub: AssetHubPoolQuotes },
     give: Location,
     get: Location,
     amountIn: bigint,
     { at = "best" }: ReadOptions = {},
 ): Promise<Result<bigint | null, CashConversionError>> {
     try {
-        const quoted = await api.apis.AssetConversionApi.quote_price_exact_tokens_for_tokens(
-            give,
-            get,
-            amountIn,
-            true,
-            { at },
-        );
+        const pool = chain.assetHub.apis.AssetConversionApi;
+        const quoted = await pool.quote_price_exact_tokens_for_tokens(give, get, amountIn, true, {
+            at,
+        });
         return ok(quoted ?? null);
     } catch (cause) {
         return err(normalizeError(cause, CashConversionError));
@@ -407,14 +405,14 @@ const exactOut = (
  * the amount, or the pair has no pool.
  */
 export async function quoteExactOut(
-    api: AssetHubFeeQuotes,
+    chain: { assetHub: AssetHubFeeQuotes },
     give: Location,
     get: Location,
     amountOut: bigint,
     { at = "best" }: ReadOptions = {},
 ): Promise<Result<bigint, CashConversionError>> {
     try {
-        const quoted = await exactOut(api, give, get, amountOut, at);
+        const quoted = await exactOut(chain.assetHub, give, get, amountOut, at);
         if (quoted === undefined) {
             return err(
                 new NoPoolPriceError(
@@ -437,13 +435,13 @@ export type FeeQuoteOptions = ReadOptions & { symbol?: string };
  * pool fee included. Fails with `NoPoolPriceError` when the pool cannot price it.
  */
 export async function priceNativeFeeIn(
-    api: AssetHubFeeQuotes,
+    chain: { assetHub: AssetHubFeeQuotes },
     location: Location,
     feeNative: bigint,
     { symbol = "this asset", at = "best" }: FeeQuoteOptions = {},
 ): Promise<Result<bigint, CashConversionError>> {
     try {
-        const priced = await exactOut(api, location, NATIVE, feeNative, at);
+        const priced = await exactOut(chain.assetHub, location, NATIVE, feeNative, at);
         if (priced === undefined) {
             return err(new NoPoolPriceError(`the pool cannot price the dispatch fee in ${symbol}`));
         }

@@ -500,6 +500,9 @@ importers:
 
   packages/cash-conversion:
     dependencies:
+      '@parity/product-sdk-descriptors':
+        specifier: workspace:*
+        version: link:../descriptors
       '@parity/product-sdk-errors':
         specifier: workspace:*
         version: link:../errors
@@ -516,9 +519,6 @@ importers:
         specifier: 'catalog:'
         version: 3.2.1(esbuild@0.28.1)(rxjs@7.8.2)
     devDependencies:
-      '@parity/product-sdk-descriptors':
-        specifier: workspace:*
-        version: link:../descriptors
       '@parity/trinity-stack':
         specifier: 'catalog:'
         version: 0.4.0
