@@ -21,12 +21,12 @@
         "typecheck": "tsc -p tsconfig.typecheck.json"
     },
     "dependencies": {
+        "@parity/product-sdk-descriptors": "workspace:*",
         "@parity/product-sdk-errors": "workspace:*",
         "@parity/result": "workspace:*",
         "polkadot-api": "catalog:"
     },
     "devDependencies": {
-        "@parity/product-sdk-descriptors": "workspace:*",
         "@parity/trinity-stack": "catalog:",
         "tsup": "catalog:",
         "typescript": "catalog:",

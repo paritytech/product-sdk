@@ -210,7 +210,7 @@ export const canConvert = (facts: AssetFacts): boolean => facts.sufficient && fa
  * the location decides, and from the pools. The native asset is no pallet asset and is refused.
  */
 export async function readAssetFacts(
-    api: AssetHubAssetReads,
+    chain: { assetHub: AssetHubAssetReads },
     location: Location,
     { at = "best" }: ReadOptions = {},
 ): Promise<Result<AssetFacts, CashConversionError>> {
@@ -218,12 +218,12 @@ export async function readAssetFacts(
         return err(new CashConversionError("the native asset has no pallet-assets facts"));
     }
     try {
-        const reads = assetReads(api, location);
+        const reads = assetReads(chain.assetHub, location);
         const options = { at };
         const [details, metadata, pool] = await Promise.all([
             reads.asset(options),
             reads.metadata(options),
-            api.query.AssetConversion.Pools.getValue([NATIVE, location], options),
+            chain.assetHub.query.AssetConversion.Pools.getValue([NATIVE, location], options),
         ]);
         if (details === undefined)
             return err(new CashConversionError("Asset Hub has no such asset"));
@@ -280,19 +280,20 @@ export type FeeQuoteOptions = ReadOptions & { symbol?: string };
  * pool fee included. Fails when the pool cannot price it.
  */
 export async function priceNativeFeeIn(
-    api: AssetHubFeeQuotes,
+    chain: { assetHub: AssetHubFeeQuotes },
     location: Location,
     feeNative: bigint,
     { symbol = "this asset", at = "best" }: FeeQuoteOptions = {},
 ): Promise<Result<bigint, CashConversionError>> {
     try {
-        const priced = await api.apis.AssetConversionApi.quote_price_tokens_for_exact_tokens(
-            location,
-            NATIVE,
-            feeNative,
-            true,
-            { at },
-        );
+        const priced =
+            await chain.assetHub.apis.AssetConversionApi.quote_price_tokens_for_exact_tokens(
+                location,
+                NATIVE,
+                feeNative,
+                true,
+                { at },
+            );
         if (priced === undefined) {
             return err(
                 new CashConversionError(`the pool cannot price the dispatch fee in ${symbol}`),

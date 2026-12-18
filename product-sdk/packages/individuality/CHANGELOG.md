@@ -1,5 +1,23 @@
 # @parity/product-sdk-individuality
 
+## 0.13.3
+
+### Patch Changes
+
+- Updated dependencies [23b541c]
+  - @parity/product-sdk-descriptors@0.18.0
+  - @parity/product-sdk-host@0.38.1
+  - @parity/product-sdk-tx@0.5.17
+
+## 0.13.2
+
+### Patch Changes
+
+- aa611e6: Error messages and docs spell the name `dotNS`.
+- Updated dependencies [d696841]
+  - @parity/product-sdk-host@0.38.0
+  - @parity/product-sdk-tx@0.5.16
+
 ## 0.13.1
 
 ### Patch Changes

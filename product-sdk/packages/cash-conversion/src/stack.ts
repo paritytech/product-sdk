@@ -1,13 +1,21 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 /**
- * The network facts the package needs, read from a Trinity stack descriptor: which chains are
- * Asset Hub and People, which asset CASH is backed by, and where Coinage runs. It hard-codes no
- * network; the caller passes the descriptor of the one it runs on.
+ * The network facts the package needs: which chains are Asset Hub and People, which asset CASH is
+ * backed by, and where Coinage runs. It hard-codes no network: it finds the stack of the Asset Hub
+ * the caller is connected to among those `@parity/product-sdk-descriptors` carries, or reads the
+ * Trinity stack descriptor the caller passes.
  */
-import { type Result, err, ok } from "@parity/result";
+import {
+    STACK_COINAGE,
+    STACK_GENESIS,
+    STACK_PARA_IDS,
+    STACK_PAYMENT_ASSETS,
+    environmentOfGenesis,
+} from "@parity/product-sdk-descriptors/stacks";
+import { type Result, err, normalizeError, ok } from "@parity/result";
 import { type Location, assetHubLocal, assetHubLocalFromSibling } from "./asset.js";
-import { StackDescriptorError } from "./errors.js";
+import { CashConversionError, StackDescriptorError } from "./errors.js";
 
 /** A chain of a stack descriptor, as the Trinity stack RFC defines it. */
 export interface StackChain {
@@ -57,16 +65,77 @@ export interface ConversionNetwork {
 }
 
 /**
- * The network facts of `descriptor`. Fails unless it has exactly one Asset Hub chain and one
- * People chain, each with a parachain id, a single payment asset, which is in Asset Hub's
- * pallet-assets, and Coinage on People.
+ * The part of papi's `PolkadotClient` the connected chain's genesis hash is read from, so a
+ * client fits as it is.
  */
-export function conversionNetwork(
-    descriptor: StackDescriptor,
-): Result<ConversionNetwork, StackDescriptorError> {
-    const assetHub = chain(descriptor, "AssetHub");
+export interface ChainSpecSource {
+    getChainSpecData(): Promise<{ genesisHash: string }>;
+}
+
+/**
+ * The network facts of the Asset Hub `chain` is connected to. Without a `descriptor` they come
+ * from the stack `@parity/product-sdk-descriptors` carries for that Asset Hub, found by its
+ * genesis hash. On a network that package does not know, the caller passes the network's Trinity
+ * stack descriptor.
+ *
+ * Fails with a `StackDescriptorError` when no known stack has the connected Asset Hub, when
+ * `descriptor` is of another Asset Hub than the connected one, and unless the stack has exactly
+ * one Asset Hub chain and one People chain, each with a parachain id, a single payment asset,
+ * which is in Asset Hub's pallet-assets, and Coinage on People. Fails as well when Asset Hub does
+ * not answer.
+ */
+export async function conversionNetwork(
+    chain: { raw: { assetHub: ChainSpecSource } },
+    descriptor?: StackDescriptor,
+): Promise<Result<ConversionNetwork, CashConversionError>> {
+    let connected: string;
+    try {
+        connected = (await chain.raw.assetHub.getChainSpecData()).genesisHash;
+    } catch (cause) {
+        return err(normalizeError(cause, CashConversionError));
+    }
+    const stack = descriptor ?? knownStack(connected);
+    if (stack === undefined) {
+        return err(
+            new StackDescriptorError(
+                `no known stack has an Asset Hub with genesis ${connected}: pass the network's stack descriptor`,
+            ),
+        );
+    }
+    const network = networkOf(stack);
+    if (
+        network.ok &&
+        network.value.assetHub.genesisHash.toLowerCase() !== connected.toLowerCase()
+    ) {
+        return err(
+            new StackDescriptorError(
+                "the stack descriptor is of another Asset Hub than the connected one",
+            ),
+        );
+    }
+    return network;
+}
+
+/** The stack `@parity/product-sdk-descriptors` carries for the Asset Hub with this genesis hash. */
+function knownStack(assetHubGenesis: string): StackDescriptor | undefined {
+    const environment = environmentOfGenesis("AssetHub", assetHubGenesis);
+    if (environment === undefined) return undefined;
+    const chainOf = (role: "AssetHub" | "People"): StackChain => ({
+        role,
+        genesisHash: STACK_GENESIS[environment][role],
+        paraId: STACK_PARA_IDS[environment][role],
+    });
+    return {
+        chains: [chainOf("AssetHub"), chainOf("People")],
+        assets: [{ role: "payment", ...STACK_PAYMENT_ASSETS[environment] }],
+        coinage: STACK_COINAGE[environment],
+    };
+}
+
+function networkOf(descriptor: StackDescriptor): Result<ConversionNetwork, StackDescriptorError> {
+    const assetHub = stackChain(descriptor, "AssetHub");
     if (!assetHub.ok) return assetHub;
-    const people = chain(descriptor, "People");
+    const people = stackChain(descriptor, "People");
     if (!people.ok) return people;
 
     const payment = descriptor.assets?.filter((asset) => asset.role === "payment") ?? [];
@@ -98,7 +167,7 @@ export function conversionNetwork(
     });
 }
 
-function chain(
+function stackChain(
     descriptor: StackDescriptor,
     role: "AssetHub" | "People",
 ): Result<ConversionChain, StackDescriptorError> {
