@@ -457,8 +457,7 @@ export type ConversionFact =
 
 /** What a tick is given. */
 export interface TickInput {
-    api: TickApi;
-    peopleApi: TickPeopleApi;
+    chain: { assetHub: TickApi; individuality: TickPeopleApi };
     /** People's codecs, which a trap's key is computed with. */
     codecs: PeopleCodecs;
     network: ConversionNetwork;
@@ -540,21 +539,21 @@ const reader =
 
 const readNonce = (input: TickInput, at: BlockTag) =>
     bounded(
-        input.api.apis.AccountNonceApi.account_nonce(input.address, { at }),
+        input.chain.assetHub.apis.AccountNonceApi.account_nonce(input.address, { at }),
         input.tickTimeoutMs,
         `nonce read (${at})`,
     );
 
 const readBlockNumber = (input: TickInput, at: BlockTag) =>
     bounded(
-        input.api.query.System.Number.getValue({ at }),
+        input.chain.assetHub.query.System.Number.getValue({ at }),
         input.tickTimeoutMs,
         `block number read (${at})`,
     );
 
 const readDepositAt = (input: TickInput, at: BlockTag, keepAlive = false) =>
     reader(input)(
-        readDeposit(input.api, routeAsset(input.route, input.network), input.address, {
+        readDeposit(input.chain, routeAsset(input.route, input.network), input.address, {
             at,
             keepAlive,
         }),
@@ -718,7 +717,9 @@ async function settleInclusion(
         inclusionHash === null
             ? await convertedAtFinalized(input, nonceAtSubmit)
             : (await bounded(
-                  input.api.query.System.BlockHash.getValue(inclusionBlock, { at: "finalized" }),
+                  input.chain.assetHub.query.System.BlockHash.getValue(inclusionBlock, {
+                      at: "finalized",
+                  }),
                   input.tickTimeoutMs,
                   "block hash read (finalized)",
               )) === inclusionHash;
@@ -754,13 +755,13 @@ async function gateOf(
     owedWhole: boolean,
     earmark: bigint,
 ): Promise<Gate> {
-    const { api, network, route, terms } = input;
+    const { chain, network, route, terms } = input;
     const read = reader(input);
     if (terms.feesIn === "native") {
         // The plain quote: the deposit was asked with headroom on top, and asking it again here
         // would strand a deposit on any move of the pool.
         const nativeNeeded = await read(
-            quoteExactOut(api, NATIVE, network.cash.location, buyNow),
+            quoteExactOut(chain, NATIVE, network.cash.location, buyNow),
             "pool quote",
         );
         return {
@@ -772,7 +773,7 @@ async function gateOf(
     const frozen = owedWhole ? terms.quotedDeposit : undefined;
     // At the magnitude the program will carry: everything the account holds.
     const probe = {
-        api,
+        chain,
         network,
         beneficiaryHex: input.beneficiaryHex,
         remoteFeesCash: earmark,
@@ -808,7 +809,7 @@ async function gateOf(
         };
     }
     const asset = assetOf(route);
-    const quote = await read(quoteAssetForCash(api, network, asset, buyNow), "asset pool quote");
+    const quote = await read(quoteAssetForCash(chain, network, asset, buyNow), "asset pool quote");
     if (balances.deposit < quote.assetIn) {
         return { depositNeeded: quote.assetIn, forTarget: quote.assetIn, fees: null };
     }
@@ -867,8 +868,7 @@ async function dryRunAndSubmit(
 ): Promise<void> {
     const { landed, received } = await reader(input)(
         dryRunFundingProgram({
-            api: input.api,
-            peopleApi: input.peopleApi,
+            chain: input.chain,
             network: input.network,
             execArgs,
             from: input.address,
@@ -879,7 +879,7 @@ async function dryRunAndSubmit(
     );
     state.sentToPeople = received;
     state.peopleFeeCash = received - landed;
-    const tx = input.api.tx.PolkadotXcm.execute(execArgs);
+    const tx = input.chain.assetHub.tx.PolkadotXcm.execute(execArgs);
     const included = await submitConversion(input, state, balances, tx, options, what);
     if (!included.ok) rejected(input, state, what, included.dispatchError, execArgs, floor);
 }
@@ -911,12 +911,12 @@ function clearingTarget(cashOut: bigint, buyNow: bigint): bigint {
  */
 async function swapThroughNativePool(conversion: Conversion): Promise<void> {
     const { input, balances, buyNow, earmark } = conversion;
-    const { api, network } = input;
+    const { chain, network } = input;
     const read = reader(input);
     const what = "funding program";
     const fees = await read(
         estimateFundingProgramFees({
-            api,
+            chain,
             network,
             beneficiaryHex: input.beneficiaryHex,
             nativeBalance: balances.deposit,
@@ -939,7 +939,7 @@ async function swapThroughNativePool(conversion: Conversion): Promise<void> {
         const quoted = clearingTarget(
             pricedBy(
                 await read(
-                    quoteExactIn(api, NATIVE, network.cash.location, spend),
+                    quoteExactIn(chain, NATIVE, network.cash.location, spend),
                     "pool quote (whole balance)",
                 ),
             ),
@@ -959,7 +959,7 @@ async function swapThroughNativePool(conversion: Conversion): Promise<void> {
     };
     let execArgs = await carve(fees.dispatchNative);
     const dispatchNative = await bounded(
-        api.tx.PolkadotXcm.execute(execArgs).getEstimatedFees(input.signer),
+        chain.assetHub.tx.PolkadotXcm.execute(execArgs).getEstimatedFees(input.signer),
         input.tickTimeoutMs,
         `${what} dispatch price`,
     );
@@ -980,7 +980,7 @@ async function swapThroughAssetPool(
     fees: AssetLegFees,
 ): Promise<void> {
     const { input, balances, buyNow, forTarget, earmark } = conversion;
-    const { api, network } = input;
+    const { chain, network } = input;
     const read = reader(input);
     const asset = route.external;
     const what = "asset program";
@@ -994,7 +994,7 @@ async function swapThroughAssetPool(
             needed: forTarget,
         });
         const quoted = pricedBy(
-            await read(quoteCashForAsset(api, network, asset, spend), "pool quotes"),
+            await read(quoteCashForAsset(chain, network, asset, spend), "pool quotes"),
         );
         clearingTarget(quoted.cashOut, buyNow);
         floor = exchangeFloorFor(input, buyNow, quoted.cashOut, ASSET_EXCHANGE_MISSED);
@@ -1015,7 +1015,12 @@ async function swapThroughAssetPool(
     };
     let execArgs = await carve(fees.dispatchExternal);
     const priced = await read(
-        priceDispatchFee(api, api.tx.PolkadotXcm.execute(execArgs), input.signer, asset),
+        priceDispatchFee(
+            chain,
+            chain.assetHub.tx.PolkadotXcm.execute(execArgs),
+            input.signer,
+            asset,
+        ),
         `${what} dispatch price`,
     );
     if (priced.dispatchExternal !== fees.dispatchExternal) {
@@ -1031,7 +1036,7 @@ async function swapThroughAssetPool(
  */
 async function sendDirect(conversion: Conversion, fees: AssetLegFees): Promise<void> {
     const { input, balances, forTarget, earmark } = conversion;
-    const { api, network } = input;
+    const { chain, network } = input;
     const cash = network.cash.location;
     const what = "direct program";
     const carve = (dispatchFee: bigint) => {
@@ -1054,7 +1059,12 @@ async function sendDirect(conversion: Conversion, fees: AssetLegFees): Promise<v
     };
     let execArgs = carve(fees.dispatchExternal);
     const priced = await reader(input)(
-        priceDispatchFee(api, api.tx.PolkadotXcm.execute(execArgs), input.signer, cash),
+        priceDispatchFee(
+            chain,
+            chain.assetHub.tx.PolkadotXcm.execute(execArgs),
+            input.signer,
+            cash,
+        ),
         `${what} dispatch price`,
     );
     if (priced.dispatchExternal !== fees.dispatchExternal) {
@@ -1075,7 +1085,7 @@ async function mintThroughPsm(
     fees: AssetLegFees,
 ): Promise<void> {
     const { input, state, balances, forTarget, earmark } = conversion;
-    const { api, network } = input;
+    const { chain, network } = input;
     const what = "psm batch";
     const refused = (dispatchError: unknown) => {
         const kind = psmRefusalKind(dispatchError);
@@ -1097,7 +1107,7 @@ async function mintThroughPsm(
             heldBack: fees.heldBackExternal,
             needed: forTarget,
         });
-        return buildPsmBatch(api, {
+        return buildPsmBatch(chain, {
             route,
             network,
             externalIn,
@@ -1111,14 +1121,13 @@ async function mintThroughPsm(
     };
     let batch = carve(fees.dispatchExternal);
     const priced = await reader(input)(
-        priceDispatchFee(api, batch.batch, input.signer, route.external),
+        priceDispatchFee(chain, batch.batch, input.signer, route.external),
         `${what} dispatch price`,
     );
     if (priced.dispatchExternal !== fees.dispatchExternal) batch = carve(priced.dispatchExternal);
     const landing = await bounded(
         dryRunPsmBatch({
-            api,
-            peopleApi: input.peopleApi,
+            chain,
             network,
             batch,
             from: input.address,
@@ -1169,9 +1178,7 @@ async function tick(input: TickInput, state: TickState): Promise<TickOutcome> {
     const read = reader(input);
     const cashOnPeopleAt = (at: BlockTag) =>
         read(
-            peopleAssetBalance(input.peopleApi, network.cash.locationOnPeople, input.address, {
-                at,
-            }),
+            peopleAssetBalance(input.chain, network.cash.locationOnPeople, input.address, { at }),
             `People read (${at})`,
         );
     for (const [name, share] of [
@@ -1228,7 +1235,7 @@ async function tick(input: TickInput, state: TickState): Promise<TickOutcome> {
     ) {
         const trap = await read(
             findTrap({
-                peopleApi: input.peopleApi,
+                chain: input.chain,
                 codecs: input.codecs,
                 network,
                 claimerHex: input.beneficiaryHex,

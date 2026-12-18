@@ -343,7 +343,7 @@ export function sizeFunding(
         // An account the chain keeps open leaves the existential deposit behind, and the one
         // attempt the chain may refuse before the pipeline holds that back costs a dispatch fee.
         const keepAliveNative =
-            (await api.constants.Balances.ExistentialDeposit()) + fees.dispatchNative;
+            (await chain.assetHub.constants.Balances.ExistentialDeposit()) + fees.dispatchNative;
         return {
             feesIn: "native",
             remoteFeeBuffer,

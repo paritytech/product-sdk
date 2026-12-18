@@ -52,12 +52,12 @@ import {
     psmDepositNeeded,
     withHeadroom,
 } from "./sizing.js";
-import { peopleUnder } from "./stack.fixture.js";
+import { connectedTo } from "./stack.fixture.js";
 import { conversionNetwork } from "./stack.js";
 import { trapKey, trapScanSpan } from "./trap.js";
 
 const NETWORK = unwrapOk(
-    await conversionNetwork(peopleUnder(), {
+    await conversionNetwork(connectedTo("0xa"), {
         chains: [
             { role: "AssetHub", genesisHash: "0xa", paraId: 1500 },
             { role: "People", genesisHash: "0xb", paraId: 1502 },
@@ -1652,8 +1652,10 @@ async function drive(
         now += 1_000;
         const result = await tickOnce(
             {
-                api: world.api as never,
-                peopleApi: world.peopleApi as never,
+                chain: {
+                    assetHub: world.api as never,
+                    individuality: world.peopleApi as never,
+                },
                 codecs: CODECS,
                 network: NETWORK,
                 route,

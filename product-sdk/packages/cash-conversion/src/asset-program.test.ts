@@ -382,9 +382,9 @@ describe("estimateAssetProgramFees", () => {
     });
 
     it("prices the delivery fee at 25/16 of the quote for a deposit a quarter of the pool's size, and carries it in the allowance", async () => {
-        const { api } = recordingApi({ localExternal: 2_000n, deliveryExternal: 32_000n });
+        const { chain } = recordingApi({ localExternal: 2_000n, deliveryExternal: 32_000n });
         const fees = unwrapOk(
-            await estimateAssetProgramFees({ api, ...input, depositAsset: ASSET_RESERVE / 4n }),
+            await estimateAssetProgramFees({ chain, ...input, depositAsset: ASSET_RESERVE / 4n }),
         );
         expect(fees.deliveryExternal).toBe(50_000n);
         expect(fees.feeAllowanceExternal).toBe(withFeeMargin(2_000n + 50_000n));
@@ -456,7 +456,7 @@ describe("estimateAssetProgramFees", () => {
         for (const reserves of [undefined, [10n ** 15n, 0n] as [bigint, bigint]]) {
             const empty = unwrapErr(
                 await estimateAssetProgramFees({
-                    api: recordingApi({ reserves }).api,
+                    chain: recordingApi({ reserves }).chain,
                     ...input,
                 }),
             );
