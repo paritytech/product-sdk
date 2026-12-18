@@ -50,6 +50,7 @@ import type {
     priceDispatchFee,
 } from "./funding-program.js";
 import type { PeopleBalanceReads, peopleAssetBalance, peopleNativeBalance } from "./people.js";
+import type { TickApi, TickPeopleApi, tickOnce } from "./pipeline.js";
 import type { buildPsmBatch, dryRunPsmBatch, estimatePsmBatchFees } from "./psm-batch.js";
 import type { PsmReads, chooseRoute, mintingOpen, readRedeemCapacity } from "./route.js";
 import type { quoteDepositValue, sizeFunding } from "./sizing.js";
@@ -61,9 +62,13 @@ type PaseoAssetHub = TypedApi<typeof paseo_asset_hub>;
 type PaseoPeople = TypedApi<typeof paseo_individuality>;
 
 function assetHub(_api: AssetHubApi): void {}
-function psm(_api: PsmReads & AssetHubProgramApi): void {}
+function psm(_api: PsmReads & AssetHubProgramApi & TickApi): void {}
 function people(
-    _api: PeopleBalanceReads & PeopleNetworkReads & PeopleProgramApi & PeopleTrapReads,
+    _api: PeopleBalanceReads &
+        PeopleNetworkReads &
+        PeopleProgramApi &
+        PeopleTrapReads &
+        TickPeopleApi,
 ): void {}
 function peopleCodecs(_codecs: PeopleCodecs): void {}
 
@@ -108,6 +113,7 @@ type EveryChain = Parameters<typeof conversionNetwork>[0] &
     Parameters<typeof estimateDestinationFeeCash>[0]["chain"] &
     Parameters<typeof sizeFunding>[0]["chain"] &
     Parameters<typeof quoteDepositValue>[0]["chain"] &
+    Parameters<typeof tickOnce>[0]["chain"] &
     Parameters<typeof findTrap>[0]["chain"];
 
 function chainClient(_chain: EveryChain): void {}

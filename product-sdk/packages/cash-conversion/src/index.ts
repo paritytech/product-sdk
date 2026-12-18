@@ -20,9 +20,10 @@
  * const chain = await getChainAPI();
  * const network = await conversionNetwork(chain);
  * if (!network.ok) throw network.error;
- * const usdt = await readAssetFacts(chain, assetHubLocal(1984));
- * if (usdt.ok && canConvert(usdt.value)) {
- *     console.log(`${usdt.value.symbol} can be converted into CASH`);
+ * // `assetId` is the pallet-assets id, on this network's Asset Hub, of the asset to ask about.
+ * const asset = await readAssetFacts(chain, assetHubLocal(assetId));
+ * if (asset.ok && canConvert(asset.value)) {
+ *     console.log(`${asset.value.symbol} can be converted into CASH`);
  * }
  * ```
  *
@@ -31,7 +32,12 @@
 
 export {
     CashConversionError,
+    CashConversionInputError,
     DepositBelowFeesError,
+    FundingHeldError,
+    FundingPriceError,
+    FundingShortfallError,
+    FundingTrappedError,
     NoCashTransferError,
     NoPoolPriceError,
     ProgramRejectedError,
@@ -67,6 +73,12 @@ export type {
     NetworkId,
     ReadOptions,
 } from "./asset.js";
+
+export type {
+    ExistentialDepositRead,
+    NativeAccount,
+    SendableNativeOptions,
+} from "./native-balance.js";
 
 export { conversionNetwork } from "./stack.js";
 export type {
@@ -145,6 +157,19 @@ export {
     sizePsmMint,
 } from "./psm-batch.js";
 export type { PsmBatch, PsmBatchArgs } from "./psm-batch.js";
+
+export { freshTickState, tickOnce } from "./pipeline.js";
+export type {
+    AssetHubChainReads,
+    ConversionFact,
+    FundingBalances,
+    FundingStep,
+    TickApi,
+    TickInput,
+    TickOutcome,
+    TickPeopleApi,
+    TickState,
+} from "./pipeline.js";
 
 export { quoteDepositValue, sizeFunding } from "./sizing.js";
 export type {
