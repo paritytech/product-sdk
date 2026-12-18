@@ -1,5 +1,20 @@
 # @parity/product-sdk-chain-client
 
+## 0.14.4
+
+### Patch Changes
+
+- Updated dependencies [23b541c]
+  - @parity/product-sdk-descriptors@0.18.0
+  - @parity/product-sdk-host@0.38.1
+
+## 0.14.3
+
+### Patch Changes
+
+- Updated dependencies [d696841]
+  - @parity/product-sdk-host@0.38.0
+
 ## 0.14.2
 
 ### Patch Changes

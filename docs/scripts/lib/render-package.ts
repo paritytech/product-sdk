@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { kebab } from "./kebab.js";
 import {
+  firstSourceFile,
   isOwnExport,
   originPackageFolder,
   packageFolderToSlug,
@@ -21,6 +22,15 @@ const SECTION_ORDER: { title: string; groupTitle: string; kind: number }[] = [
   { title: "Variables", groupTitle: "Variables", kind: Kind.Variable },
 ];
 
+/** Where each symbol is documented: {@link symbolKey} → page path under /api. */
+export type SymbolPages = ReadonlyMap<string, string>;
+
+// A symbol from outside the SDK is keyed by the file declaring it, since
+// several packages re-export the same one.
+export function symbolKey(d: Declaration, registry: PackageRegistry): string {
+  return `${originPackageFolder(d, registry) ?? firstSourceFile(d)}:${d.name}`;
+}
+
 export interface OwnExportGroup {
   title: string;
   kind: number;
@@ -34,12 +44,13 @@ export function getOwnExportGroups(
   pkg: Declaration,
   ownFolder: string,
   registry: PackageRegistry,
+  documentedHere: (d: Declaration) => boolean = () => true,
 ): OwnExportGroup[] {
   const byId = new Map<number, Declaration>();
   (pkg.children ?? []).forEach((c) => byId.set(c.id, c));
   const ownIds = new Set(
     (pkg.children ?? [])
-      .filter((c) => isOwnExport(c, ownFolder, registry))
+      .filter((c) => isOwnExport(c, ownFolder, registry) && documentedHere(c))
       .map((c) => c.id),
   );
   const groups = pkg.groups ?? [];
@@ -93,6 +104,8 @@ export function renderPackageOverview(
   pkg: Declaration,
   ownFolder: string,
   registry: PackageRegistry,
+  symbolPages: SymbolPages,
+  documentedHere: (d: Declaration) => boolean,
 ): string {
   const rawSummary = renderSummary(pkg.comment);
   const cleanedSummary = sanitizePackageSummary(rawSummary, pkg.name);
@@ -111,7 +124,8 @@ export function renderPackageOverview(
     lines.push(cleanedSummary);
     lines.push("");
   }
-  lines.push(`\`\`\`sh npm2yarn\nnpm install ${pkg.name}\n\`\`\``);
+  const installName = pkg.name.split("/").slice(0, 2).join("/");
+  lines.push(`\`\`\`sh npm2yarn\nnpm install ${installName}\n\`\`\``);
   lines.push("");
   lines.push("<div data-api-ref>");
   lines.push("");
@@ -120,11 +134,11 @@ export function renderPackageOverview(
   (pkg.children ?? []).forEach((c) => byId.set(c.id, c));
   const groups = pkg.groups ?? [];
 
-  const ownChildren = (pkg.children ?? []).filter((c) => isOwnExport(c, ownFolder, registry));
-  const reExportChildren = (pkg.children ?? []).filter(
-    (c) => !isOwnExport(c, ownFolder, registry),
+  const ownChildren = (pkg.children ?? []).filter(
+    (c) => isOwnExport(c, ownFolder, registry) && documentedHere(c),
   );
   const ownIds = new Set(ownChildren.map((c) => c.id));
+  const reExportChildren = (pkg.children ?? []).filter((c) => !ownIds.has(c.id));
 
   // Overview table: same-page anchor links grouped by kind.
   const sectionsWithItems: { title: string; kind: number; items: Declaration[] }[] = [];
@@ -171,7 +185,8 @@ export function renderPackageOverview(
         const folder = originPackageFolder(item, registry);
         const leafSlug = folder ? packageFolderToSlug(folder, registry) : null;
         const leafPkgName = folder ? registry.folderToName.get(folder) ?? null : null;
-        const href = leafSlug ? `/api/${leafSlug}/#${kebab(item.name)}` : null;
+        const page = symbolPages.get(symbolKey(item, registry)) ?? leafSlug;
+        const href = page ? `/api/${page}/#${kebab(item.name)}` : null;
         const nameCell = href ? `[\`${labelFor(item)}\`](${href})` : `\`${labelFor(item)}\``;
         const kindCell = kindLabel(item.kind);
         const leafPackage =
