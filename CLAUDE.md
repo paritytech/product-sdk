@@ -74,6 +74,7 @@ Every PR that changes a published artifact needs a changeset. See [`product-sdk/
 | Draw a Pocket card from a worker | `product-sdk/packages/host/src/pocket.ts`, `product-sdk/examples/pocket-card-example/` |
 | Read or publish a person's avatar | `product-sdk/packages/sdk/src/profile/lookup.ts`, `product-sdk/packages/sdk/src/profile/write.ts`, `product-sdk/examples/profile-example/` |
 | Release pipeline | `.github/workflows/product-sdk-version-packages.yml`, `.github/workflows/product-sdk-release.yml`, `product-sdk/RELEASES.md#how-a-release-goes-out` |
+| GitHub release notes | `.github/workflows/product-sdk-github-release.yml`, `.github/scripts/product-sdk-release-notes.mjs`, `product-sdk/RELEASES.md#the-github-release` |
 | Dev cuts and the release gate | `.github/workflows/product-sdk-dev-publish.yml`, `.github/workflows/product-sdk-prerelease.yml`, `.github/workflows/product-sdk-pr-gate.yml`, `.github/workflows/product-sdk-release-gate.yml`, `product-sdk/RELEASES.md#dev-cuts-of-a-pr`, `product-sdk/RELEASES.md#release-gate-on-a-pr` |
 | Descriptor drift refresh PRs | `.github/workflows/product-sdk-descriptors-drift.yml`, `.github/scripts/descriptors-probe.sh`, `.github/scripts/descriptors-refresh.sh`, `.github/scripts/descriptors-open-pr.sh`, `product-sdk/packages/descriptors/README.md` |
 

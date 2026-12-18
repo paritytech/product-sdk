@@ -180,13 +180,14 @@ export const wholeCash = (cash: bigint, decimals: number): bigint => cash * 10n 
  * only debt minted through the pair can be redeemed through it.
  */
 export async function readRedeemCapacity(
-    api: PsmReads,
+    chain: { assetHub: PsmReads },
     network: ConversionNetwork,
     external: Location,
     { at = "best" }: ReadOptions = {},
 ): Promise<Result<bigint, CashConversionError>> {
     try {
-        return ok(await api.query.Psm.PsmDebt.getValue(network.cash.location, external, { at }));
+        const psm = chain.assetHub.query.Psm;
+        return ok(await psm.PsmDebt.getValue(network.cash.location, external, { at }));
     } catch (cause) {
         return err(normalizeError(cause, CashConversionError));
     }
@@ -197,13 +198,13 @@ export async function readRedeemCapacity(
  * of room has something to wait for only while this holds.
  */
 export async function mintingOpen(
-    api: PsmReads,
+    chain: { assetHub: PsmReads },
     network: ConversionNetwork,
     external: Location,
     { at = "best" }: ReadOptions = {},
 ): Promise<Result<boolean, CashConversionError>> {
     try {
-        const approval = await api.query.Psm.ExternalAssets.getValue(
+        const approval = await chain.assetHub.query.Psm.ExternalAssets.getValue(
             network.cash.location,
             external,
             { at },
@@ -310,7 +311,7 @@ async function eligiblePsmRoute(
  * or two of reorg can change in its debt.
  */
 export async function chooseRoute(
-    api: PsmReads,
+    chain: { assetHub: PsmReads },
     network: ConversionNetwork,
     query: RouteQuery,
     { at = "best" }: ReadOptions = {},
@@ -318,7 +319,7 @@ export async function chooseRoute(
     if (isNative(query.asset)) return ok(POOL);
     if (sameLocation(query.asset, network.cash.location)) return ok(DIRECT);
     try {
-        const psm = await eligiblePsmRoute(api, network, query, { at });
+        const psm = await eligiblePsmRoute(chain.assetHub, network, query, { at });
         return ok(psm ?? { tier: "pool", external: query.asset });
     } catch (cause) {
         return err(normalizeError(cause, CashConversionError));

@@ -33,27 +33,27 @@ function fakePeople(balances: { free?: bigint; cash?: bigint } = {}) {
             },
         },
     };
-    return { api, readOptions };
+    return { chain: { individuality: api }, readOptions };
 }
 
 describe("balances on People", () => {
     it("reads the CASH holding under its Asset Hub location, 0n when there is none", async () => {
-        expect(unwrapOk(await peopleAssetBalance(fakePeople({ cash: 9n }).api, CASH, "5Eph"))).toBe(
-            9n,
-        );
-        expect(unwrapOk(await peopleAssetBalance(fakePeople().api, CASH, "5Eph"))).toBe(0n);
+        const holding = fakePeople({ cash: 9n });
+        expect(unwrapOk(await peopleAssetBalance(holding.chain, CASH, "5Eph"))).toBe(9n);
+        expect(unwrapOk(await peopleAssetBalance(fakePeople().chain, CASH, "5Eph"))).toBe(0n);
     });
 
     it("reads the free native balance", async () => {
-        expect(unwrapOk(await peopleNativeBalance(fakePeople({ free: 7n }).api, "5Eph"))).toBe(7n);
+        const { chain } = fakePeople({ free: 7n });
+        expect(unwrapOk(await peopleNativeBalance(chain, "5Eph"))).toBe(7n);
     });
 
     it("polls the best block by default and honours an explicit finalized read", async () => {
-        const { api, readOptions } = fakePeople({ free: 5n, cash: 7n });
-        await peopleNativeBalance(api, "5Eph");
-        await peopleAssetBalance(api, CASH, "5Eph");
-        await peopleNativeBalance(api, "5Eph", {});
-        await peopleAssetBalance(api, CASH, "5Eph", { at: "finalized" });
+        const { chain, readOptions } = fakePeople({ free: 5n, cash: 7n });
+        await peopleNativeBalance(chain, "5Eph");
+        await peopleAssetBalance(chain, CASH, "5Eph");
+        await peopleNativeBalance(chain, "5Eph", {});
+        await peopleAssetBalance(chain, CASH, "5Eph", { at: "finalized" });
         expect(readOptions).toStrictEqual([
             { at: "best" },
             { at: "best" },
@@ -63,10 +63,10 @@ describe("balances on People", () => {
     });
 
     it("returns a read that did not answer on the error channel", async () => {
-        const { api } = fakePeople();
-        api.query.System.Account.getValue = async () => {
+        const { chain } = fakePeople();
+        chain.individuality.query.System.Account.getValue = async () => {
             throw new Error("socket closed");
         };
-        expect(unwrapErr(await peopleNativeBalance(api, "5Eph")).message).toBe("socket closed");
+        expect(unwrapErr(await peopleNativeBalance(chain, "5Eph")).message).toBe("socket closed");
     });
 });

@@ -10,7 +10,8 @@
     "start": "serve out",
     "docs:extract": "tsx scripts/extract.ts",
     "docs:render": "tsx scripts/generate-api.ts",
-    "docs:generate": "pnpm docs:extract && pnpm docs:render"
+    "docs:generate": "pnpm docs:extract && pnpm docs:render",
+    "test": "tsx --test 'scripts/**/*.test.ts'"
   },
   "dependencies": {
     "next": "^16.2.9",
