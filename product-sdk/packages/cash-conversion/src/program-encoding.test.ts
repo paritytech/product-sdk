@@ -432,16 +432,16 @@ describe("what Asset Hub reads of a deposit and of the pool quotes", () => {
     ])(
         "the deposit in %s, read for the account from the asset's own pallet",
         async (_, asset, read) => {
-            const { api, readings } = chains();
-            unwrapOk(await readDeposit(api, asset, ACCOUNT, { at: "finalized" }));
+            const { chain, readings } = chains();
+            unwrapOk(await readDeposit(chain, asset, ACCOUNT, { at: "finalized" }));
             expectReadAsSent(readings, [read]);
         },
     );
 
     it("both pool quotes, each for a pair of locations and an amount", async () => {
-        const { api, readings } = chains();
-        unwrapOk(await quoteExactIn(api, USDT, NATIVE, 5_400_000n));
-        unwrapOk(await quoteExactOut(api, NATIVE, NETWORK.cash.location, 5_100_000n));
+        const { chain, readings } = chains();
+        unwrapOk(await quoteExactIn(chain, USDT, NATIVE, 5_400_000n));
+        unwrapOk(await quoteExactOut(chain, NATIVE, NETWORK.cash.location, 5_100_000n));
         expectReadAsSent(readings, [
             "quote_price_exact_tokens_for_tokens",
             "quote_price_tokens_for_exact_tokens",

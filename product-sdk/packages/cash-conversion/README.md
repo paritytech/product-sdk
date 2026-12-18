@@ -78,9 +78,9 @@ for an amount: a quote does.
 `priceNativeFeeIn(chain, location, fee)` gives what a native fee costs in an asset when the
 transaction pays it in that asset, the pool's own fee included.
 
-`quoteExactIn(assetHub, give, get, amountIn)` gives what an amount buys through the pair's pool,
-and `quoteExactOut(assetHub, give, get, amountOut)` what buys an amount, the pool's fee counted in
-both. When the pool gives no price, `quoteExactIn` returns `null`, and `quoteExactOut` and
+`quoteExactIn(chain, give, get, amountIn)` gives what an amount buys through the pair's pool, and
+`quoteExactOut(chain, give, get, amountOut)` what buys an amount, the pool's fee counted in both.
+When the pool gives no price, `quoteExactIn` returns `null`, and `quoteExactOut` and
 `priceNativeFeeIn` fail with `NoPoolPriceError`.
 
 ## Routes
@@ -168,8 +168,8 @@ People may have charged a fee before the failure. Each call reads People's whole
 
 ## A deposit on Asset Hub
 
-`readDeposit(assetHub, location, address)` reads what an account holds of an asset on Asset Hub:
-the native's free balance, or the holding in pallet-assets or pallet-foreign-assets, `0n` when
+`readDeposit(chain, location, address)` reads what an account holds of an asset on Asset Hub: the
+native's free balance, or the holding in pallet-assets or pallet-foreign-assets, `0n` when
 nothing. All of it reads as the deposit, so the account is one that holds nothing of the asset but
 what it was sent to convert.
 
