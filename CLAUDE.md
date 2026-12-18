@@ -74,6 +74,7 @@ Every PR that changes a published artifact needs a changeset. See [`product-sdk/
 | Draw a Pocket card from a worker | `product-sdk/packages/host/src/pocket.ts`, `product-sdk/examples/pocket-card-example/` |
 | Read or publish a person's avatar | `product-sdk/packages/sdk/src/profile/lookup.ts`, `product-sdk/packages/sdk/src/profile/write.ts`, `product-sdk/examples/profile-example/` |
 | Release pipeline | `.github/workflows/product-sdk-version-packages.yml`, `.github/workflows/product-sdk-release.yml`, `product-sdk/RELEASES.md#how-a-release-goes-out` |
+| GitHub release notes | `.github/workflows/product-sdk-github-release.yml`, `.github/scripts/product-sdk-release-notes.mjs`, `product-sdk/RELEASES.md#the-github-release` |
 | Dev cuts and the release gate | `.github/workflows/product-sdk-dev-publish.yml`, `.github/workflows/product-sdk-prerelease.yml`, `.github/workflows/product-sdk-pr-gate.yml`, `.github/workflows/product-sdk-release-gate.yml`, `product-sdk/RELEASES.md#dev-cuts-of-a-pr`, `product-sdk/RELEASES.md#release-gate-on-a-pr` |
 | Descriptor drift refresh PRs | `.github/workflows/product-sdk-descriptors-drift.yml`, `.github/scripts/descriptors-probe.sh`, `.github/scripts/descriptors-refresh.sh`, `.github/scripts/descriptors-open-pr.sh`, `product-sdk/packages/descriptors/README.md` |
 
@@ -98,6 +99,6 @@ When the user's question matches a skill, invoke it via the `Skill` tool rather 
 - `product-sdk-individuality` — personhood / membership state reads, the account to username read, the game and its prize draws, the account and lite sign-up paths, the two-transaction lite bind flow, full-personhood registration, ring-VRF proof contexts and ring locations, and the person, lite-alias and score-participant origin extensions.
 - `product-sdk-pocket-cards` — Pocket cards: writing a face in JSX, checking it, and drawing it from a worker.
 - `product-sdk-funding-provider` — funding providers: answering the core's quote, assign and cancel calls, saving before every external step, crediting, collecting, refunding, progress, screens, and testing resume after a crash.
-- `product-sdk-profile` — the avatar a person publishes under their DotNS name: the three answers a read gives, loading it through the host's preimage lookup, and the read-rewrite-prepare-submit-verify recipe to set or clear it, where the product signs, maps and submits.
+- `product-sdk-profile` — the avatar a person publishes under their dotNS name: the three answers a read gives, loading it through the host's preimage lookup, and the read-rewrite-prepare-submit-verify recipe to set or clear it, where the product signs, maps and submits.
 - `product-sdk-utilities` — address, crypto, logger, local-storage, utils.
 - `migrating-to-product-sdk` — porting from legacy stacks.

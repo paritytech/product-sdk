@@ -20,7 +20,7 @@ test.describe("@parity/product-sdk-signer — signRaw", () => {
         await expect(frame.locator('[data-testid="btn-sign-raw"]')).toBeEnabled();
     });
 
-    test("the host records the raw sign request in the signing log", async ({ testHost }) => {
+    test("signs with the product's own account without a prompt", async ({ testHost }) => {
         const frame = await waitForAppReady(testHost);
         await testHost.clearSigningLog();
 
@@ -31,8 +31,7 @@ test.describe("@parity/product-sdk-signer — signRaw", () => {
             { timeout: 30_000 },
         );
 
-        const log = await testHost.getSigningLog();
-        expect(log).toHaveLength(1);
-        expect(log[0].type).toBe("raw");
+        // truapi 0.34 signs with a product's own account without asking the user.
+        expect(await testHost.getSigningLog()).toEqual([]);
     });
 });

@@ -18,11 +18,12 @@
  * option. Not modeled: the rest of the PAPI `chain` JSON-RPC surface behind
  * `getHostProvider()` — there's no chain-read fake, by design; the host owns RPC
  * selection — the `system` domain's `info`, and the
- * `chat` / `coinPayment` / `contacts` / `entropy` / `expandedCard` / `game` /
- * `locale` / `nftPurse` / `notifications` / `payment` / `permissions` / `pocket` /
- * `renderer` / `resourceAllocation` / `scanner` / `theme` / `worker` domains,
- * and `funding` / `fundingProvider`. A funding provider's worker is tested
- * against `createFakeFundingHost` instead, which models the funding core.
+ * `chat` / `coinPayment` / `contacts` / `entropy` / `expandedCard` /
+ * `funding` / `fundingProvider` / `game` / `locale` / `nftPurse` / `notifications` / `payment` / `permissions` / `pocket` /
+ * `renderer` / `resourceAllocation` / `scanner` / `theme` / `honour` domains, and
+ * signing's `createAndSubmitTransaction` / `submitTransaction` / `queryGroup` /
+ * `observeGroup` / `listGroups`. A funding provider's worker is tested against
+ * `createFakeFundingHost` instead, which models the funding core.
  * Touching an unmodeled domain throws a descriptive error
  * rather than failing with `undefined is not a function`.
  *
@@ -279,7 +280,7 @@ export function createFakeTruApiClient(options?: CreateFakeTruApiClientOptions):
             signVrf: () => okAsync({ preOutput: publicKey, proof: signature }),
             connectionStatusSubscribe: () => inertObservable(),
         },
-        signing: {
+        signing: notModeled("signing", {
             createTransaction: () => okAsync({ transaction: signature }),
             createTransactionWithLegacyAccount: () => okAsync({ transaction: signature }),
             signRaw: () => okAsync({ signature }),
@@ -288,7 +289,7 @@ export function createFakeTruApiClient(options?: CreateFakeTruApiClientOptions):
             signRawUnwatermarkedDeprecatedWithLegacyAccount: () => okAsync({ signature }),
             signPayload: () => okAsync({ signature }),
             signPayloadWithLegacyAccount: () => okAsync({ signature }),
-        },
+        }),
         statementStore: {
             subscribe: () => inertObservable(),
             createProof: () =>
@@ -343,7 +344,7 @@ export function createFakeTruApiClient(options?: CreateFakeTruApiClientOptions):
         resourceAllocation: notModeled("resourceAllocation"),
         scanner: notModeled("scanner"),
         theme: notModeled("theme"),
-        worker: notModeled("worker"),
+        honour: notModeled("honour"),
         // Served by `createFakeFundingHost`, which builds on this client.
         funding: notModeled("funding"),
         fundingProvider: notModeled("fundingProvider"),

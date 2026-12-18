@@ -1,7 +1,7 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 //
-// The DotNS walk through `createFakeContractRuntime`: the real ABI codec, no
+// The dotNS walk through `createFakeContractRuntime`: the real ABI codec, no
 // chain. The TLD is supplied so the walk starts at the protocol registry's
 // content resolver.
 import { STACK_GENESIS } from "@parity/product-sdk-descriptors/stacks";

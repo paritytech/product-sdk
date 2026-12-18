@@ -72,7 +72,7 @@ Or open a new Claude Code session and ask "build me a Polkadot app" — the `pro
 | `product-sdk-nfts` | Scarcity collections and item catalogues, the claims a player holds with the proof a mint spends, what a claim reveals through `previewClaim`, and verified artwork |
 | `product-sdk-pocket-cards` | Pocket cards: building a face, checking it, and drawing it from a worker |
 | `product-sdk-funding-provider` | A funding provider's worker: quotes, sessions, cancels, crediting, collecting, refunding, and testing resume after a crash |
-| `product-sdk-profile` | The avatar a person publishes under their DotNS name: reading it, loading it from Bulletin through the host, and the read-rewrite-prepare-submit-verify recipe to set or clear it |
+| `product-sdk-profile` | The avatar a person publishes under their dotNS name: reading it, loading it from Bulletin through the host, and the read-rewrite-prepare-submit-verify recipe to set or clear it |
 | `product-sdk-utilities` | Addresses, crypto, encoding, token formatting, logging |
 | `migrating-to-product-sdk` | Porting an existing codebase from legacy stacks |
 

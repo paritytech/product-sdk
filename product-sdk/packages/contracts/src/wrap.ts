@@ -29,7 +29,7 @@ import {
     ContractSignerMissingError,
     type ContractRevertInfo,
 } from "./errors.js";
-import type { ContractRuntime } from "./runtime.js";
+import type { ContractRuntime, ReviveDryRunResult } from "./runtime.js";
 import type {
     AbiEntry,
     Contract,
@@ -256,6 +256,21 @@ function decodeReturn(abi: AbiEntry[], methodName: string, returnData: Uint8Arra
 }
 
 /**
+ * The most deposit a call holds at any point while it runs, which is what
+ * `storage_deposit_limit` has to cover. `storage_deposit` is only the net
+ * charge once the call ends: a call that frees storage after charging for
+ * more ends below its peak, and a limit set to the net charge reverts it on
+ * chain although its dry-run passed.
+ */
+function peakStorageDeposit(dryRun: ReviveDryRunResult): bigint {
+    const net = dryRun.storage_deposit.type === "Charge" ? dryRun.storage_deposit.value : 0n;
+    // A runtime from before the field existed reports only the net charge.
+    const max: ReviveDryRunResult["max_storage_deposit"] | undefined = dryRun.max_storage_deposit;
+    const peak = max?.type === "Charge" ? max.value : 0n;
+    return peak > net ? peak : net;
+}
+
+/**
  * Shared pre-submit pipeline for `.tx()` and `.prepare()`:
  *
  *   1. Encode the calldata via viem.
@@ -305,10 +320,7 @@ async function buildReviveCall(
             return err(new ContractRevertedError(methodName, data, { reason, decoded }));
         }
         weightLimit = weightLimit ?? dryRun.weight_required;
-        if (storageDepositLimit === undefined) {
-            storageDepositLimit =
-                dryRun.storage_deposit.type === "Charge" ? dryRun.storage_deposit.value : 0n;
-        }
+        storageDepositLimit = storageDepositLimit ?? peakStorageDeposit(dryRun);
     }
 
     return ok(
@@ -1549,6 +1561,65 @@ if (import.meta.vitest) {
             expect(txArgs[2]?.weight_limit).toEqual({ ref_time: 123n, proof_size: 7n });
             expect(txArgs[2]?.storage_deposit_limit).toBe(99n);
         });
+
+        test.each([
+            {
+                name: "the peak when the call frees storage after charging for more",
+                storage_deposit: { type: "Charge" as const, value: 90n },
+                max_storage_deposit: { type: "Charge" as const, value: 99n },
+                expected: 99n,
+            },
+            {
+                name: "the peak when the call ends with a refund",
+                storage_deposit: { type: "Refund" as const, value: 5n },
+                max_storage_deposit: { type: "Charge" as const, value: 12n },
+                expected: 12n,
+            },
+            {
+                name: "the net charge when the runtime reports no peak",
+                storage_deposit: { type: "Charge" as const, value: 90n },
+                max_storage_deposit: undefined,
+                expected: 90n,
+            },
+        ])(
+            "sizes the storage deposit limit to $name",
+            async ({ storage_deposit, max_storage_deposit, expected }) => {
+                const txArgs: { storage_deposit_limit: unknown }[] = [];
+                const runtime: ContractRuntime = {
+                    api: {
+                        tx: {
+                            Revive: {
+                                call: (args: { storage_deposit_limit: unknown }) => {
+                                    txArgs.push(args);
+                                    return { decodedCall: { sentinel: true } };
+                                },
+                            },
+                        },
+                    } as unknown as ContractRuntime["api"],
+                    dryRunCall: async () =>
+                        ({
+                            weight_consumed: { ref_time: 0n, proof_size: 0n },
+                            weight_required: { ref_time: 123n, proof_size: 7n },
+                            storage_deposit,
+                            max_storage_deposit,
+                            gas_consumed: 0n,
+                            result: {
+                                success: true,
+                                value: { flags: 0, data: new Uint8Array(0) },
+                            },
+                        }) as Awaited<ReturnType<ContractRuntime["dryRunCall"]>>,
+                };
+                const wrapped = wrapContract(runtime, ADDRESS, abi, {});
+
+                await (
+                    wrapped as unknown as {
+                        increment: { prepare: (opts?: unknown) => Promise<unknown> };
+                    }
+                ).increment.prepare();
+
+                expect(txArgs[0]?.storage_deposit_limit).toBe(expected);
+            },
+        );
 
         test("does not require a signer; falls back to dev origin for the dry-run", async () => {
             let capturedOrigin: string | undefined;
