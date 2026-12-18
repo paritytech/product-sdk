@@ -6,7 +6,7 @@
             "wsUrl": "wss://paseo-asset-hub-next-rpc.polkadot.io",
             "metadata": "../../.papi/metadata/paseo_asset_hub.scale",
             "genesis": "0x4349b00e54897e21196fd331015fc5be0f14e118beb0375ed2bb1793737bb57a",
-            "codeHash": "0x5f62373e3c163a9393d3f6b9609b2a7f7b4f260aaa2666df41b9243623eaf30f"
+            "codeHash": "0xe2a9b37458e6b8e4ec57d9414c8042174e6e0c0fda6c332dd0e30bab389ef676"
         }
     }
 }
