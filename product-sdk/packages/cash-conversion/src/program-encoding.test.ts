@@ -31,7 +31,7 @@ import {
 } from "./funding-program.js";
 import { buildPsmBatch, dryRunPsmBatch, estimatePsmBatchFees } from "./psm-batch.js";
 import type { PsmRoute } from "./route.js";
-import { peopleUnder } from "./stack.fixture.js";
+import { connectedTo, peopleUnder } from "./stack.fixture.js";
 import { type StackDescriptor, conversionNetwork } from "./stack.js";
 
 const PASEO: StackDescriptor = {
@@ -43,7 +43,8 @@ const PASEO: StackDescriptor = {
     assets: [{ role: "payment", chain: "AssetHub", pallet: "Assets", id: 50000413 }],
     coinage: { chain: "People", instance: 0 },
 };
-const NETWORK = unwrapOk(await conversionNetwork(peopleUnder(), PASEO));
+const ASSET_HUB_GENESIS = PASEO.chains[1].genesisHash;
+const NETWORK = unwrapOk(await conversionNetwork(connectedTo(ASSET_HUB_GENESIS), PASEO));
 const USDT = assetHubLocal(1984);
 /** KSM as Polkadot Asset Hub keys it: a foreign asset, which no u32 id can name. */
 const KSM: Location = {
@@ -218,7 +219,8 @@ function chains(opts: { forwards?: VersionedXcm; lands?: bigint } = {}) {
             },
         },
     };
-    return { api: api as never, peopleApi: peopleApi as never, readings };
+    const chain = { assetHub: api as never, individuality: peopleApi as never };
+    return { chain, readings };
 }
 
 /** Every call made is one of `calls`, each was made, and each reads back as it was sent. */
@@ -292,11 +294,11 @@ describe("the reading", () => {
 
 describe.each(TRANSFERS)("what Asset Hub reads of a %s", (transfer) => {
     it("the pool tier fed with the native: the program, its fee reads and its dry run as the account", async () => {
-        const { api, readings } = chains();
+        const { chain, readings } = chains();
         unwrapOk(
             await estimateFundingProgramFees({
                 ...landing,
-                api,
+                chain,
                 nativeBalance: 50_000_000_000n,
                 minUnderlyingOut: 5_100_000n,
                 remoteFeesCash: 100_000n,
@@ -318,11 +320,11 @@ describe.each(TRANSFERS)("what Asset Hub reads of a %s", (transfer) => {
     ])(
         "the pool tier fed with %s: the same, its min_balance from its own pallet and the dispatch fee paid and priced in it",
         async (_, asset, minBalanceRead) => {
-            const { api, readings } = chains();
+            const { chain, readings } = chains();
             unwrapOk(
                 await estimateAssetProgramFees({
                     ...landing,
-                    api,
+                    chain,
                     asset,
                     depositAsset: 5_400_000n,
                     minNativeOut: 41_000_000_000n,
@@ -344,11 +346,11 @@ describe.each(TRANSFERS)("what Asset Hub reads of a %s", (transfer) => {
     );
 
     it("the direct tier: the underlying sent as it is", async () => {
-        const { api, readings } = chains();
+        const { chain, readings } = chains();
         unwrapOk(
             await estimateDirectProgramFees({
                 ...landing,
-                api,
+                chain,
                 depositUnderlying: 5_143_041n,
                 remoteFeesCash: 50_000n,
                 transfer,
@@ -366,11 +368,11 @@ describe.each(TRANSFERS)("what Asset Hub reads of a %s", (transfer) => {
     });
 
     it("the PSM tier: the mint and the execute inside batch_all, priced and dry-run as one call", async () => {
-        const { api, readings } = chains();
+        const { chain, readings } = chains();
         unwrapOk(
             await estimatePsmBatchFees({
                 ...landing,
-                api,
+                chain,
                 route: ROUTE,
                 depositExternal: 5_300_000n,
                 remoteFeesCash: 300_000n,
@@ -398,13 +400,14 @@ describe("the claimer a program names", () => {
     ])(
         "reads as sent when People's network is %s, a form Paseo's does not take",
         async (_, relayNetwork) => {
-            const network = unwrapOk(await conversionNetwork(peopleUnder(relayNetwork), PASEO));
-            const { api, readings } = chains();
+            const client = connectedTo(ASSET_HUB_GENESIS, peopleUnder(relayNetwork));
+            const network = unwrapOk(await conversionNetwork(client, PASEO));
+            const { chain, readings } = chains();
             unwrapOk(
                 await estimateFundingProgramFees({
                     ...landing,
                     network,
-                    api,
+                    chain,
                     nativeBalance: 50_000_000_000n,
                     minUnderlyingOut: 5_100_000n,
                     remoteFeesCash: 100_000n,
@@ -428,7 +431,7 @@ describe.each(TRANSFERS)("what People reads of a %s", (transfer) => {
     const landed = { landed: 5_050_000n, received: 2n * 5_100_000n };
 
     it("the program Asset Hub forwards, dry-run as Asset Hub after the execute's own dry run", async () => {
-        const { api, peopleApi, readings } = chains({ forwards, lands: landed.landed });
+        const { chain, readings } = chains({ forwards, lands: landed.landed });
         const execArgs = buildFundingProgram({
             network: NETWORK,
             beneficiaryHex: BENEFICIARY_HEX,
@@ -439,8 +442,7 @@ describe.each(TRANSFERS)("what People reads of a %s", (transfer) => {
             transfer,
         });
         const run = await dryRunFundingProgram({
-            api,
-            peopleApi,
+            chain,
             network: NETWORK,
             execArgs,
             from: ACCOUNT,
@@ -452,8 +454,8 @@ describe.each(TRANSFERS)("what People reads of a %s", (transfer) => {
     });
 
     it("the same after the PSM batch's dry run", async () => {
-        const { api, peopleApi, readings } = chains({ forwards, lands: landed.landed });
-        const batch = buildPsmBatch(api, {
+        const { chain, readings } = chains({ forwards, lands: landed.landed });
+        const batch = buildPsmBatch(chain, {
             route: ROUTE,
             network: NETWORK,
             externalIn: 5_125_629n,
@@ -464,8 +466,7 @@ describe.each(TRANSFERS)("what People reads of a %s", (transfer) => {
             transfer,
         });
         const run = await dryRunPsmBatch({
-            api,
-            peopleApi,
+            chain,
             network: NETWORK,
             batch,
             from: ACCOUNT,
@@ -483,9 +484,9 @@ describe.each(TRANSFERS)("what People reads of a %s", (transfer) => {
     });
 
     it("the stand-in the destination fee is measured with", async () => {
-        const { peopleApi, readings } = chains({ lands: 2n * 5_100_000n - 43n });
+        const { chain, readings } = chains({ lands: 2n * 5_100_000n - 43n });
         const fee = await estimateDestinationFeeCash({
-            peopleApi,
+            chain,
             network: NETWORK,
             beneficiaryHex: BENEFICIARY_HEX,
             amount: 5_100_000n,

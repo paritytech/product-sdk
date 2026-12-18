@@ -244,7 +244,7 @@ export async function readAssetFacts(
  * Fails for the native, which has no pallet-assets record, and for an asset the chain lacks.
  */
 export async function readMinBalance(
-    api: AssetHubAssetReads,
+    chain: { assetHub: AssetHubAssetReads },
     location: Location,
     { at = "best" }: ReadOptions = {},
 ): Promise<Result<bigint, CashConversionError>> {
@@ -252,7 +252,7 @@ export async function readMinBalance(
         return err(new CashConversionError("the native asset has no pallet-assets facts"));
     }
     try {
-        const details = await assetReads(api, location).asset({ at });
+        const details = await assetReads(chain.assetHub, location).asset({ at });
         if (details === undefined)
             return err(new CashConversionError("Asset Hub has no such asset"));
         return ok(details.min_balance);

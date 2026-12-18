@@ -681,8 +681,7 @@ export interface DryRunLanding {
  * error.
  */
 export function dryRunFundingProgram(args: {
-    api: AssetHubProgramApi;
-    peopleApi: PeopleProgramApi;
+    chain: { assetHub: AssetHubProgramApi; individuality: PeopleProgramApi };
     network: ConversionNetwork;
     execArgs: ExecuteArgs;
     /**
@@ -699,8 +698,9 @@ export function dryRunFundingProgram(args: {
     mustLand: bigint;
 }): Promise<Result<DryRunLanding, CashConversionError>> {
     return attempt(async () => {
-        const call = args.call ?? args.api.tx.PolkadotXcm.execute(args.execArgs).decodedCall;
-        const run = await args.api.apis.DryRunApi.dry_run_call(signedOrigin(args.from), call, 5);
+        const assetHub = args.chain.assetHub;
+        const call = args.call ?? assetHub.tx.PolkadotXcm.execute(args.execArgs).decodedCall;
+        const run = await assetHub.apis.DryRunApi.dry_run_call(signedOrigin(args.from), call, 5);
         if (!run.success) {
             const reason = (run.value as { type?: string }).type ?? "unknown";
             throw new CashConversionError(
@@ -723,7 +723,7 @@ export function dryRunFundingProgram(args: {
             throw new CashConversionError("not submitted: Asset Hub forwards nothing to People");
         }
         const landing = await dryRunOnPeople({
-            peopleApi: args.peopleApi,
+            peopleApi: args.chain.individuality,
             network: args.network,
             program: forwarded,
             beneficiaryHex: args.beneficiaryHex,
@@ -824,7 +824,7 @@ export async function priceDelivery(
  * the program's own fees.
  */
 export function estimateFundingProgramFees(args: {
-    api: AssetHubProgramApi;
+    chain: { assetHub: AssetHubProgramApi };
     network: ConversionNetwork;
     beneficiaryHex: string;
     /**
@@ -850,6 +850,7 @@ export function estimateFundingProgramFees(args: {
     dryRunFrom?: string;
 }): Promise<Result<FundingProgramFees, CashConversionError>> {
     const what = "funding program fee estimate";
+    const assetHub = args.chain.assetHub;
     return attempt(async () => {
         const probe = (payFeesNative: bigint, minUnderlyingOut: bigint, maxWeight?: Weight) =>
             buildFundingProgram({
@@ -866,7 +867,7 @@ export function estimateFundingProgramFees(args: {
         // Only the instruction list matters for the weight.
         const rough = probe(args.nativeBalance / 4n, args.minUnderlyingOut);
         const { maxWeight, localFee: localNative } = await weighAndPrice(
-            args.api,
+            assetHub,
             rough.message,
             NATIVE,
             what,
@@ -879,8 +880,8 @@ export function estimateFundingProgramFees(args: {
             (args.dryRunFrom === undefined
                 ? null
                 : await realForwardedProgram(
-                      args.api,
-                      args.api.tx.PolkadotXcm.execute(probe(args.nativeBalance / 4n, 1n))
+                      assetHub,
+                      assetHub.tx.PolkadotXcm.execute(probe(args.nativeBalance / 4n, 1n))
                           .decodedCall,
                       args.network,
                       args.dryRunFrom,
@@ -891,7 +892,7 @@ export function estimateFundingProgramFees(args: {
                 args.beneficiaryHex,
                 args.transfer,
             );
-        const deliveryNative = await priceDelivery(args.api, args.network, forwarded, NATIVE, what);
+        const deliveryNative = await priceDelivery(assetHub, args.network, forwarded, NATIVE, what);
         const payFeesNative = localNative + deliveryNative;
         if (payFeesNative >= args.nativeBalance) {
             throw new DepositBelowFeesError(
@@ -901,7 +902,7 @@ export function estimateFundingProgramFees(args: {
 
         // Price the dispatch against a call carrying the final amounts and the declared weight, so
         // the charge it predicts is the charge the submitted call pays.
-        const dispatchNative = await args.api.tx.PolkadotXcm.execute(
+        const dispatchNative = await assetHub.tx.PolkadotXcm.execute(
             probe(payFeesNative, args.minUnderlyingOut, maxWeight),
         ).getEstimatedFees(args.feePayer);
 
@@ -947,14 +948,14 @@ export interface AssetLegFees {
  * grows with its length.
  */
 export function priceDispatchFee(
-    api: AssetHubFeeQuotes,
+    chain: { assetHub: AssetHubFeeQuotes },
     tx: Pick<ProgramTx, "getEstimatedFees">,
     feePayer: CommonSignerTxCreator,
     asset: Location,
 ): Promise<Result<{ dispatchNative: bigint; dispatchExternal: bigint }, CashConversionError>> {
     return attempt(async () => {
         const dispatchNative = await tx.getEstimatedFees(feePayer, { asset });
-        const dispatchExternal = await priceNativeFeeIn(api, asset, dispatchNative);
+        const dispatchExternal = await priceNativeFeeIn(chain, asset, dispatchNative);
         if (!dispatchExternal.ok) throw dispatchExternal.error;
         return { dispatchNative, dispatchExternal: dispatchExternal.value };
     });
@@ -966,7 +967,7 @@ export async function minBalanceOf(
     asset: Location,
     what: string,
 ): Promise<bigint> {
-    const minBalance = await readMinBalance(api, asset);
+    const minBalance = await readMinBalance({ assetHub: api }, asset);
     if (!minBalance.ok) {
         throw new CashConversionError(`${what}: ${minBalance.error.message}`, {
             cause: minBalance.error,
@@ -981,7 +982,7 @@ export async function minBalanceOf(
  * `DepositBelowFeesError` when the deposit does not cover what is held back.
  */
 export function estimateAssetProgramFees(args: {
-    api: AssetHubProgramApi;
+    chain: { assetHub: AssetHubProgramApi };
     network: ConversionNetwork;
     /** The asset the account holds and pays with, which has a pool with the native. */
     asset: Location;
@@ -1014,8 +1015,9 @@ export function estimateAssetProgramFees(args: {
     dryRunFrom?: string;
 }): Promise<Result<AssetLegFees, CashConversionError>> {
     const what = "asset program fee estimate";
+    const assetHub = args.chain.assetHub;
     return attempt(async () => {
-        const minBalance = await minBalanceOf(args.api, args.asset, what);
+        const minBalance = await minBalanceOf(assetHub, args.asset, what);
         // The program carved from the deposit with the dispatch fee and the min_balance kept back.
         // Only the amounts' encoded lengths matter to the fees read off it, and the dry run below
         // needs floors the exchanges cannot miss.
@@ -1050,7 +1052,7 @@ export function estimateAssetProgramFees(args: {
         const noFloors = { native: 1n, cash: 1n };
         const rough = probe(args.depositAsset / 4n, 0n, noFloors, FUNDING_PROGRAM_MAX_WEIGHT);
         const { maxWeight, localFee: localExternal } = await weighAndPrice(
-            args.api,
+            assetHub,
             rough.message,
             args.asset,
             what,
@@ -1063,8 +1065,8 @@ export function estimateAssetProgramFees(args: {
             (args.dryRunFrom === undefined
                 ? null
                 : await realForwardedProgram(
-                      args.api,
-                      args.api.tx.PolkadotXcm.execute(
+                      assetHub,
+                      assetHub.tx.PolkadotXcm.execute(
                           probe(args.depositAsset / 4n, 0n, noFloors, maxWeight),
                       ).decodedCall,
                       args.network,
@@ -1077,7 +1079,7 @@ export function estimateAssetProgramFees(args: {
                 args.transfer,
             );
         const deliveryExternal = await priceDelivery(
-            args.api,
+            assetHub,
             args.network,
             forwarded,
             args.asset,
@@ -1089,8 +1091,8 @@ export function estimateAssetProgramFees(args: {
         // itself is not yet known to keep out of the probe; a few thousand units do not change a
         // compact encoding's length. The submit prices the program it sends once more.
         const dispatch = await priceDispatchFee(
-            args.api,
-            args.api.tx.PolkadotXcm.execute(
+            args.chain,
+            assetHub.tx.PolkadotXcm.execute(
                 probe(
                     localExternal + deliveryExternal,
                     0n,
@@ -1127,7 +1129,7 @@ export function estimateAssetProgramFees(args: {
  * `DepositBelowFeesError` when the deposit does not cover what is held back.
  */
 export function estimateDirectProgramFees(args: {
-    api: AssetHubProgramApi;
+    chain: { assetHub: AssetHubProgramApi };
     network: ConversionNetwork;
     beneficiaryHex: string;
     /**
@@ -1151,9 +1153,10 @@ export function estimateDirectProgramFees(args: {
     dryRunFrom?: string;
 }): Promise<Result<AssetLegFees, CashConversionError>> {
     const what = "direct program fee estimate";
+    const assetHub = args.chain.assetHub;
     return attempt(async () => {
         const underlying = args.network.cash.location;
-        const minBalance = await minBalanceOf(args.api, underlying, what);
+        const minBalance = await minBalanceOf(assetHub, underlying, what);
         // The program carved from the deposit with the dispatch fee and the min_balance kept back.
         // Only the amounts' encoded lengths matter to the fees read off it.
         const probe = (feeAllowance: bigint, dispatchUnderlying: bigint, maxWeight: Weight) => {
@@ -1178,7 +1181,7 @@ export function estimateDirectProgramFees(args: {
         // quarter of the deposit. The placeholder ceiling is never dispatched.
         const rough = probe(args.depositUnderlying / 4n, 0n, FUNDING_PROGRAM_MAX_WEIGHT);
         const { maxWeight, localFee: localExternal } = await weighAndPrice(
-            args.api,
+            assetHub,
             rough.message,
             underlying,
             what,
@@ -1190,8 +1193,8 @@ export function estimateDirectProgramFees(args: {
             (args.dryRunFrom === undefined
                 ? null
                 : await realForwardedProgram(
-                      args.api,
-                      args.api.tx.PolkadotXcm.execute(
+                      assetHub,
+                      assetHub.tx.PolkadotXcm.execute(
                           probe(args.depositUnderlying / 4n, 0n, maxWeight),
                       ).decodedCall,
                       args.network,
@@ -1204,7 +1207,7 @@ export function estimateDirectProgramFees(args: {
                 args.transfer,
             );
         const deliveryExternal = await priceDelivery(
-            args.api,
+            assetHub,
             args.network,
             forwarded,
             underlying,
@@ -1216,8 +1219,8 @@ export function estimateDirectProgramFees(args: {
         // itself is not yet known to keep out of the probe; a few thousand units do not change a
         // compact encoding's length. The submit prices the program it sends once more.
         const dispatch = await priceDispatchFee(
-            args.api,
-            args.api.tx.PolkadotXcm.execute(probe(localExternal + deliveryExternal, 0n, maxWeight)),
+            args.chain,
+            assetHub.tx.PolkadotXcm.execute(probe(localExternal + deliveryExternal, 0n, maxWeight)),
             args.feePayer,
             underlying,
         );
@@ -1249,7 +1252,7 @@ export function estimateDirectProgramFees(args: {
  * its fee logic actually makes. Fails when the dry run does not complete.
  */
 export function estimateDestinationFeeCash(args: {
-    peopleApi: PeopleProgramApi;
+    chain: { individuality: PeopleProgramApi };
     network: ConversionNetwork;
     beneficiaryHex: string;
     /**
@@ -1268,7 +1271,7 @@ export function estimateDestinationFeeCash(args: {
             args.transfer,
         );
         const run = await dryRunOnPeople({
-            peopleApi: args.peopleApi,
+            peopleApi: args.chain.individuality,
             network: args.network,
             program,
             beneficiaryHex: args.beneficiaryHex,
