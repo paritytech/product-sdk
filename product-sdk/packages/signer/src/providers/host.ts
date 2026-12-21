@@ -703,6 +703,7 @@ export class HostProvider implements SignerProvider {
     private async fetchAccounts(
         provider: AccountsProvider,
         isFinalAttempt: boolean,
+        requestName = true,
     ): Promise<Result<{ accounts: SignerAccount[]; signedOut: boolean }, SignerError>> {
         let signerAccounts: SignerAccount[];
         let signedOut = false;
@@ -711,7 +712,7 @@ export class HostProvider implements SignerProvider {
                 provider,
                 this.productAccount.dotNsIdentifier,
                 this.productAccount.derivationIndex ?? 0,
-                this.productAccount.requestName ?? true,
+                requestName && (this.productAccount.requestName ?? true),
             );
             if (!accountResult.ok) {
                 if (degradeOnAccountFailure(accountResult.error, isFinalAttempt)) {
@@ -735,7 +736,7 @@ export class HostProvider implements SignerProvider {
                 provider,
                 dotNsIdentifier,
                 0,
-                true,
+                requestName,
             );
             if (!accountResult.ok) {
                 if (!degradeOnAccountFailure(accountResult.error, isFinalAttempt)) {
@@ -833,7 +834,20 @@ export class HostProvider implements SignerProvider {
         if (!fetched.ok) return err(fetched.error);
         const signerAccounts = fetched.value.accounts;
 
-        // Step 4: Request ChainSubmit permission up-front.
+        // Step 4: Watch whether the user is signed in. The host reports a string
+        // union (`"Connected"` / `"Disconnected"`); match case-insensitively.
+        // Subscribed before step 5, whose prompt can stay open for as long as
+        // the user leaves it, so a sign-out or a new session meanwhile counts.
+        this.signedIn =
+            signerAccounts.length > 0 ? true : fetched.value.signedOut ? false : undefined;
+        this.accounts = signerAccounts;
+        this.statusSeen = false;
+        const sub = provider.subscribeAccountConnectionStatus((status) => {
+            this.handleSignInStatus(provider, String(status).toLowerCase() === "connected");
+        });
+        this.statusCleanup = typeof sub === "function" ? sub : () => sub.unsubscribe();
+
+        // Step 5: Request ChainSubmit permission up-front.
         //
         // The host gates signing on this permission — without it, the
         // production host rejects every sign request with `PermissionDenied`
@@ -866,20 +880,10 @@ export class HostProvider implements SignerProvider {
             }
         }
 
-        log.info("host connected", { accounts: signerAccounts.length });
+        log.info("host connected", { accounts: this.accounts.length });
 
-        // Step 5: Watch whether the user is signed in. The host reports a string
-        // union (`"Connected"` / `"Disconnected"`); match case-insensitively.
-        this.signedIn =
-            signerAccounts.length > 0 ? true : fetched.value.signedOut ? false : undefined;
-        this.accounts = signerAccounts;
-        this.statusSeen = false;
-        const sub = provider.subscribeAccountConnectionStatus((status) => {
-            this.handleSignInStatus(provider, String(status).toLowerCase() === "connected");
-        });
-        this.statusCleanup = typeof sub === "function" ? sub : () => sub.unsubscribe();
-
-        return ok(signerAccounts);
+        // A sign-out during step 4 cleared the accounts.
+        return ok(this.accounts);
     }
 
     /**
@@ -893,8 +897,8 @@ export class HostProvider implements SignerProvider {
      *
      * The host also sends `Connected` again, with no sign-out between, when it
      * replaces the session with another user's or updates the session's info.
-     * Both fetch the accounts again, and the listeners hear of them only when
-     * they changed.
+     * Both fetch the account again, without the name, and the listeners hear
+     * of it only when its address changed.
      */
     private handleSignInStatus(provider: AccountsProvider, signedIn: boolean): void {
         const known = this.signedIn;
@@ -907,7 +911,8 @@ export class HostProvider implements SignerProvider {
             if (signedIn && !first) {
                 log.debug("host session replaced or updated; fetching accounts");
                 this.signInFetch?.abort();
-                void this.fetchAccountsAfterSignIn(provider);
+                // With no account yet, as while a sign-in still fetches, this is a sign-in.
+                void this.fetchAccountsAfterSignIn(provider, this.accounts.length > 0);
             }
             return;
         }
@@ -919,7 +924,7 @@ export class HostProvider implements SignerProvider {
         }
         if (signedIn) {
             log.info("signed in to the host; fetching accounts");
-            void this.fetchAccountsAfterSignIn(provider);
+            void this.fetchAccountsAfterSignIn(provider, false);
         } else {
             log.info("signed out of the host; clearing accounts");
             this.accounts = [];
@@ -930,14 +935,22 @@ export class HostProvider implements SignerProvider {
     /**
      * Fetch the accounts after a sign-in or a new session, with the same retries
      * as `connect()` (a session the host is still setting up refuses as signed
-     * out at first), and pass them to the account listeners if they differ from
-     * the last ones, unless a sign-out or `disconnect()` came first.
+     * out at first), and pass them to the account listeners unless a sign-out or
+     * `disconnect()` came first.
+     *
+     * For a new session (`session`), the first fetch skips the name, which can
+     * prompt the user, and the listeners hear of nothing unless the addresses
+     * changed: then the name is fetched once, and a session with no account
+     * clears the previous user's.
      */
-    private async fetchAccountsAfterSignIn(provider: AccountsProvider): Promise<void> {
+    private async fetchAccountsAfterSignIn(
+        provider: AccountsProvider,
+        session: boolean,
+    ): Promise<void> {
         const controller = new AbortController();
         this.signInFetch = controller;
         const result = await withRetry(
-            (attempt) => this.fetchAccounts(provider, attempt >= this.maxRetries - 1),
+            (attempt) => this.fetchAccounts(provider, attempt >= this.maxRetries - 1, !session),
             {
                 maxAttempts: this.maxRetries,
                 initialDelay: this.retryDelay,
@@ -945,15 +958,32 @@ export class HostProvider implements SignerProvider {
             },
         );
         if (controller.signal.aborted) return;
-        this.signInFetch = null;
         if (!result.ok) {
+            this.signInFetch = null;
             log.warn("could not fetch accounts after signing in", {
                 error: result.error.message,
             });
             return;
         }
-        const accounts = result.value.accounts;
-        if (accounts.length === 0 || sameAccounts(accounts, this.accounts)) return;
+        let accounts = result.value.accounts;
+        if (session) {
+            if (sameAddresses(accounts, this.accounts)) {
+                this.signInFetch = null;
+                return;
+            }
+            if (accounts.length > 0) {
+                const named = await this.fetchAccounts(provider, true);
+                if (controller.signal.aborted) return;
+                if (named.ok && sameAddresses(named.value.accounts, accounts)) {
+                    accounts = named.value.accounts;
+                }
+            }
+            log.info("host session replaced; switching accounts", { accounts: accounts.length });
+        } else if (accounts.length === 0) {
+            this.signInFetch = null;
+            return;
+        }
+        this.signInFetch = null;
         this.accounts = accounts;
         for (const listener of this.accountListeners) listener(accounts);
     }
@@ -1002,12 +1032,9 @@ export class HostProvider implements SignerProvider {
     }
 }
 
-/** Whether two account lists have the same addresses and names, in order. */
-function sameAccounts(a: readonly SignerAccount[], b: readonly SignerAccount[]): boolean {
-    return (
-        a.length === b.length &&
-        a.every((account, i) => account.address === b[i]?.address && account.name === b[i]?.name)
-    );
+/** Whether two account lists have the same addresses, in order. */
+function sameAddresses(a: readonly SignerAccount[], b: readonly SignerAccount[]): boolean {
+    return a.length === b.length && a.every((account, i) => account.address === b[i]?.address);
 }
 
 /**
@@ -1624,7 +1651,7 @@ if (import.meta.vitest) {
             // (`defaultRequestChainSubmitPermission`) calls host's real
             // `requestPermission`, which returns `err` outside a container. The
             // adapter unwraps that and throws; the connect step catches it
-            // (warn, non-fatal — see Step 4) so `connect()` still resolves.
+            // (warn, non-fatal — see Step 5) so `connect()` still resolves.
             const productPubkey = new Uint8Array(32).fill(0x55);
             const mockProvider = createMockProvider({
                 accounts: [{ publicKey: productPubkey, name: undefined }],

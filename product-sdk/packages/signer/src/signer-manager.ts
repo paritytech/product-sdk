@@ -645,9 +645,9 @@ export class SignerManager {
 
     /**
      * Apply an account list the provider reports. The selection is kept if its
-     * account is still listed, and cleared otherwise. A list that shares no
-     * account with the manager's (a sign-in, or the host replacing the session
-     * with another user's) is selected as on connect, and fires `onConnect`,
+     * account is still listed, and cleared otherwise. A list that arrives while
+     * the manager has none (a sign-in), or a host's list that shares no account
+     * with the manager's (another user's session), is selected as on connect, and fires `onConnect`,
      * which aborts the previous user's. An empty list (a sign-out) aborts a
      * running `onConnect`.
      */
@@ -655,10 +655,13 @@ export class SignerManager {
         const previous = this.state.accounts;
         let selectedAccount =
             accounts.find((a) => a.address === this.state.selectedAccount?.address) ?? null;
-        const signedIn =
-            this.state.status === "connected" &&
-            accounts.length > 0 &&
-            !accounts.some((a) => previous.some((p) => p.address === a.address));
+        // Only a host provider reports another user's accounts in place of the
+        // previous ones; another provider's new list keeps the old behaviour.
+        const replaced =
+            previous.length === 0 ||
+            (this.provider?.type === "host" &&
+                !accounts.some((a) => previous.some((p) => p.address === a.address)));
+        const signedIn = this.state.status === "connected" && accounts.length > 0 && replaced;
         if (signedIn) selectedAccount = resolveSelectedAccount(accounts, null);
         if (accounts.length === 0) this.cancelOnConnect();
 

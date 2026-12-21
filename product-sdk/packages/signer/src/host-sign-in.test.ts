@@ -22,8 +22,17 @@ function hostSession(initial: HostStatus = "Connected") {
     let subscriptions = 0;
     let accountRequests = 0;
     let accountFill = 0xa2;
+    let nameRequests = 0;
 
     const provider = {
+        getUserId: () => {
+            nameRequests++;
+            const fill = accountFill;
+            return {
+                match: async (onOk: (v: unknown) => unknown) =>
+                    onOk({ primaryUsername: `user-${fill.toString(16)}` }),
+            };
+        },
         getProductAccount: () => {
             accountRequests++;
             const signedIn = status === "Connected" && !refuseWhileSignedIn;
@@ -88,15 +97,21 @@ function hostSession(initial: HostStatus = "Connected") {
         get accountRequests() {
             return accountRequests;
         },
+        get nameRequests() {
+            return nameRequests;
+        },
     };
 }
 
-function hostProvider(session: ReturnType<typeof hostSession>) {
+function hostProvider(
+    session: ReturnType<typeof hostSession>,
+    options: { requestName?: boolean } = {},
+) {
     return new HostProvider({
         maxRetries: 1,
         loadAccountsProvider: session.load,
         requestChainSubmitPermission: false,
-        productAccount: { dotNsIdentifier: "myapp.dot", requestName: false },
+        productAccount: { dotNsIdentifier: "myapp.dot", requestName: options.requestName ?? false },
     });
 }
 
@@ -210,6 +225,89 @@ describe("HostProvider sign-in status", () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(accounts).toHaveLength(1);
         expect(accounts[0]?.[0]?.publicKey).toEqual(new Uint8Array(32).fill(0xc3));
+    });
+
+    test("a session replaced by a user with no product account clears the accounts", async () => {
+        const session = hostSession();
+        const { statuses, accounts } = await connected(session);
+        session.refuseAccount();
+        session.switchUser(0xc3);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(statuses).toEqual([]);
+        expect(accounts).toEqual([[]]);
+    });
+
+    test("a session replaced while connect() asks for ChainSubmit is reported", async () => {
+        const session = hostSession();
+        let grant = (_granted: boolean) => {};
+        const provider = new HostProvider({
+            maxRetries: 1,
+            loadAccountsProvider: session.load,
+            requestChainSubmitPermissionFn: () =>
+                new Promise<boolean>((resolve) => {
+                    grant = resolve;
+                }),
+            productAccount: { dotNsIdentifier: "myapp.dot", requestName: false },
+        });
+        const connecting = provider.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        session.switchUser(0xc3);
+        await vi.advanceTimersByTimeAsync(0);
+        grant(true);
+        const result = await connecting;
+        expect(result.ok && result.value[0]?.publicKey).toEqual(new Uint8Array(32).fill(0xc3));
+    });
+
+    test("a sign-out while connect() asks for ChainSubmit resolves with no accounts", async () => {
+        const session = hostSession();
+        let grant = (_granted: boolean) => {};
+        const provider = new HostProvider({
+            maxRetries: 1,
+            loadAccountsProvider: session.load,
+            requestChainSubmitPermissionFn: () =>
+                new Promise<boolean>((resolve) => {
+                    grant = resolve;
+                }),
+            productAccount: { dotNsIdentifier: "myapp.dot", requestName: false },
+        });
+        const connecting = provider.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        session.signOut();
+        grant(true);
+        const result = await connecting;
+        expect(result.ok && result.value).toEqual([]);
+    });
+
+    test("a new session asks for the name only when the account changed", async () => {
+        const session = hostSession();
+        const provider = hostProvider(session, { requestName: true });
+        const accounts: SignerAccount[][] = [];
+        provider.onAccountsChange((a) => accounts.push(a));
+        const result = await provider.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(result.ok && result.value[0]?.name).toBe("user-a2");
+        expect(session.nameRequests).toBe(1);
+
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(session.nameRequests).toBe(1);
+        expect(accounts).toEqual([]);
+
+        session.switchUser(0xc3);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(session.nameRequests).toBe(2);
+        expect(accounts.map((a) => a[0]?.name)).toEqual(["user-c3"]);
+    });
+
+    test("a second Connected while the fetch is in flight reports only the last session", async () => {
+        const session = hostSession();
+        const { accounts } = await connected(session);
+        session.delayAccount(20);
+        session.switchUser(0xc3);
+        await vi.advanceTimersByTimeAsync(5);
+        session.switchUser(0xd4);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(accounts.map((a) => a[0]?.publicKey[0])).toEqual([0xd4]);
     });
 
     test("a Connected for the same user's session fetches again and reports nothing", async () => {
@@ -327,6 +425,18 @@ describe("SignerManager over a host the user signs out of", () => {
         await vi.advanceTimersByTimeAsync(60_000);
         expect(signer.getState().accounts).toHaveLength(1);
         expect(session.accountRequests).toBe(2);
+        signer.destroy();
+    });
+
+    test("a session replaced by a user with no product account clears the selection", async () => {
+        const session = hostSession();
+        const signer = manager(session);
+        await signer.connect("host");
+        await vi.advanceTimersByTimeAsync(0);
+        session.refuseAccount();
+        session.switchUser(0xc3);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(signer.getState()).toMatchObject({ accounts: [], selectedAccount: null });
         signer.destroy();
     });
 
