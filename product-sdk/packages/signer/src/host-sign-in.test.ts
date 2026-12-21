@@ -21,17 +21,19 @@ function hostSession(initial: HostStatus = "Connected") {
     const watchers = new Set<(status: HostStatus) => void>();
     let subscriptions = 0;
     let accountRequests = 0;
+    let accountFill = 0xa2;
 
     const provider = {
         getProductAccount: () => {
             accountRequests++;
             const signedIn = status === "Connected" && !refuseWhileSignedIn;
             const delay = accountDelayMs;
+            const fill = accountFill;
             return {
                 match: async (onOk: (v: unknown) => unknown, onErr: (e: unknown) => unknown) => {
                     if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
                     return signedIn
-                        ? onOk({ publicKey: new Uint8Array(32).fill(0xa2) })
+                        ? onOk({ publicKey: new Uint8Array(32).fill(fill) })
                         : onErr({
                               tag: "Domain",
                               value: { tag: "V1", value: { tag: "NotConnected" } },
@@ -60,6 +62,14 @@ function hostSession(initial: HostStatus = "Connected") {
         load: () => Promise.resolve(provider as unknown as AccountsProvider),
         signOut: () => set("Disconnected"),
         signIn: () => set("Connected"),
+        /**
+         * Replace the session with another user's, with no sign-out between: the
+         * host sends `Connected` again, and the product account is the new user's.
+         */
+        switchUser: (fill: number) => {
+            accountFill = fill;
+            set("Connected");
+        },
         /** Sign in or out without telling anyone, as before a subscription exists. */
         setSilently: (next: HostStatus) => {
             status = next;
@@ -140,7 +150,8 @@ describe("HostProvider sign-in status", () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(statuses).toEqual(["disconnected", "connected"]);
         expect(accounts.map((a) => a.length)).toEqual([0, 1]);
-        expect(session.accountRequests).toBe(2);
+        // The second Connected could be a new session, so it fetches again.
+        expect(session.accountRequests).toBe(3);
         expect(session.subscriptions).toBe(1);
     });
 
@@ -192,6 +203,25 @@ describe("HostProvider sign-in status", () => {
         expect(session.accountRequests).toBe(2);
         expect(accounts).toEqual([[], []]);
     });
+    test("a session replaced by another user's fetches the new user's account", async () => {
+        const session = hostSession();
+        const { accounts } = await connected(session);
+        session.switchUser(0xc3);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(accounts).toHaveLength(1);
+        expect(accounts[0]?.[0]?.publicKey).toEqual(new Uint8Array(32).fill(0xc3));
+    });
+
+    test("a Connected for the same user's session fetches again and reports nothing", async () => {
+        const session = hostSession();
+        const { statuses, accounts } = await connected(session);
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(session.accountRequests).toBe(2);
+        expect(statuses).toEqual([]);
+        expect(accounts).toEqual([]);
+    });
+
     test("a sign-out between the account fetch and the first status still clears the accounts", async () => {
         const session = hostSession();
         const provider = hostProvider(session);
@@ -257,6 +287,31 @@ describe("SignerManager over a host the user signs out of", () => {
         expect(session.accountRequests).toBe(2);
         expect(session.subscriptions).toBe(1);
         expect(onConnect).toHaveBeenCalledTimes(2);
+        signer.destroy();
+    });
+
+    test("a session replaced by another user's selects the new user's account and fires onConnect", async () => {
+        const session = hostSession();
+        const signals: AbortSignal[] = [];
+        const onConnect = vi.fn((_account: SignerAccount, ctx: { signal: AbortSignal }) => {
+            signals.push(ctx.signal);
+            return new Promise<void>(() => {});
+        });
+        const signer = new SignerManager({
+            createProvider: () => hostProvider(session),
+            persistence: null,
+            onConnect,
+        });
+        await signer.connect("host");
+        await vi.advanceTimersByTimeAsync(0);
+        session.switchUser(0xc3);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(signer.getState().accounts.map((a) => a.publicKey)).toEqual([
+            new Uint8Array(32).fill(0xc3),
+        ]);
+        expect(signer.getState().selectedAccount?.publicKey).toEqual(new Uint8Array(32).fill(0xc3));
+        expect(onConnect).toHaveBeenCalledTimes(2);
+        expect(signals[0]?.aborted).toBe(true);
         signer.destroy();
     });
 

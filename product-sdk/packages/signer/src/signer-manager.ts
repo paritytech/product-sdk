@@ -645,15 +645,20 @@ export class SignerManager {
 
     /**
      * Apply an account list the provider reports. The selection is kept if its
-     * account is still listed, and cleared otherwise. A list that arrives while
-     * the manager has none (a sign-in) is selected as on connect, and fires
-     * `onConnect`. An empty list (a sign-out) aborts a running `onConnect`.
+     * account is still listed, and cleared otherwise. A list that shares no
+     * account with the manager's (a sign-in, or the host replacing the session
+     * with another user's) is selected as on connect, and fires `onConnect`,
+     * which aborts the previous user's. An empty list (a sign-out) aborts a
+     * running `onConnect`.
      */
     private handleProviderAccounts(accounts: SignerAccount[]): void {
-        const hadNone = this.state.accounts.length === 0;
+        const previous = this.state.accounts;
         let selectedAccount =
             accounts.find((a) => a.address === this.state.selectedAccount?.address) ?? null;
-        const signedIn = selectedAccount === null && hadNone && this.state.status === "connected";
+        const signedIn =
+            this.state.status === "connected" &&
+            accounts.length > 0 &&
+            !accounts.some((a) => previous.some((p) => p.address === a.address));
         if (signedIn) selectedAccount = resolveSelectedAccount(accounts, null);
         if (accounts.length === 0) this.cancelOnConnect();
 

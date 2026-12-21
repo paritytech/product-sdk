@@ -285,8 +285,12 @@ export class HostProvider implements SignerProvider {
      * status sets it.
      */
     private signedIn: boolean | undefined = undefined;
-    /** Aborts the account fetch a sign-in started. */
+    /** Aborts the account fetch a sign-in or a new session started. */
     private signInFetch: AbortController | null = null;
+    /** The accounts last reported, from `connect()` or a listener. */
+    private accounts: SignerAccount[] = [];
+    /** Whether the host has sent its first status, which repeats what `connect()` saw. */
+    private statusSeen = false;
 
     constructor(options?: HostProviderOptions) {
         this.ss58Prefix = options?.ss58Prefix ?? 42;
@@ -329,6 +333,8 @@ export class HostProvider implements SignerProvider {
         }
         this.accountsProvider = null;
         this.signedIn = undefined;
+        this.accounts = [];
+        this.statusSeen = false;
         this.signInFetch?.abort();
         this.signInFetch = null;
         this.statusListeners.clear();
@@ -866,6 +872,8 @@ export class HostProvider implements SignerProvider {
         // union (`"Connected"` / `"Disconnected"`); match case-insensitively.
         this.signedIn =
             signerAccounts.length > 0 ? true : fetched.value.signedOut ? false : undefined;
+        this.accounts = signerAccounts;
+        this.statusSeen = false;
         const sub = provider.subscribeAccountConnectionStatus((status) => {
             this.handleSignInStatus(provider, String(status).toLowerCase() === "connected");
         });
@@ -882,12 +890,27 @@ export class HostProvider implements SignerProvider {
      * this provider. Neither is a lost connection: a caller that connected again
      * on a sign-out would connect while signed out, get no accounts, and be told
      * it is signed out again, for as long as the user stays signed out.
+     *
+     * The host also sends `Connected` again, with no sign-out between, when it
+     * replaces the session with another user's or updates the session's info.
+     * Both fetch the accounts again, and the listeners hear of them only when
+     * they changed.
      */
     private handleSignInStatus(provider: AccountsProvider, signedIn: boolean): void {
         const known = this.signedIn;
+        const first = !this.statusSeen;
+        this.statusSeen = true;
         this.signedIn = signedIn;
         log.debug("host sign-in status", { signedIn });
-        if (known === undefined || known === signedIn) return;
+        if (known === undefined) return;
+        if (known === signedIn) {
+            if (signedIn && !first) {
+                log.debug("host session replaced or updated; fetching accounts");
+                this.signInFetch?.abort();
+                void this.fetchAccountsAfterSignIn(provider);
+            }
+            return;
+        }
 
         this.signInFetch?.abort();
         this.signInFetch = null;
@@ -899,15 +922,16 @@ export class HostProvider implements SignerProvider {
             void this.fetchAccountsAfterSignIn(provider);
         } else {
             log.info("signed out of the host; clearing accounts");
+            this.accounts = [];
             for (const listener of this.accountListeners) listener([]);
         }
     }
 
     /**
-     * Fetch the accounts after a sign-in, with the same retries as `connect()`
-     * (a session the host is still setting up refuses as signed out at first),
-     * and pass them to the account listeners unless a sign-out or `disconnect()`
-     * came first.
+     * Fetch the accounts after a sign-in or a new session, with the same retries
+     * as `connect()` (a session the host is still setting up refuses as signed
+     * out at first), and pass them to the account listeners if they differ from
+     * the last ones, unless a sign-out or `disconnect()` came first.
      */
     private async fetchAccountsAfterSignIn(provider: AccountsProvider): Promise<void> {
         const controller = new AbortController();
@@ -928,8 +952,10 @@ export class HostProvider implements SignerProvider {
             });
             return;
         }
-        if (result.value.accounts.length === 0) return;
-        for (const listener of this.accountListeners) listener(result.value.accounts);
+        const accounts = result.value.accounts;
+        if (accounts.length === 0 || sameAccounts(accounts, this.accounts)) return;
+        this.accounts = accounts;
+        for (const listener of this.accountListeners) listener(accounts);
     }
 
     private async fetchProductSignerAccount(
@@ -974,6 +1000,14 @@ export class HostProvider implements SignerProvider {
         const account = accountResult.value;
         return ok({ ...account, name: account.name ?? primaryUsername });
     }
+}
+
+/** Whether two account lists have the same addresses and names, in order. */
+function sameAccounts(a: readonly SignerAccount[], b: readonly SignerAccount[]): boolean {
+    return (
+        a.length === b.length &&
+        a.every((account, i) => account.address === b[i]?.address && account.name === b[i]?.name)
+    );
 }
 
 /**
