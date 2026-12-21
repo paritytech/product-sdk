@@ -78,6 +78,11 @@ for an amount: a quote does.
 `priceNativeFeeIn(chain, location, fee)` gives what a native fee costs in an asset when the
 transaction pays it in that asset, the pool's own fee included.
 
+`quoteExactIn(chain, give, get, amountIn)` gives what an amount buys through the pair's pool, and
+`quoteExactOut(chain, give, get, amountOut)` what buys an amount, the pool's fee counted in both.
+When the pool gives no price, `quoteExactIn` returns `null`, and `quoteExactOut` and
+`priceNativeFeeIn` fail with `NoPoolPriceError`.
+
 ## Routes
 
 A route is the tier that converts an asset. The PSM mints CASH against an asset it approves, one
@@ -161,6 +166,13 @@ trap: `sent` is the CASH the program sent and `span` how far from it to look, ea
 People may have charged a fee before the failure. Each call reads People's whole
 `PolkadotXcm.AssetTraps` map, which holds every unclaimed trap on the chain.
 
+## A deposit on Asset Hub
+
+`readDeposit(chain, location, address)` reads what an account holds of an asset on Asset Hub: the
+native's free balance, or the holding in pallet-assets or pallet-foreign-assets, `0n` when
+nothing. All of it reads as the deposit, so the account is one that holds nothing of the asset but
+what it was sent to convert.
+
 ## Balances on People
 
 `peopleNativeBalance(chain, address)` reads an account's free native balance, and
@@ -168,9 +180,9 @@ People may have charged a fee before the failure. Each call reads People's whole
 
 ## Reads answer from the best block
 
-`readAssetFacts`, `priceNativeFeeIn`, `chooseRoute`, `readRedeemCapacity`, `mintingOpen` and the
-two balance reads take `{ at }` as their last argument, as papi does: `"finalized"` or a block
-hash reads another block.
+`readAssetFacts`, `priceNativeFeeIn`, the two pool quotes, `readDeposit`, `chooseRoute`,
+`readRedeemCapacity`, `mintingOpen` and the two balance reads on People take `{ at }` as their
+last argument, as papi does: `"finalized"` or a block hash reads another block.
 
 ## Errors
 
@@ -182,8 +194,9 @@ and throw on input they cannot read, such as an asset id that is not a whole num
 | --- | --- |
 | `StackDescriptorError` | `conversionNetwork`: no known stack has the connected Asset Hub, the descriptor is of another Asset Hub, or the stack does not have exactly one Asset Hub chain and one People chain with parachain ids, a single payment asset in Asset Hub's pallet-assets, and Coinage on People |
 | `NoCashTransferError` | `chooseCashTransfer`: the runtimes trust neither a teleport nor a reserve transfer of CASH |
+| `NoPoolPriceError` | `quoteExactOut`, `priceNativeFeeIn`, and a fee estimator pricing its dispatch fee in an asset: the pair has no pool, or its pool holds too little for the amount |
 | `DepositBelowFeesError` | A fee estimator: the deposit does not cover what the program keeps back for its own fees |
 | `ProgramRejectedError` | A dry run: Asset Hub rejects the call. Its `dispatchError` is the chain's own |
-| `CashConversionError` | Any other failure: a chain read that did not answer, kept as its `cause`, a People that names no network, a saved route `recordedRoute` refuses, or a program a dry run refuses. The base class of the four above |
+| `CashConversionError` | Any other failure: a chain read that did not answer, kept as its `cause`, a People that names no network, a saved route `recordedRoute` refuses, or a program a dry run refuses. The base class of the five above |
 
-All five pass `isSdkError` from `@parity/product-sdk-errors`.
+All six pass `isSdkError` from `@parity/product-sdk-errors`.

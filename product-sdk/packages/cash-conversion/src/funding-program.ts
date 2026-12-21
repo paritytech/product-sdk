@@ -69,6 +69,7 @@ import { describeDispatchError } from "./dispatch-error.js";
 import {
     CashConversionError,
     DepositBelowFeesError,
+    NoPoolPriceError,
     ProgramRejectedError,
     attempt,
 } from "./errors.js";
@@ -200,6 +201,27 @@ export const FEE_MARGIN_BPS = 1_000n;
 /** `fee` plus FEE_MARGIN_BPS of it, rounded up, so a one-unit fee still gains a unit. */
 export function withFeeMargin(fee: bigint): bigint {
     return fee + (fee * FEE_MARGIN_BPS + 9_999n) / 10_000n;
+}
+
+/**
+ * What a deposit leaves to convert once the dispatch fee is charged and `heldBack` stays out of
+ * the conversion: an asset's min_balance, which keeps the account alive, with the allowance for
+ * the program's own fees. Throws `DepositBelowFeesError`, named by `what`, when that is nothing.
+ */
+export function convertibleOf(args: {
+    what: string;
+    deposit: bigint;
+    dispatchFee: bigint;
+    heldBack: bigint;
+}): bigint {
+    const convertible = args.deposit - args.dispatchFee - args.heldBack;
+    if (convertible <= 0n) {
+        const dispatch = args.dispatchFee === 0n ? "" : `the dispatch fee ${args.dispatchFee} and `;
+        throw new DepositBelowFeesError(
+            `${args.what}: ${args.deposit} does not cover ${dispatch}the ${args.heldBack} held back for fees`,
+        );
+    }
+    return convertible;
 }
 
 type Fungible = { id: Location; fun: { type: "Fungible"; value: bigint } };
@@ -961,6 +983,15 @@ export function priceDispatchFee(
     });
 }
 
+/**
+ * A failed `priceDispatchFee` as an estimator reports it: named by `what`, and still a
+ * `NoPoolPriceError` when the pool gave no price, so a caller can tell that from a failed read.
+ */
+export function unpricedDispatch(what: string, error: CashConversionError): CashConversionError {
+    const Reported = error instanceof NoPoolPriceError ? NoPoolPriceError : CashConversionError;
+    return new Reported(`${what}: ${error.message}`, { cause: error });
+}
+
 /** The min_balance of `asset`, as the fee estimators need it, or the error that stops them. */
 export async function minBalanceOf(
     api: AssetHubAssetReads,
@@ -978,7 +1009,8 @@ export async function minBalanceOf(
 
 /**
  * Every cost of the asset-fed pool tier's program, measured against the program itself: all in the
- * asset, the dispatch in the native as well. Fails when the runtime declines a read, and with
+ * asset, the dispatch in the native as well. Fails when the runtime declines a read, with
+ * `NoPoolPriceError` when no pool prices the dispatch fee in the asset, and with
  * `DepositBelowFeesError` when the deposit does not cover what is held back.
  */
 export function estimateAssetProgramFees(args: {
@@ -1018,24 +1050,24 @@ export function estimateAssetProgramFees(args: {
     const assetHub = args.chain.assetHub;
     return attempt(async () => {
         const minBalance = await minBalanceOf(assetHub, args.asset, what);
-        // The program carved from the deposit with the dispatch fee and the min_balance kept back.
-        // Only the amounts' encoded lengths matter to the fees read off it, and the dry run below
-        // needs floors the exchanges cannot miss.
+        // The program carved from the deposit with the allowance and the min_balance kept back,
+        // and no dispatch fee, which is priced on this program below. Only the amounts' encoded
+        // lengths matter to the fees read off it, and the dry run below needs floors the exchanges
+        // cannot miss.
         const probe = (
             feeAllowance: bigint,
-            dispatchAsset: bigint,
             floors: { native: bigint; cash: bigint },
             maxWeight: Weight,
         ) => {
-            const withdraw = args.depositAsset - dispatchAsset - minBalance;
-            if (withdraw <= feeAllowance) {
-                throw new DepositBelowFeesError(
-                    `${what}: ${args.depositAsset} of the asset does not cover the ${minBalance + feeAllowance} held back for fees`,
-                );
-            }
+            const spend = convertibleOf({
+                what,
+                deposit: args.depositAsset,
+                dispatchFee: 0n,
+                heldBack: minBalance + feeAllowance,
+            });
             return buildAssetFundingProgram({
                 asset: args.asset,
-                withdrawAsset: withdraw,
+                withdrawAsset: spend + feeAllowance,
                 payFeesAsset: feeAllowance,
                 minNativeOut: floors.native,
                 minUnderlyingOut: floors.cash,
@@ -1050,7 +1082,7 @@ export function estimateAssetProgramFees(args: {
         // Only the instruction list matters for the weight, and an allowance that clears, so a
         // quarter of the deposit. The placeholder ceiling is never dispatched.
         const noFloors = { native: 1n, cash: 1n };
-        const rough = probe(args.depositAsset / 4n, 0n, noFloors, FUNDING_PROGRAM_MAX_WEIGHT);
+        const rough = probe(args.depositAsset / 4n, noFloors, FUNDING_PROGRAM_MAX_WEIGHT);
         const { maxWeight, localFee: localExternal } = await weighAndPrice(
             assetHub,
             rough.message,
@@ -1067,7 +1099,7 @@ export function estimateAssetProgramFees(args: {
                 : await realForwardedProgram(
                       assetHub,
                       assetHub.tx.PolkadotXcm.execute(
-                          probe(args.depositAsset / 4n, 0n, noFloors, maxWeight),
+                          probe(args.depositAsset / 4n, noFloors, maxWeight),
                       ).decodedCall,
                       args.network,
                       args.dryRunFrom,
@@ -1095,7 +1127,6 @@ export function estimateAssetProgramFees(args: {
             assetHub.tx.PolkadotXcm.execute(
                 probe(
                     localExternal + deliveryExternal,
-                    0n,
                     { native: args.minNativeOut, cash: args.minUnderlyingOut },
                     maxWeight,
                 ),
@@ -1103,11 +1134,7 @@ export function estimateAssetProgramFees(args: {
             args.feePayer,
             args.asset,
         );
-        if (!dispatch.ok) {
-            throw new CashConversionError(`${what}: ${dispatch.error.message}`, {
-                cause: dispatch.error,
-            });
-        }
+        if (!dispatch.ok) throw unpricedDispatch(what, dispatch.error);
 
         const feeAllowanceExternal = withFeeMargin(localExternal + deliveryExternal);
         return {
@@ -1125,7 +1152,8 @@ export function estimateAssetProgramFees(args: {
 
 /**
  * Every cost of the direct tier's program, measured against the program itself: all in the
- * underlying, the dispatch in the native as well. Fails when the runtime declines a read, and with
+ * underlying, the dispatch in the native as well. Fails when the runtime declines a read, with
+ * `NoPoolPriceError` when no pool prices the dispatch fee in the underlying, and with
  * `DepositBelowFeesError` when the deposit does not cover what is held back.
  */
 export function estimateDirectProgramFees(args: {
@@ -1157,17 +1185,18 @@ export function estimateDirectProgramFees(args: {
     return attempt(async () => {
         const underlying = args.network.cash.location;
         const minBalance = await minBalanceOf(assetHub, underlying, what);
-        // The program carved from the deposit with the dispatch fee and the min_balance kept back.
-        // Only the amounts' encoded lengths matter to the fees read off it.
-        const probe = (feeAllowance: bigint, dispatchUnderlying: bigint, maxWeight: Weight) => {
-            const withdraw = args.depositUnderlying - dispatchUnderlying - minBalance;
-            if (withdraw <= feeAllowance) {
-                throw new DepositBelowFeesError(
-                    `${what}: ${args.depositUnderlying} of the underlying does not cover the ${minBalance + feeAllowance} held back for fees`,
-                );
-            }
+        // The program carved from the deposit with the allowance and the min_balance kept back,
+        // and no dispatch fee, which is priced on this program below. Only the amounts' encoded
+        // lengths matter to the fees read off it.
+        const probe = (feeAllowance: bigint, maxWeight: Weight) => {
+            const send = convertibleOf({
+                what,
+                deposit: args.depositUnderlying,
+                dispatchFee: 0n,
+                heldBack: minBalance + feeAllowance,
+            });
             return buildDirectFundingProgram({
-                withdrawUnderlying: withdraw,
+                withdrawUnderlying: send + feeAllowance,
                 payFeesUnderlying: feeAllowance,
                 remoteFeesCash: args.remoteFeesCash,
                 beneficiaryHex: args.beneficiaryHex,
@@ -1179,7 +1208,7 @@ export function estimateDirectProgramFees(args: {
 
         // Only the instruction list matters for the weight, and an allowance that clears, so a
         // quarter of the deposit. The placeholder ceiling is never dispatched.
-        const rough = probe(args.depositUnderlying / 4n, 0n, FUNDING_PROGRAM_MAX_WEIGHT);
+        const rough = probe(args.depositUnderlying / 4n, FUNDING_PROGRAM_MAX_WEIGHT);
         const { maxWeight, localFee: localExternal } = await weighAndPrice(
             assetHub,
             rough.message,
@@ -1194,9 +1223,8 @@ export function estimateDirectProgramFees(args: {
                 ? null
                 : await realForwardedProgram(
                       assetHub,
-                      assetHub.tx.PolkadotXcm.execute(
-                          probe(args.depositUnderlying / 4n, 0n, maxWeight),
-                      ).decodedCall,
+                      assetHub.tx.PolkadotXcm.execute(probe(args.depositUnderlying / 4n, maxWeight))
+                          .decodedCall,
                       args.network,
                       args.dryRunFrom,
                   )) ??
@@ -1220,15 +1248,11 @@ export function estimateDirectProgramFees(args: {
         // compact encoding's length. The submit prices the program it sends once more.
         const dispatch = await priceDispatchFee(
             args.chain,
-            assetHub.tx.PolkadotXcm.execute(probe(localExternal + deliveryExternal, 0n, maxWeight)),
+            assetHub.tx.PolkadotXcm.execute(probe(localExternal + deliveryExternal, maxWeight)),
             args.feePayer,
             underlying,
         );
-        if (!dispatch.ok) {
-            throw new CashConversionError(`${what}: ${dispatch.error.message}`, {
-                cause: dispatch.error,
-            });
-        }
+        if (!dispatch.ok) throw unpricedDispatch(what, dispatch.error);
 
         const feeAllowanceExternal = withFeeMargin(localExternal + deliveryExternal);
         return {

@@ -7,7 +7,7 @@
  */
 import { type Result, err, normalizeError, ok } from "@parity/result";
 import type { Enum, FixedSizeArray, SizedHex } from "polkadot-api";
-import { CashConversionError } from "./errors.js";
+import { CashConversionError, NoPoolPriceError } from "./errors.js";
 
 /** A consensus system a junction names: XCM v5's `NetworkId`. */
 export type NetworkId = Enum<{
@@ -278,19 +278,152 @@ function assetReads(api: AssetHubAssetReads, location: Location) {
     };
 }
 
-/** The pool quote that fees are priced with, as an Asset Hub typed API exposes it. */
-export interface AssetHubFeeQuotes {
-    apis: {
-        AssetConversionApi: {
-            quote_price_tokens_for_exact_tokens(
-                asset1: Location,
-                asset2: Location,
-                amount: bigint,
-                includeFee: boolean,
-                options?: ReadOptions,
-            ): Promise<bigint | undefined>;
+type AssetHolding = { balance: bigint };
+
+/**
+ * The balances a deposit is read from on Asset Hub. A typed Asset Hub API satisfies it;
+ * `chains.typecheck.ts` checks the descriptors in this repository do.
+ */
+export interface AssetHubDepositReads {
+    query: {
+        System: {
+            Account: {
+                getValue(who: string, options?: ReadOptions): Promise<{ data: { free: bigint } }>;
+            };
+        };
+        Assets: {
+            Account: {
+                getValue(
+                    id: number,
+                    who: string,
+                    options?: ReadOptions,
+                ): Promise<AssetHolding | undefined>;
+            };
+        };
+        ForeignAssets: {
+            Account: {
+                getValue(
+                    id: Location,
+                    who: string,
+                    options?: ReadOptions,
+                ): Promise<AssetHolding | undefined>;
+            };
         };
     };
+}
+
+/**
+ * What `who` holds of the asset at `location` on Asset Hub: the native's free balance, or the
+ * holding in the pallet the location names. All of it reads as the deposit, so `who` is an account
+ * that holds nothing of the asset but what it was sent to convert. `0n` when nothing, which is
+ * also what an asset the chain does not have reads as. The best block answers unless another is
+ * named, and a caller deciding that a deposit has arrived names the finalized one.
+ */
+export async function readDeposit(
+    chain: { assetHub: AssetHubDepositReads },
+    location: Location,
+    who: string,
+    { at = "best" }: ReadOptions = {},
+): Promise<Result<bigint, CashConversionError>> {
+    try {
+        const { query } = chain.assetHub;
+        if (isNative(location)) {
+            const account = await query.System.Account.getValue(who, { at });
+            return ok(account.data.free);
+        }
+        const id = localAssetId(location);
+        const holding =
+            id === undefined
+                ? await query.ForeignAssets.Account.getValue(location, who, { at })
+                : await query.Assets.Account.getValue(id, who, { at });
+        return ok(holding?.balance ?? 0n);
+    } catch (cause) {
+        return err(normalizeError(cause, CashConversionError));
+    }
+}
+
+type PoolQuote = (
+    give: Location,
+    get: Location,
+    amount: bigint,
+    includeFee: boolean,
+    options?: ReadOptions,
+) => Promise<bigint | undefined>;
+
+/** The pool quote that fees are priced with, as an Asset Hub typed API exposes it. */
+export interface AssetHubFeeQuotes {
+    apis: { AssetConversionApi: { quote_price_tokens_for_exact_tokens: PoolQuote } };
+}
+
+/** Both pool quotes a conversion is sized with, as an Asset Hub typed API exposes them. */
+export interface AssetHubPoolQuotes extends AssetHubFeeQuotes {
+    apis: AssetHubFeeQuotes["apis"] & {
+        AssetConversionApi: { quote_price_exact_tokens_for_tokens: PoolQuote };
+    };
+}
+
+/**
+ * What `amountIn` of `give` buys of `get` through their pool right now, the pool's fee taken.
+ * Null when the chain gives no price, which is an answer about the pool and not a failed read:
+ * the amount is zero, the pair has no pool, or the pool is empty. A pool that holds anything
+ * prices any amount, one far too large at close to its whole reserve, so a price is no sign that
+ * the pool is deep enough for it.
+ */
+export async function quoteExactIn(
+    chain: { assetHub: AssetHubPoolQuotes },
+    give: Location,
+    get: Location,
+    amountIn: bigint,
+    { at = "best" }: ReadOptions = {},
+): Promise<Result<bigint | null, CashConversionError>> {
+    try {
+        const pool = chain.assetHub.apis.AssetConversionApi;
+        const quoted = await pool.quote_price_exact_tokens_for_tokens(give, get, amountIn, true, {
+            at,
+        });
+        return ok(quoted ?? null);
+    } catch (cause) {
+        return err(normalizeError(cause, CashConversionError));
+    }
+}
+
+/** The `give` that buys exactly `amountOut` of `get`, or undefined when the pool cannot say. */
+const exactOut = (
+    api: AssetHubFeeQuotes,
+    give: Location,
+    get: Location,
+    amountOut: bigint,
+    at: string,
+) =>
+    api.apis.AssetConversionApi.quote_price_tokens_for_exact_tokens(give, get, amountOut, true, {
+        at,
+    });
+
+/**
+ * The `give` that buys exactly `amountOut` of `get` through their pool right now, the pool's fee
+ * included. Fails with `NoPoolPriceError` when the chain gives no price: the pool holds less than
+ * the amount, or the pair has no pool.
+ */
+export async function quoteExactOut(
+    chain: { assetHub: AssetHubFeeQuotes },
+    give: Location,
+    get: Location,
+    amountOut: bigint,
+    { at = "best" }: ReadOptions = {},
+): Promise<Result<bigint, CashConversionError>> {
+    try {
+        const quoted = await exactOut(chain.assetHub, give, get, amountOut, at);
+        if (quoted === undefined) {
+            return err(
+                new NoPoolPriceError(
+                    "no pool quotes this amount: too little liquidity, or no pool for the pair",
+                ),
+            );
+        }
+        return ok(quoted);
+    } catch (cause) {
+        return err(normalizeError(cause, CashConversionError));
+    }
 }
 
 /** Which block a fee quote reads from, and what to call the asset when the pool cannot price it. */
@@ -299,7 +432,7 @@ export type FeeQuoteOptions = ReadOptions & { symbol?: string };
 /**
  * `feeNative` as ChargeAssetTxPayment takes it in the asset at `location`: the pallet swaps
  * exactly the native fee out of the asset's pool, so the charge is the exact-out quote for it,
- * pool fee included. Fails when the pool cannot price it.
+ * pool fee included. Fails with `NoPoolPriceError` when the pool cannot price it.
  */
 export async function priceNativeFeeIn(
     chain: { assetHub: AssetHubFeeQuotes },
@@ -308,18 +441,9 @@ export async function priceNativeFeeIn(
     { symbol = "this asset", at = "best" }: FeeQuoteOptions = {},
 ): Promise<Result<bigint, CashConversionError>> {
     try {
-        const priced =
-            await chain.assetHub.apis.AssetConversionApi.quote_price_tokens_for_exact_tokens(
-                location,
-                NATIVE,
-                feeNative,
-                true,
-                { at },
-            );
+        const priced = await exactOut(chain.assetHub, location, NATIVE, feeNative, at);
         if (priced === undefined) {
-            return err(
-                new CashConversionError(`the pool cannot price the dispatch fee in ${symbol}`),
-            );
+            return err(new NoPoolPriceError(`the pool cannot price the dispatch fee in ${symbol}`));
         }
         return ok(priced);
     } catch (cause) {

@@ -9,17 +9,19 @@ import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
 import { AccountId } from "polkadot-api";
 import { describe, expect, it } from "vitest";
 import { NATIVE } from "./asset.js";
-import { DepositBelowFeesError } from "./errors.js";
+import { CashConversionError, DepositBelowFeesError, NoPoolPriceError } from "./errors.js";
 import {
     FUNDING_PROGRAM_MAX_WEIGHT,
     buildFundingProgram,
     claimer,
+    convertibleOf,
     destinationEarmark,
     estimateDestinationFeeCash,
     estimateFundingProgramFees,
     forwardedProgramStandIn,
     peopleDest,
     receivedIn,
+    unpricedDispatch,
     withFeeMargin,
 } from "./funding-program.js";
 import { connectedTo } from "./stack.fixture.js";
@@ -326,6 +328,55 @@ describe("destinationEarmark", () => {
         expect(destinationEarmark(BUY, BUFFER)).toBe(BUFFER); // 1% of 5.1 is 0.051 < 0.1
         expect(destinationEarmark(50_000_000n, BUFFER)).toBe(500_000n); // 1% of 50 is 0.5 > 0.1
         expect(destinationEarmark(0n, 0n)).toBe(1n);
+    });
+});
+
+describe("convertibleOf", () => {
+    const fees = { what: "asset program", dispatchFee: 2_257n, heldBack: 70_000n + 36_625n };
+
+    it("is the deposit less the dispatch fee and what stays out of the conversion", () => {
+        expect(convertibleOf({ ...fees, deposit: 12_000_000n })).toBe(11_891_118n);
+    });
+
+    it("refuses a deposit those leave nothing of, by name, and takes one that leaves a single unit", () => {
+        const exact = fees.dispatchFee + fees.heldBack;
+        expect(convertibleOf({ ...fees, deposit: exact + 1n })).toBe(1n);
+        for (const deposit of [exact, exact - 1n, 0n]) {
+            let thrown: unknown;
+            try {
+                convertibleOf({ ...fees, deposit });
+            } catch (error) {
+                thrown = error;
+            }
+            expect(isErrorOf(thrown, DepositBelowFeesError)).toBe(true);
+            expect((thrown as Error).message).toBe(
+                `asset program: ${deposit} does not cover the dispatch fee 2257 and the 106625 held back for fees`,
+            );
+        }
+    });
+
+    it("names no dispatch fee where none is charged yet, as in a fee estimate", () => {
+        expect(() =>
+            convertibleOf({ what: "fee estimate", deposit: 5n, dispatchFee: 0n, heldBack: 5n }),
+        ).toThrow("fee estimate: 5 does not cover the 5 held back for fees");
+    });
+});
+
+describe("unpricedDispatch", () => {
+    it("names the failure, and keeps a pool without a price apart from a read that failed", () => {
+        const noPrice = new NoPoolPriceError("the pool cannot price the dispatch fee in USDT");
+        const unpriced = unpricedDispatch("fee estimate", noPrice);
+        expect(isErrorOf(unpriced, NoPoolPriceError)).toBe(true);
+        expect(unpriced.message).toBe(
+            "fee estimate: the pool cannot price the dispatch fee in USDT",
+        );
+        expect(unpriced.cause).toBe(noPrice);
+
+        const closed = new CashConversionError("socket closed");
+        const failed = unpricedDispatch("fee estimate", closed);
+        expect(isErrorOf(failed, NoPoolPriceError)).toBe(false);
+        expect(failed.message).toBe("fee estimate: socket closed");
+        expect(failed.cause).toBe(closed);
     });
 });
 
