@@ -69,6 +69,19 @@ export class DepositBelowFeesError extends CashConversionError {
 }
 
 /**
+ * The target is too small to size a deposit for: the fees are measured with a program that
+ * carries what the target needs, and that is under what the program keeps out for its own fees.
+ * The least target a route sizes follows those fees as they are read. The estimator's
+ * `DepositBelowFeesError` is its `cause`.
+ */
+export class TargetBelowFeesError extends CashConversionError {
+    constructor(message: string, options?: ErrorOptions) {
+        super(message, options);
+        this.name = "TargetBelowFeesError";
+    }
+}
+
+/**
  * Asset Hub's dry run rejected the call. Carries the dispatch error so a caller can act on its
  * kind, as the pipeline does for the PSM's refusals of a mint.
  */

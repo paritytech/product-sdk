@@ -36,6 +36,7 @@ export {
     NoPoolPriceError,
     ProgramRejectedError,
     StackDescriptorError,
+    TargetBelowFeesError,
 } from "./errors.js";
 
 export {

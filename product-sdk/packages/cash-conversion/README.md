@@ -205,7 +205,9 @@ type, since the fee does not depend on the account's balance.
 
 `slippageBps` is the headroom asked over a pool's quote, in basis points, so that a deposit still
 converts when the pool has moved a little since it was sized. It has no default, and the PSM and
-direct tiers, whose rate does not move, do not use it.
+direct tiers, whose rate does not move, do not use it. On the pool tier fed with the native it is
+also the only slack over the program's fees, which that tier asks as measured, so zero leaves
+none.
 
 `quoteDepositValue` prices a deposit that is already on the account. It takes `deposit` in place
 of the target, and `claimUnit`, the unit its answer is counted in, in CASH's base units. `receive`
@@ -215,7 +217,7 @@ is the share kept back from a pool's quote. It answers `null` when the deposit d
 own fees, or when less than one `claimUnit` would arrive.
 
 Both fail with `NoPoolPriceError` when a pool gives no price for the conversion or for its fees,
-and `sizeFunding` with `DepositBelowFeesError` when the target is too small to cover the program's
+and `sizeFunding` with `TargetBelowFeesError` when the target is too small to cover the program's
 own fees.
 
 ## Reads answer from the best block
@@ -236,7 +238,8 @@ and throw on input they cannot read, such as an asset id that is not a whole num
 | `NoCashTransferError` | `chooseCashTransfer`: the runtimes trust neither a teleport nor a reserve transfer of CASH |
 | `NoPoolPriceError` | `quoteExactOut`, `priceNativeFeeIn`, a fee estimator pricing its dispatch fee in an asset, `sizeFunding` and `quoteDepositValue`: the pair has no pool, or its pool holds too little for the amount |
 | `DepositBelowFeesError` | A fee estimator: the deposit does not cover what the program keeps back for its own fees |
+| `TargetBelowFeesError` | `sizeFunding`: the target does not cover what its program keeps back for its own fees. Its `cause` is the estimator's `DepositBelowFeesError` |
 | `ProgramRejectedError` | A dry run: Asset Hub rejects the call. Its `dispatchError` is the chain's own |
-| `CashConversionError` | Any other failure: a chain read that did not answer, kept as its `cause`, a People that names no network, a saved route `recordedRoute` refuses, or a program a dry run refuses. The base class of the five above |
+| `CashConversionError` | Any other failure: a chain read that did not answer, kept as its `cause`, a People that names no network, a saved route `recordedRoute` refuses, or a program a dry run refuses. The base class of the six above |
 
-All six pass `isSdkError` from `@parity/product-sdk-errors`.
+All seven pass `isSdkError` from `@parity/product-sdk-errors`.
