@@ -35,7 +35,7 @@
 import type { Result } from "@parity/result";
 import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
 import type { CashTransfer } from "./cash-transfer.js";
-import { CashConversionError, DepositBelowFeesError, attempt } from "./errors.js";
+import { CashConversionError, attempt } from "./errors.js";
 import {
     type AssetHubProgramApi,
     type AssetLegFees,
@@ -45,12 +45,14 @@ import {
     type ProgramTx,
     type Weight,
     buildPsmFundingProgram,
+    convertibleOf,
     dryRunFundingProgram,
     forwardedProgramStandIn,
     minBalanceOf,
     priceDelivery,
     priceDispatchFee,
     realForwardedProgram,
+    unpricedDispatch,
     weighAndPrice,
     withFeeMargin,
 } from "./funding-program.js";
@@ -165,8 +167,9 @@ export function buildPsmBatch(
 
 /**
  * Every cost of the batch, measured against the batch itself: all in the external, the dispatch in
- * the native as well. Fails when the runtime declines a read, and with `DepositBelowFeesError` when
- * the deposit does not cover what is held back from the mint.
+ * the native as well. Fails when the runtime declines a read, with `NoPoolPriceError` when no pool
+ * prices the dispatch fee in the external, and with `DepositBelowFeesError` when the deposit does
+ * not cover what is held back from the mint.
  */
 export function estimatePsmBatchFees(args: {
     chain: { assetHub: AssetHubProgramApi };
@@ -198,16 +201,16 @@ export function estimatePsmBatchFees(args: {
     return attempt(async () => {
         const external = args.route.external;
         const minBalance = await minBalanceOf(assetHub, external, what);
-        // The batch carved from the deposit with `feeAllowance` and `dispatchExternal` kept out of
-        // the mint beside the min_balance. Only the amounts' encoded lengths matter to the fees
-        // read off it.
-        const probe = (feeAllowance: bigint, dispatchExternal: bigint, maxWeight?: Weight) => {
-            const externalIn = args.depositExternal - dispatchExternal - minBalance - feeAllowance;
-            if (externalIn <= 0n) {
-                throw new DepositBelowFeesError(
-                    `${what}: ${args.depositExternal} of the external does not cover the ${minBalance + feeAllowance} held back for fees`,
-                );
-            }
+        // The batch carved from the deposit with `feeAllowance` kept out of the mint beside the
+        // min_balance, and no dispatch fee, which is priced on this batch below. Only the amounts'
+        // encoded lengths matter to the fees read off it.
+        const probe = (feeAllowance: bigint, maxWeight?: Weight) => {
+            const externalIn = convertibleOf({
+                what,
+                deposit: args.depositExternal,
+                dispatchFee: 0n,
+                heldBack: minBalance + feeAllowance,
+            });
             return buildPsmBatch(args.chain, {
                 route: args.route,
                 network: args.network,
@@ -223,7 +226,7 @@ export function estimatePsmBatchFees(args: {
 
         // Only the instruction list matters for the weight, and the dry run below needs an
         // allowance that clears, so a quarter of the deposit.
-        const rough = probe(args.depositExternal / 4n, 0n);
+        const rough = probe(args.depositExternal / 4n);
         const { maxWeight, localFee: localExternal } = await weighAndPrice(
             assetHub,
             rough.execArgs.message,
@@ -263,15 +266,11 @@ export function estimatePsmBatchFees(args: {
         // compact encoding's length. The submit prices the batch it sends once more.
         const dispatch = await priceDispatchFee(
             args.chain,
-            probe(localExternal + deliveryExternal, 0n, maxWeight).batch,
+            probe(localExternal + deliveryExternal, maxWeight).batch,
             args.feePayer,
             external,
         );
-        if (!dispatch.ok) {
-            throw new CashConversionError(`${what}: ${dispatch.error.message}`, {
-                cause: dispatch.error,
-            });
-        }
+        if (!dispatch.ok) throw unpricedDispatch(what, dispatch.error);
 
         const feeAllowanceExternal = withFeeMargin(localExternal + deliveryExternal);
         return {

@@ -16,7 +16,15 @@ import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
 import { decAnyMetadata, unifyMetadata } from "@polkadot-api/substrate-bindings";
 import { AccountId, type SizedHex, getTypedCodecs } from "polkadot-api";
 import { describe, expect, it } from "vitest";
-import { type Location, NATIVE, type NetworkId, assetHubLocal } from "./asset.js";
+import {
+    type Location,
+    NATIVE,
+    type NetworkId,
+    assetHubLocal,
+    quoteExactIn,
+    quoteExactOut,
+    readDeposit,
+} from "./asset.js";
 import type { CashTransfer } from "./cash-transfer.js";
 import {
     type VersionedXcm,
@@ -136,11 +144,22 @@ function chains(opts: { forwards?: VersionedXcm; lands?: bigint } = {}) {
         };
     const payment = assetHub.apis.XcmPaymentApi;
     const minBalance = { min_balance: 70_000n };
+    const holding = { balance: 12_000_000n };
     const api = {
         query: {
+            System: {
+                Account: {
+                    getValue: read("System.Account", assetHub.query.System.Account.args, {
+                        data: { free: 50_000_000_000n },
+                    }),
+                },
+            },
             Assets: {
                 Asset: {
                     getValue: read("Assets.Asset", assetHub.query.Assets.Asset.args, minBalance),
+                },
+                Account: {
+                    getValue: read("Assets.Account", assetHub.query.Assets.Account.args, holding),
                 },
             },
             ForeignAssets: {
@@ -149,6 +168,13 @@ function chains(opts: { forwards?: VersionedXcm; lands?: bigint } = {}) {
                         "ForeignAssets.Asset",
                         assetHub.query.ForeignAssets.Asset.args,
                         minBalance,
+                    ),
+                },
+                Account: {
+                    getValue: read(
+                        "ForeignAssets.Account",
+                        assetHub.query.ForeignAssets.Account.args,
+                        holding,
                     ),
                 },
             },
@@ -182,6 +208,11 @@ function chains(opts: { forwards?: VersionedXcm; lands?: bigint } = {}) {
                     "quote_price_tokens_for_exact_tokens",
                     assetHub.apis.AssetConversionApi.quote_price_tokens_for_exact_tokens.args,
                     70_000n,
+                ),
+                quote_price_exact_tokens_for_tokens: read(
+                    "quote_price_exact_tokens_for_tokens",
+                    assetHub.apis.AssetConversionApi.quote_price_exact_tokens_for_tokens.args,
+                    5_100_000n,
                 ),
             },
             DryRunApi: {
@@ -388,6 +419,31 @@ describe.each(TRANSFERS)("what Asset Hub reads of a %s", (transfer) => {
             ...PRICING,
             "dry_run_call",
             "ChargeAssetTxPayment",
+            "quote_price_tokens_for_exact_tokens",
+        ]);
+    });
+});
+
+describe("what Asset Hub reads of a deposit and of the pool quotes", () => {
+    it.each([
+        ["the native", NATIVE, "System.Account"],
+        ["a local asset", USDT, "Assets.Account"],
+        ["a foreign asset", KSM, "ForeignAssets.Account"],
+    ])(
+        "the deposit in %s, read for the account from the asset's own pallet",
+        async (_, asset, read) => {
+            const { chain, readings } = chains();
+            unwrapOk(await readDeposit(chain, asset, ACCOUNT, { at: "finalized" }));
+            expectReadAsSent(readings, [read]);
+        },
+    );
+
+    it("both pool quotes, each for a pair of locations and an amount", async () => {
+        const { chain, readings } = chains();
+        unwrapOk(await quoteExactIn(chain, USDT, NATIVE, 5_400_000n));
+        unwrapOk(await quoteExactOut(chain, NATIVE, NETWORK.cash.location, 5_100_000n));
+        expectReadAsSent(readings, [
+            "quote_price_exact_tokens_for_tokens",
             "quote_price_tokens_for_exact_tokens",
         ]);
     });

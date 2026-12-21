@@ -8,7 +8,7 @@ import { isErrorOf, unwrapErr, unwrapOk } from "@parity/result";
 import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
 import { describe, expect, it } from "vitest";
 import { NATIVE, assetHubLocal } from "./asset.js";
-import { DepositBelowFeesError } from "./errors.js";
+import { DepositBelowFeesError, NoPoolPriceError } from "./errors.js";
 import {
     FUNDING_PROGRAM_MAX_WEIGHT,
     buildAssetFundingProgram,
@@ -413,13 +413,13 @@ describe("estimateAssetProgramFees", () => {
                 }),
             ).message,
         ).toMatch(/no such asset/);
-        expect(
-            unwrapErr(
-                await estimateAssetProgramFees({
-                    chain: recordingApi({ dispatchExternal: undefined }).chain,
-                    ...input,
-                }),
-            ).message,
-        ).toMatch(/cannot price the dispatch fee/);
+        const unpriced = unwrapErr(
+            await estimateAssetProgramFees({
+                chain: recordingApi({ dispatchExternal: undefined }).chain,
+                ...input,
+            }),
+        );
+        expect(unpriced.message).toMatch(/cannot price the dispatch fee/);
+        expect(isErrorOf(unpriced, NoPoolPriceError)).toBe(true);
     });
 });

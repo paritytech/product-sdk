@@ -33,6 +33,7 @@ export {
     CashConversionError,
     DepositBelowFeesError,
     NoCashTransferError,
+    NoPoolPriceError,
     ProgramRejectedError,
     StackDescriptorError,
 } from "./errors.js";
@@ -46,14 +47,19 @@ export {
     isNative,
     localAssetId,
     priceNativeFeeIn,
+    quoteExactIn,
+    quoteExactOut,
     readAssetFacts,
+    readDeposit,
     readMinBalance,
     sameLocation,
 } from "./asset.js";
 export type {
     AssetFacts,
     AssetHubAssetReads,
+    AssetHubDepositReads,
     AssetHubFeeQuotes,
+    AssetHubPoolQuotes,
     FeeQuoteOptions,
     Junction,
     Junctions,

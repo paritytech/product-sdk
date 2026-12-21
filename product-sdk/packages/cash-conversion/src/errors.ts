@@ -47,6 +47,17 @@ export class NoCashTransferError extends CashConversionError {
 }
 
 /**
+ * Asset Hub gives no price for the amount: the pair has no pool, or its pool holds too little for
+ * it. The chain answered, so this is not a read that failed.
+ */
+export class NoPoolPriceError extends CashConversionError {
+    constructor(message: string, options?: ErrorOptions) {
+        super(message, options);
+        this.name = "NoPoolPriceError";
+    }
+}
+
+/**
  * The deposit does not cover what a program keeps out of the conversion for its own fees. A
  * caller pricing a deposit already on the account reads it as nothing to convert.
  */
@@ -71,6 +82,13 @@ export class ProgramRejectedError extends CashConversionError {
         this.name = "ProgramRejectedError";
     }
 }
+
+/**
+ * `cause` as an error: itself when it is one, so a caller can still tell its class, and a
+ * `CashConversionError` carrying it when a rejection gave something else.
+ */
+export const asError = (cause: unknown): Error =>
+    cause instanceof Error ? cause : new CashConversionError(String(cause), { cause });
 
 /**
  * Runs `work` and puts what it returns or throws on a `Result`. A thrown `CashConversionError` passes
