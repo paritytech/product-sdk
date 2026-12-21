@@ -24,10 +24,13 @@
         "@parity/product-sdk-descriptors": "workspace:*",
         "@parity/product-sdk-errors": "workspace:*",
         "@parity/result": "workspace:*",
+        "@polkadot-api/signers-common": "catalog:",
+        "@polkadot-api/substrate-bindings": "catalog:",
         "polkadot-api": "catalog:"
     },
     "devDependencies": {
         "@parity/trinity-stack": "catalog:",
+        "@polkadot-api/metadata-builders": "catalog:",
         "tsup": "catalog:",
         "typescript": "catalog:",
         "vitest": "catalog:"

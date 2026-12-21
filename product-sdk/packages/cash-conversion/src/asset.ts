@@ -239,6 +239,28 @@ export async function readAssetFacts(
     }
 }
 
+/**
+ * The smallest holding of `location` Asset Hub keeps, read from the pallet the location names.
+ * Fails for the native, which has no pallet-assets record, and for an asset the chain lacks.
+ */
+export async function readMinBalance(
+    chain: { assetHub: AssetHubAssetReads },
+    location: Location,
+    { at = "best" }: ReadOptions = {},
+): Promise<Result<bigint, CashConversionError>> {
+    if (isNative(location)) {
+        return err(new CashConversionError("the native asset has no pallet-assets facts"));
+    }
+    try {
+        const details = await assetReads(chain.assetHub, location).asset({ at });
+        if (details === undefined)
+            return err(new CashConversionError("Asset Hub has no such asset"));
+        return ok(details.min_balance);
+    } catch (cause) {
+        return err(normalizeError(cause, CashConversionError));
+    }
+}
+
 /** The pallet that holds `location`, local assets under their id and the rest under the location. */
 function assetReads(api: AssetHubAssetReads, location: Location) {
     const id = localAssetId(location);

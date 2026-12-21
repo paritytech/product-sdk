@@ -35,7 +35,10 @@ const MINT_MARGIN_FLOOR_CASH = 1n;
  */
 const REDEEM_MARGIN_FLOOR_CASH = 20n;
 
-/** The PSM tier: `external` is delivered and minted against, at the Permill `feeRate`. */
+/**
+ * The PSM tier: `external` is delivered and minted against, a unit of it for a unit of CASH, at
+ * the Permill `feeRate`.
+ */
 export type PsmRoute = {
     readonly tier: "psm";
     readonly external: Location;
@@ -100,7 +103,10 @@ export interface RouteQuery {
 }
 
 type PsmInstance = { max_debt: bigint; min_swap_amount: bigint; internal_decimals: number };
-type PsmApproval = { status: { type: "AllEnabled" | "MintingDisabled" | "AllDisabled" } };
+type PsmApproval = {
+    status: { type: "AllEnabled" | "MintingDisabled" | "AllDisabled" };
+    decimals: number;
+};
 type Entry<V> = { value: V };
 
 /**
@@ -232,7 +238,8 @@ export function mintHeadroom(input: {
 
 /**
  * The PSM route for this external when the four checks of the routing rule pass against the live
- * PSM, null when any fails.
+ * PSM, null when any fails, when the pair's decimals differ, or when the fee it charges is the
+ * whole amount.
  */
 async function eligiblePsmRoute(
     api: PsmReads,
@@ -249,6 +256,9 @@ async function eligiblePsmRoute(
     ]);
     // 1. An instance exists for the internal asset and the external is approved on it.
     if (instance === undefined || approval === undefined) return null;
+    // A swap is sized a unit of the external for a unit of the internal, which holds only for a
+    // pair of the same decimals.
+    if (approval.decimals !== instance.internal_decimals) return null;
     // 2. The circuit breaker: minting needs the pair fully open, redemption survives a minting
     //    halt.
     const status = approval.status.type;
@@ -265,6 +275,8 @@ async function eligiblePsmRoute(
         psm.PsmDebt.getEntries(internal, options),
         fee.getValue(internal, external, options),
     ]);
+    // A fee of the whole amount pays nothing out, so no gross reaches a net through it.
+    if (feeRate >= 1e6) return null;
     // 3. Headroom for the amount plus the margin: what a mint may still add, or what a redeem may
     //    still take back once the caller's own in-flight redeems have taken theirs.
     const reserved = query.reserved ?? 0n;
@@ -403,8 +415,9 @@ const shown = (value: unknown): string =>
  * no chain, so a resumed run cannot re-decide. The record is a route as it was chosen or as
  * `encodeRoute` wrote it. Its tier must be one of the three, an external must have a location's
  * shape and not be the native, and a PSM record must carry its Permill fee, since that is the
- * call's `max_fee`; anything else is refused rather than guessed. A pool record whose external is
- * null, absent or the native is the native pool.
+ * call's `max_fee`, and one short of the whole amount, since a fee of all of it pays nothing out;
+ * anything else is refused rather than guessed. A pool record whose external is null, absent or
+ * the native is the native pool.
  */
 export function recordedRoute(record: unknown): Result<ConversionRoute, CashConversionError> {
     if (typeof record !== "object" || record === null) {
@@ -445,9 +458,16 @@ export function recordedRoute(record: unknown): Result<ConversionRoute, CashConv
     if (isNative(external)) {
         return err(new CashConversionError("psm route with the native as its external"));
     }
-    if (typeof feeRate !== "number" || !Number.isInteger(feeRate) || feeRate < 0 || feeRate > 1e6) {
+    if (
+        typeof feeRate !== "number" ||
+        !Number.isInteger(feeRate) ||
+        feeRate < 0 ||
+        feeRate >= 1e6
+    ) {
         return err(
-            new CashConversionError(`psm route without a Permill fee rate: '${shown(feeRate)}'`),
+            new CashConversionError(
+                `psm route without a Permill fee rate short of the whole amount: '${shown(feeRate)}'`,
+            ),
         );
     }
     return ok({ tier: "psm", external, feeRate });

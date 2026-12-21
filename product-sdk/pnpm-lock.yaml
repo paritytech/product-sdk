@@ -509,6 +509,12 @@ importers:
       '@parity/result':
         specifier: workspace:*
         version: link:../result
+      '@polkadot-api/signers-common':
+        specifier: 'catalog:'
+        version: 0.4.0(rxjs@7.8.2)
+      '@polkadot-api/substrate-bindings':
+        specifier: 'catalog:'
+        version: 0.21.2
       polkadot-api:
         specifier: 'catalog:'
         version: 3.2.1(esbuild@0.28.1)(rxjs@7.8.2)
@@ -516,6 +522,9 @@ importers:
       '@parity/trinity-stack':
         specifier: 'catalog:'
         version: 0.4.0
+      '@polkadot-api/metadata-builders':
+        specifier: 'catalog:'
+        version: 0.15.2
       tsup:
         specifier: 'catalog:'
         version: 8.5.1(postcss@8.5.15)(typescript@5.9.3)

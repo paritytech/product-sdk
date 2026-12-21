@@ -14,10 +14,12 @@ import {
     STACK_PAYMENT_ASSETS,
 } from "@parity/product-sdk-descriptors/stacks";
 import { isErrorOf, unwrapErr, unwrapOk } from "@parity/result";
+import type { SizedHex } from "polkadot-api";
 import { describe, expect, it } from "vitest";
+import type { Junctions, NetworkId } from "./asset.js";
 import { CashConversionError, StackDescriptorError } from "./errors.js";
-import { connectedTo } from "./stack.fixture.js";
-import { type StackDescriptor, conversionNetwork } from "./stack.js";
+import { connectedTo, peopleUnder } from "./stack.fixture.js";
+import { type PeopleNetworkReads, type StackDescriptor, conversionNetwork } from "./stack.js";
 
 /** Paseo Next v2. */
 const PASEO_NEXT_V2: StackDescriptor = {
@@ -92,6 +94,13 @@ const cashLocations = (assetHubParaId: number, assetId: number) => ({
     },
 });
 
+const POLKADOT_NETWORK: NetworkId = { type: "Polkadot", value: undefined };
+
+/** A People whose universal location is `universal`. */
+const peopleAt = (universal: Junctions): PeopleNetworkReads => ({
+    constants: { PolkadotXcm: { UniversalLocation: async () => universal } },
+});
+
 /** The genesis hash of a fixture's Asset Hub, which a client of that network is connected to. */
 const assetHubOf = (descriptor: StackDescriptor) => descriptor.chains[1].genesisHash;
 
@@ -106,8 +115,9 @@ describe("conversionNetwork", () => {
             expect(unwrapOk(network)).toStrictEqual({
                 assetHub: { genesisHash: genesis.AssetHub, paraId: paraIds.AssetHub },
                 people: { genesisHash: genesis.People, paraId: paraIds.People },
-                cash: { assetHubId: cashId, ...cashLocations(paraIds.AssetHub, cashId) },
+                cash: cashLocations(paraIds.AssetHub, cashId),
                 coinage: { instance: STACK_COINAGE[environment].instance },
+                relayNetwork: POLKADOT_NETWORK,
             });
         },
     );
@@ -130,15 +140,17 @@ describe("conversionNetwork", () => {
     });
 
     it("reads Paseo Next v2 off its descriptor: CASH is asset 50000413 on Asset Hub 1500, held on People 1502", async () => {
+        // Paseo's People names its accounts under Polkadot.
         const network = await conversionNetwork(
-            connectedTo(assetHubOf(PASEO_NEXT_V2)),
+            connectedTo(assetHubOf(PASEO_NEXT_V2), peopleUnder(POLKADOT_NETWORK)),
             PASEO_NEXT_V2,
         );
         expect(unwrapOk(network)).toStrictEqual({
             assetHub: { genesisHash: PASEO_NEXT_V2.chains[1].genesisHash, paraId: 1500 },
             people: { genesisHash: PASEO_NEXT_V2.chains[2].genesisHash, paraId: 1502 },
-            cash: { assetHubId: 50000413, ...cashLocations(1500, 50000413) },
+            cash: cashLocations(1500, 50000413),
             coinage: { instance: 0 },
+            relayNetwork: POLKADOT_NETWORK,
         });
     });
 
@@ -147,18 +159,80 @@ describe("conversionNetwork", () => {
         expect(unwrapOk(network)).toStrictEqual({
             assetHub: { genesisHash: POLKADOT.chains[1].genesisHash, paraId: 1000 },
             people: { genesisHash: POLKADOT.chains[2].genesisHash, paraId: 1004 },
-            cash: { assetHubId: 7873, ...cashLocations(1000, 7873) },
+            cash: cashLocations(1000, 7873),
             coinage: { instance: 0 },
+            relayNetwork: POLKADOT_NETWORK,
         });
+    });
+
+    it.each<[string, NetworkId]>([
+        ["Kusama", { type: "Kusama", value: undefined }],
+        ["a genesis hash", { type: "ByGenesis", value: `0x${"0c".repeat(32)}` as SizedHex<32> }],
+    ])(
+        "takes the network from People, here %s: a claim must name the one People does",
+        async (_, network) => {
+            const chain = connectedTo(assetHubOf(POLKADOT), peopleUnder(network));
+            expect(unwrapOk(await conversionNetwork(chain, POLKADOT)).relayNetwork).toEqual(
+                network,
+            );
+        },
+    );
+
+    it("reads the network of a universal location that is the network alone", async () => {
+        const people = peopleAt({
+            type: "X1",
+            value: { type: "GlobalConsensus", value: POLKADOT_NETWORK },
+        });
+        const chain = connectedTo(assetHubOf(POLKADOT), people);
+        expect(unwrapOk(await conversionNetwork(chain, POLKADOT)).relayNetwork).toEqual(
+            POLKADOT_NETWORK,
+        );
+    });
+
+    it.each<[string, Junctions]>([
+        ["empty", { type: "Here", value: undefined }],
+        ["a parachain alone", { type: "X1", value: { type: "Parachain", value: 1004 } }],
+        [
+            "a parachain before its network",
+            {
+                type: "X2",
+                value: [
+                    { type: "Parachain", value: 1004 },
+                    { type: "GlobalConsensus", value: POLKADOT_NETWORK },
+                ],
+            },
+        ],
+    ])(
+        "refuses a People whose universal location is %s: no network to claim under",
+        async (_, universal) => {
+            const chain = connectedTo(assetHubOf(POLKADOT), peopleAt(universal));
+            const error = unwrapErr(await conversionNetwork(chain, POLKADOT));
+            expect(isErrorOf(error, CashConversionError)).toBe(true);
+            expect(error.message).toMatch(/does not start with a network/);
+        },
+    );
+
+    it("fails when People does not answer, with what it threw as the cause", async () => {
+        const down = new Error("People is unreachable");
+        const people: PeopleNetworkReads = {
+            constants: {
+                PolkadotXcm: {
+                    UniversalLocation: async () => {
+                        throw down;
+                    },
+                },
+            },
+        };
+        const chain = connectedTo(assetHubOf(POLKADOT), people);
+        const error = unwrapErr(await conversionNetwork(chain));
+        expect(isErrorOf(error, CashConversionError)).toBe(true);
+        expect(error.cause).toBe(down);
     });
 
     it("reads the descriptor it is passed, not the known stack of the same Asset Hub", async () => {
         const forked = { ...POLKADOT, assets: [{ ...POLKADOT.assets![0], id: 1984 }] };
         const network = await conversionNetwork(connectedTo(assetHubOf(POLKADOT)), forked);
-        expect(unwrapOk(network).cash).toStrictEqual({
-            assetHubId: 1984,
-            ...cashLocations(1000, 1984),
-        });
+        expect(unwrapOk(network).cash).toStrictEqual(cashLocations(1000, 1984));
     });
 
     it("takes a descriptor that spells the genesis hash in another letter case than the chain", async () => {

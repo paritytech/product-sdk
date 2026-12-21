@@ -29,7 +29,13 @@
  * @packageDocumentation
  */
 
-export { CashConversionError, NoCashTransferError, StackDescriptorError } from "./errors.js";
+export {
+    CashConversionError,
+    DepositBelowFeesError,
+    NoCashTransferError,
+    ProgramRejectedError,
+    StackDescriptorError,
+} from "./errors.js";
 
 export {
     ASSETS_PALLET_INSTANCE,
@@ -41,6 +47,7 @@ export {
     localAssetId,
     priceNativeFeeIn,
     readAssetFacts,
+    readMinBalance,
     sameLocation,
 } from "./asset.js";
 export type {
@@ -60,6 +67,7 @@ export type {
     ChainSpecSource,
     ConversionChain,
     ConversionNetwork,
+    PeopleNetworkReads,
     StackAsset,
     StackChain,
     StackDescriptor,
@@ -84,6 +92,52 @@ export type {
     RouteQuery,
     SavedRoute,
 } from "./route.js";
+
+export {
+    FEE_MARGIN_BPS,
+    FUNDING_PROGRAM_MAX_WEIGHT,
+    buildAssetFundingProgram,
+    buildDirectFundingProgram,
+    buildFundingProgram,
+    buildPsmFundingProgram,
+    destinationEarmark,
+    dryRunFundingProgram,
+    estimateAssetProgramFees,
+    estimateDestinationFeeCash,
+    estimateDirectProgramFees,
+    estimateFundingProgramFees,
+    priceDispatchFee,
+} from "./funding-program.js";
+export type {
+    AssetHubProgramApi,
+    AssetLegFees,
+    Call,
+    CallDryRun,
+    DryRunLanding,
+    ExecuteArgs,
+    FundingProgramFees,
+    Instruction,
+    PeopleProgramApi,
+    ProgramTx,
+    PsmMintArgs,
+    Versioned,
+    VersionedXcm,
+    Weight,
+    XcmDryRun,
+} from "./funding-program.js";
+
+export {
+    buildPsmBatch,
+    dryRunPsmBatch,
+    estimatePsmBatchFees,
+    psmGrossFor,
+    psmMintOut,
+    sizePsmMint,
+} from "./psm-batch.js";
+export type { PsmBatch, PsmBatchArgs } from "./psm-batch.js";
+
+export { findTrap } from "./trap.js";
+export type { PeopleCodecs, PeopleTrapReads, Trap } from "./trap.js";
 
 export { peopleAssetBalance, peopleNativeBalance } from "./people.js";
 export type { PeopleBalanceReads } from "./people.js";

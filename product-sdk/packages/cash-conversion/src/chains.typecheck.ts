@@ -23,31 +23,51 @@ import type { polkadot_individuality } from "@parity/product-sdk-descriptors/pol
 import type { previewnet_asset_hub } from "@parity/product-sdk-descriptors/previewnet-asset-hub";
 import type { previewnet_individuality } from "@parity/product-sdk-descriptors/previewnet-individuality";
 import type { Descriptor } from "@parity/trinity-stack";
-import type { ChainDefinition, PolkadotClient, TypedApi } from "polkadot-api";
+import type { ChainDefinition, PolkadotClient, TypedApi, getTypedCodecs } from "polkadot-api";
 import type {
     AssetHubAssetReads,
     AssetHubFeeQuotes,
     Location,
     priceNativeFeeIn,
     readAssetFacts,
+    readMinBalance,
 } from "./asset.js";
 import type { chooseCashTransfer } from "./cash-transfer.js";
+import type {
+    AssetHubProgramApi,
+    Call,
+    PeopleProgramApi,
+    PsmMintArgs,
+    dryRunFundingProgram,
+    estimateAssetProgramFees,
+    estimateDestinationFeeCash,
+    estimateDirectProgramFees,
+    estimateFundingProgramFees,
+    priceDispatchFee,
+} from "./funding-program.js";
 import type { PeopleBalanceReads, peopleAssetBalance, peopleNativeBalance } from "./people.js";
+import type { buildPsmBatch, dryRunPsmBatch, estimatePsmBatchFees } from "./psm-batch.js";
 import type { PsmReads, chooseRoute, mintingOpen, readRedeemCapacity } from "./route.js";
-import type { StackDescriptor, conversionNetwork } from "./stack.js";
+import type { PeopleNetworkReads, StackDescriptor, conversionNetwork } from "./stack.js";
+import type { PeopleCodecs, PeopleTrapReads, findTrap } from "./trap.js";
 
 type AssetHubApi = AssetHubAssetReads & AssetHubFeeQuotes;
 type PaseoAssetHub = TypedApi<typeof paseo_asset_hub>;
+type PaseoPeople = TypedApi<typeof paseo_individuality>;
 
 function assetHub(_api: AssetHubApi): void {}
-function psm(_api: PsmReads): void {}
-function people(_api: PeopleBalanceReads): void {}
+function psm(_api: PsmReads & AssetHubProgramApi): void {}
+function people(
+    _api: PeopleBalanceReads & PeopleNetworkReads & PeopleProgramApi & PeopleTrapReads,
+): void {}
+function peopleCodecs(_codecs: PeopleCodecs): void {}
 
 assetHub({} as PaseoAssetHub);
 assetHub({} as TypedApi<typeof polkadot_asset_hub>);
 psm({} as PaseoAssetHub);
 psm({} as TypedApi<typeof polkadot_asset_hub>);
-people({} as TypedApi<typeof paseo_individuality>);
+people({} as PaseoPeople);
+peopleCodecs({} as Awaited<ReturnType<typeof getTypedCodecs<typeof paseo_individuality>>>);
 
 // A chain client as `getChainAPI()` returns one: the typed APIs under `assetHub` and
 // `individuality`, and the papi clients under `raw`. The host picks the environment, so the
@@ -67,7 +87,18 @@ type EveryChain = Parameters<typeof conversionNetwork>[0] &
     Parameters<typeof chooseCashTransfer>[0] &
     Parameters<typeof chooseRoute>[0] &
     Parameters<typeof mintingOpen>[0] &
-    Parameters<typeof readRedeemCapacity>[0];
+    Parameters<typeof readRedeemCapacity>[0] &
+    Parameters<typeof readMinBalance>[0] &
+    Parameters<typeof priceDispatchFee>[0] &
+    Parameters<typeof buildPsmBatch>[0] &
+    Parameters<typeof dryRunFundingProgram>[0]["chain"] &
+    Parameters<typeof dryRunPsmBatch>[0]["chain"] &
+    Parameters<typeof estimateFundingProgramFees>[0]["chain"] &
+    Parameters<typeof estimateAssetProgramFees>[0]["chain"] &
+    Parameters<typeof estimateDirectProgramFees>[0]["chain"] &
+    Parameters<typeof estimatePsmBatchFees>[0]["chain"] &
+    Parameters<typeof estimateDestinationFeeCash>[0]["chain"] &
+    Parameters<typeof findTrap>[0]["chain"];
 
 function chainClient(_chain: EveryChain): void {}
 
@@ -84,6 +115,13 @@ type GeneratedLocation = Parameters<
 >[0];
 export const toGenerated: GeneratedLocation = {} as Location;
 export const fromGenerated: Location = {} as GeneratedLocation;
+
+// What a consumer hands back to a real typed API must fit it: a decoded call into
+// Utility.batch_all, and the mint's arguments into Psm.mint.
+export const toBatchCall: Parameters<
+    PaseoAssetHub["tx"]["Utility"]["batch_all"]
+>[0]["calls"][number] = {} as Call;
+export const toMint: Parameters<PaseoAssetHub["tx"]["Psm"]["mint"]>[0] = {} as PsmMintArgs;
 
 // A descriptor read with `@parity/trinity-stack` passes as the one `conversionNetwork` reads. The
 // second line is this check's own negative control: a descriptor without its chains must not.
