@@ -10,8 +10,12 @@ import { useProductSDK } from "./context.js";
 /**
  * Hook for key-value storage operations
  *
+ * A failed read, or a stored value that isn't valid JSON, sets `error` and
+ * shows `defaultValue`. The setter sets `error` and rejects when the write
+ * fails, so catch it where it is called.
+ *
  * @param key - Storage key
- * @param defaultValue - Default value if key doesn't exist
+ * @param defaultValue - Default value if key doesn't exist or can't be read
  *
  * @example
  * ```tsx
@@ -21,7 +25,7 @@ import { useProductSDK } from "./context.js";
  *   if (loading) return <div>Loading...</div>;
  *
  *   return (
- *     <button onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}>
+ *     <button onClick={() => setTheme(theme === 'light' ? 'dark' : 'light').catch(() => {})}>
  *       Current: {theme}
  *     </button>
  *   );
@@ -53,6 +57,8 @@ export function useLocalStorage<T = string>(
                 }
             } catch (e) {
                 if (mounted) {
+                    // Not the previous key's value, which may still be set.
+                    setValue(defaultValue ?? null);
                     setError(e instanceof Error ? e : new Error(String(e)));
                     setLoading(false);
                 }
@@ -86,8 +92,11 @@ export function useLocalStorage<T = string>(
 /**
  * Hook for string storage (simpler API)
  *
+ * A failed read sets `error` and shows `defaultValue`. The setter sets `error`
+ * and rejects when the write fails, so catch it where it is called.
+ *
  * @param key - Storage key
- * @param defaultValue - Default value
+ * @param defaultValue - Default value if key doesn't exist or can't be read
  */
 export function useLocalStorageString(
     key: string,
@@ -113,6 +122,8 @@ export function useLocalStorageString(
                 }
             } catch (e) {
                 if (mounted) {
+                    // Not the previous key's value, which may still be set.
+                    setValue(defaultValue ?? null);
                     setError(e instanceof Error ? e : new Error(String(e)));
                     setLoading(false);
                 }

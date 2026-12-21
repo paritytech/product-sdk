@@ -131,6 +131,14 @@ if (import.meta.vitest) {
             expect(await kv.get("missing")).toBeNull();
         });
 
+        test("getJSON rejects on a stored value that isn't valid JSON", async () => {
+            const kv = await createLocalKvStore({
+                hostLocalStorage: createFakeHostLocalStorage({ seed: { theme: "dark" } }),
+            });
+            expect(await kv.get("theme")).toBe("dark");
+            await expect(kv.getJSON("theme")).rejects.toThrow(SyntaxError);
+        });
+
         test("reports missing keys the way the host does", async () => {
             const host = createFakeHostLocalStorage();
             expect(await host.readString("nope")).toBe("");

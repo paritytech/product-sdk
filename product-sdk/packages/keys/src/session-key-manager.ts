@@ -1,7 +1,7 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 import { generateMnemonic } from "@polkadot-labs/hdkd-helpers";
-import type { HostLocalStorage, LocalKvStore } from "@parity/product-sdk-local-storage";
+import type { LocalKvStore } from "@parity/product-sdk-local-storage";
 
 import { seedToAccount } from "./seed-to-account.js";
 import type { SessionKeyInfo } from "./types.js";
@@ -147,25 +147,15 @@ if (import.meta.vitest) {
             expect(loaded.account.ss58Address).toBe(created.account.ss58Address);
         });
 
-        test("getOrCreate keeps the stored key when the host read fails", async () => {
-            const { createLocalKvStore } = await import("@parity/product-sdk-local-storage");
-            const data = new Map<string, string>([["default", TEST_MNEMONIC]]);
-            const store = await createLocalKvStore({
-                hostLocalStorage: {
-                    async readString() {
-                        throw new Error("host read failed");
-                    },
-                    async writeString(key: string, value: string) {
-                        data.set(key, value);
-                    },
-                    async clear(key: string) {
-                        data.delete(key);
-                    },
-                } as unknown as HostLocalStorage,
-            });
+        test("getOrCreate keeps the stored key when the store read fails", async () => {
+            const store = mockLocalKvStore();
+            store.data.set("default", TEST_MNEMONIC);
+            store.get = async () => {
+                throw new Error("host read failed");
+            };
             const skm = new SessionKeyManager({ store });
             await expect(skm.getOrCreate()).rejects.toThrow("host read failed");
-            expect(data.get("default")).toBe(TEST_MNEMONIC);
+            expect(store.data.get("default")).toBe(TEST_MNEMONIC);
         });
 
         test("clear removes mnemonic from store", async () => {
