@@ -297,7 +297,9 @@ describes each.
 
 `tickTimeoutMs` bounds each chain read. `inclusionTimeoutMs` bounds the wait for a block to
 include the submit; past it the tick fails, and a later tick reads from the chain what became of
-the submit.
+the submit. The submit goes through `submitAndWatch` of `@parity/product-sdk-tx`: when it fails
+for anything but a rejection in a block, the tick's error carries that package's error as its
+`cause`.
 
 A tick never ends a run for the time it has taken. `state.fundsSeenAt` is when a tick first saw
 the deposit, and the caller ends a conversion that has not credited People within a bound of its

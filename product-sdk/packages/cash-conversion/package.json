@@ -23,6 +23,7 @@
     "dependencies": {
         "@parity/product-sdk-descriptors": "workspace:*",
         "@parity/product-sdk-errors": "workspace:*",
+        "@parity/product-sdk-tx": "workspace:*",
         "@parity/result": "workspace:*",
         "@polkadot-api/signers-common": "catalog:",
         "@polkadot-api/substrate-bindings": "catalog:",

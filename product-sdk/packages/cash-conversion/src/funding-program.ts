@@ -54,6 +54,7 @@
  * account, People runs the program Asset Hub forwards. A program that would fail on either chain,
  * trap assets, or land short of the target is reported instead of submitted.
  */
+import type { SubmittableTransaction } from "@parity/product-sdk-tx";
 import type { Result } from "@parity/result";
 import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
 import {
@@ -110,11 +111,12 @@ export type Versioned = { type: string; value: unknown };
 type RuntimeResult<T> = { success: true; value: T } | { success: false; value: unknown };
 
 /**
- * A transaction the runtime can price, with the call it carries. The fee is priced for a
+ * A transaction the runtime can price and take, with the call it carries. The fee is priced for a
  * transaction creator, as papi builds signed transactions: the account's own, or a fake one of
- * its key type, since the fee does not depend on the balance.
+ * its key type, since the fee does not depend on the balance. A submit signs with the account's
+ * own, through `submitAndWatch` of `@parity/product-sdk-tx`.
  */
-export interface ProgramTx {
+export interface ProgramTx extends Pick<SubmittableTransaction, "createSubmitAndWatch"> {
     decodedCall: Call;
     getEstimatedFees(
         creator: CommonSignerTxCreator,

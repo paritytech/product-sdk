@@ -85,6 +85,7 @@
  * one read of People's traps says whether the CASH is there (trap.ts). FundingTrappedError then
  * ends the run as a recovery, and nothing is converted twice.
  */
+import { TxDispatchError, submitAndWatch } from "@parity/product-sdk-tx";
 import type { Result } from "@parity/result";
 import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
 import { AccountId } from "polkadot-api";
@@ -111,18 +112,14 @@ import {
     FundingTrappedError,
     NoPoolPriceError,
     ProgramRejectedError,
-    asError,
     attempt,
     okValue,
 } from "./errors.js";
 import {
     type AssetLegFees,
     type ExecuteArgs,
-    type Inclusion,
     type PeopleProgramApi,
     type ProgramTx,
-    type TxOptions,
-    type TxWatch,
     buildAssetFundingProgram,
     buildDirectFundingProgram,
     buildFundingProgram,
@@ -550,19 +547,29 @@ function markLanded(state: TickState, block: number, hash: string | null): void 
 }
 
 /**
+ * The mortality period a program is submitted with, in blocks. A short one: a submit whose answer
+ * was lost can only land while it lasts.
+ */
+const MORTALITY_PERIOD = 20;
+
+/** What became of a submitted program in the block that included it: it ran, or was rejected. */
+type Included = { ok: true } | { ok: false; dispatchError: unknown };
+
+/**
  * Signs and broadcasts the tier's one transaction and resolves with its outcome at inclusion.
  * Before the broadcast, `state` records what a tick that never hears the answer needs; a program
  * that landed keeps it, with the block it was seen in, until finality settles it. A rejection is
- * the caller's to describe.
+ * the caller's to describe. `options` names the asset the dispatch fee is charged in, the native
+ * when absent.
  */
 async function submitConversion(
     input: AccountInput,
     state: TickState,
     balances: FundingBalances,
     tx: Pick<ProgramTx, "createSubmitAndWatch">,
-    options: TxOptions | undefined,
+    options: { asset?: Location } | undefined,
     what: string,
-): Promise<Inclusion> {
+): Promise<Included> {
     const nonce = await readNonce(input, "best");
     // A lost submit found unmoved earlier this tick landed since; the next tick settles it.
     if (state.nonceAtSubmit !== null && nonce !== state.nonceAtSubmit) {
@@ -580,11 +587,27 @@ async function submitConversion(
     state.attempts += 1;
     input.onConversion?.({ type: "prepared" });
     await input.onBeforeSubmit?.();
-    const included = await includedInBlock(
-        tx.createSubmitAndWatch(input.signer, options),
-        input.inclusionTimeoutMs,
-        `${what} submit`,
-    );
+    const submitted = await submitAndWatch(tx, input.signer, {
+        timeoutMs: input.inclusionTimeoutMs,
+        mortalityPeriod: MORTALITY_PERIOD,
+        txOptions: options,
+    });
+    if (!submitted.ok) {
+        const failure = submitted.error;
+        // Only a rejection was in a block. Any other failure leaves the submit owed an answer.
+        if (!(failure instanceof TxDispatchError)) {
+            throw new CashConversionError(`${what} submit: ${failure.message}`, { cause: failure });
+        }
+        const { txHash, block } = failure;
+        if (txHash !== undefined && block !== undefined) {
+            input.onTx?.({ txHash, block: block.number });
+        }
+        state.nonceAtSubmit = null;
+        state.sentToPeople = null;
+        state.peopleFeeCash = null;
+        return { ok: false, dispatchError: failure.dispatchError };
+    }
+    const included = submitted.value;
     input.onTx?.({ txHash: included.txHash, block: included.block.number });
     if (isConverted(input.route, input.network, included)) {
         input.onConversion?.({
@@ -593,18 +616,12 @@ async function submitConversion(
             block: included.block.number,
         });
     }
-    if (included.ok) {
-        markLanded(state, included.block.number, included.block.hash);
-        // What went out, as the chain reports it on the pool tier; the dry run's figure stands on
-        // the others, and where the events do not say.
-        state.sentToPeople =
-            sentAmountOf(input.route, input.network, included.events) ?? state.sentToPeople;
-    } else {
-        state.nonceAtSubmit = null;
-        state.sentToPeople = null;
-        state.peopleFeeCash = null;
-    }
-    return included;
+    markLanded(state, included.block.number, included.block.hash);
+    // What went out, as the chain reports it on the pool tier; the dry run's figure stands on the
+    // others, and where the events do not say.
+    state.sentToPeople =
+        sentAmountOf(input.route, input.network, included.events) ?? state.sentToPeople;
+    return { ok: true };
 }
 
 /**
@@ -843,7 +860,7 @@ async function dryRunAndSubmit(
     { input, state, balances }: Conversion,
     what: string,
     execArgs: ExecuteArgs,
-    options: TxOptions | undefined,
+    options: { asset?: Location } | undefined,
     floor?: ExchangeFloor,
 ): Promise<void> {
     const { landed, received } = await reader(input)(

@@ -7,6 +7,7 @@
 // So each test reads what the tick did from the chain's side as well as from its state.
 
 import { paseo_individuality } from "@parity/product-sdk-descriptors/paseo-individuality";
+import { TxValidityError } from "@parity/product-sdk-tx";
 import { unwrapOk } from "@parity/result";
 import { AccountId, InvalidTxError, getTypedCodecs } from "polkadot-api";
 import { describe, expect, it } from "vitest";
@@ -410,8 +411,10 @@ type WatchLog = { open: boolean; finalityReported: boolean };
 type Observer = {
     next: (event: unknown) => void;
     error: (error: unknown) => void;
-    complete: () => void;
+    complete?: () => void;
 };
+/** The mortality every submit names. */
+const MORTALITY = { mortal: true, period: 20 };
 type LoseAnswer = "dropped" | "included";
 
 /** The block every inclusion is reported in. */
@@ -443,7 +446,7 @@ function scriptedWatch(txHash: string, log: WatchLog, land?: () => Outcome, erro
                     if (!log.open) return;
                     log.finalityReported = true;
                     observer.next({ type: "finalized", txHash, events: [], block, ...outcome });
-                    observer.complete();
+                    observer.complete?.();
                 });
             });
             return {
@@ -1779,7 +1782,7 @@ describe("tickOnce", () => {
         // The declared ceiling is exactly the weighed weight.
         expect(args.max_weight).toEqual({ ref_time: 1_000_000n, proof_size: 1_000n });
         // Dispatched with the fee in the native: no fee asset is named.
-        expect(tx!.options).toBeUndefined();
+        expect(tx!.options).toEqual({ mortality: MORTALITY });
         expect(world.state.nativeAh).toBe(0n);
     });
 
@@ -2237,7 +2240,7 @@ describe("tickOnce on the PSM tier", () => {
         expect(transferOf(tx!.args).remote_fees.value.value[0]!.fun.value).toBe(EARMARK);
         expect(tx!.args.max_weight).toEqual({ ref_time: 1_000_000n, proof_size: 1_000n });
         // The dispatch fee is charged in USDt, the one thing the account holds.
-        expect(tx!.options).toEqual({ asset: USDT });
+        expect(tx!.options).toEqual({ mortality: MORTALITY, asset: USDT });
     });
 
     it("holds the gate at the deposit the top-up was sized at: the native rising since does not raise it, nor its falling lower it", async () => {
@@ -2532,7 +2535,7 @@ describe("tickOnce on the PSM tier", () => {
     /** Drives one tick whose submit never hears back, bounded short, and expects the bound. */
     async function lostBatch(world: Driveable, state: TickState) {
         await expect(drivePsm(world, 1, state, { inclusionTimeoutMs: 20 })).rejects.toThrow(
-            /psm batch submit not in a block after 0.02s/,
+            /psm batch submit: Transaction timed out after 0.02s/,
         );
         expect(state).toMatchObject({ attempts: 1, xcmSubmitted: false, nonceAtSubmit: 0 });
     }
@@ -2587,7 +2590,7 @@ describe("tickOnce on the PSM tier", () => {
         await lostBatch(roomy, retried);
         roomy.state.refuse = null;
         await expect(drivePsm(roomy, 1, retried, { inclusionTimeoutMs: 20 })).rejects.toThrow(
-            /psm batch submit not in a block after 0.02s/,
+            /psm batch submit: Transaction timed out after 0.02s/,
         );
         expect(roomy.state.txs).toHaveLength(2);
         expect(retried).toMatchObject({ attempts: 2, nonceAtSubmit: 1 });
@@ -2709,7 +2712,7 @@ describe("tickOnce on the pool tier fed with an asset", () => {
         expect(transferOf(args).remote_fees.value.value[0]!.fun.value).toBe(EARMARK);
         expect(args.max_weight).toEqual({ ref_time: 1_000_000n, proof_size: 1_000n });
         // The dispatch fee is charged in USDC, the one thing the account holds.
-        expect(tx!.options).toEqual({ asset: USDC });
+        expect(tx!.options).toEqual({ mortality: MORTALITY, asset: USDC });
     });
 
     it("prices the delivery fee for the account's whole balance going into the asset pool", async () => {
@@ -3066,7 +3069,7 @@ describe("tickOnce on the pool tier fed with an asset", () => {
         const fedWithUsdt: ConversionRoute = { tier: "pool", external: USDT };
         const run = await drive(world, 4, freshTickState(), fedWithUsdt, ASSET_TERMS);
         expect(run.steps).toEqual(["convert", "done"]);
-        expect(world.state.txs[0]!.options).toEqual({ asset: USDT });
+        expect(world.state.txs[0]!.options).toEqual({ mortality: MORTALITY, asset: USDT });
     });
 });
 
@@ -3118,7 +3121,7 @@ describe("tickOnce on the direct tier", () => {
         expect(transferOf(args).remote_fees.value.value[0]!.fun.value).toBe(EARMARK);
         expect(args.max_weight).toEqual({ ref_time: 1_000_000n, proof_size: 1_000n });
         // The dispatch fee is charged in CASH, the one thing the account holds.
-        expect(tx!.options).toEqual({ asset: CASH });
+        expect(tx!.options).toEqual({ mortality: MORTALITY, asset: CASH });
     });
 
     it("gates on the target, then on the sized deposit: short of the bare target waits without the fee reads", async () => {
@@ -3310,7 +3313,7 @@ const withOverrides = (
 /** Drives one tick whose submit never hears back, bounded short, and expects the bound. */
 async function lostTick(world: Driveable, state: TickState) {
     await expect(withOverrides(world, 1, state, { inclusionTimeoutMs: 20 })).rejects.toThrow(
-        /funding program submit not in a block after 0.02s/,
+        /funding program submit: Transaction timed out after 0.02s/,
     );
     expect(world.state.txs.at(-1)!.watch).toEqual({ open: false, finalityReported: false });
 }
@@ -3330,7 +3333,7 @@ async function includedUnfinalized(opts: Parameters<typeof scriptedWorld>[0] = {
 }
 
 describe("the submit, and the arrival on People", () => {
-    it("resolves every tier's submit at inclusion as prepared then converted, and lets the watch go before finality", async () => {
+    it("resolves every tier's submit at inclusion as prepared then converted, and lets the watch go once it reported finality", async () => {
         const tiers: Array<
             [Driveable & { nonce: { latest: number } }, ConversionRoute, ConversionTerms]
         > = [
@@ -3359,7 +3362,7 @@ describe("the submit, and the arrival on People", () => {
                 inclusionBlock: null,
             });
             expect(world.state.txs.map((tx) => tx.watch)).toEqual([
-                { open: false, finalityReported: false },
+                { open: false, finalityReported: true },
             ]);
             expect(world.nonce.latest).toBe(1);
         }
@@ -3497,16 +3500,43 @@ describe("the submit, and the arrival on People", () => {
         });
     });
 
-    it("fails on an invalid transaction with the chain's own error as the cause, leaving the submit owed an answer", async () => {
+    it("fails on an invalid transaction with the chain's own reason in the cause, leaving the submit owed an answer", async () => {
         const invalid = new InvalidTxError({ type: "Invalid", value: { type: "Stale" } });
         const world = funded({ invalidTx: invalid });
         const state = freshTickState();
         const error = await drive(world, 1, state).catch((e: unknown) => e);
         expect(error).toBeInstanceOf(CashConversionError);
-        expect((error as Error).cause).toBe(invalid);
+        expect((error as Error).message).toBe(
+            "funding program submit: Transaction failed before inclusion: Invalid.Stale",
+        );
+        const { cause } = error as Error;
+        expect(cause).toBeInstanceOf(TxValidityError);
+        expect((cause as TxValidityError).reason).toBe(invalid.error);
         expect(world.nonce.latest).toBe(0);
         expect(world.state.txs[0]!.watch.open).toBe(false);
         expect(state).toMatchObject({ attempts: 1, xcmSubmitted: false, nonceAtSubmit: 0 });
+    });
+
+    it("reports a program the chain rejected in a block as answered, not as converted, and keeps none of its figures", async () => {
+        const world = funded({ rejectSubmits: 1 });
+        const state = freshTickState();
+        const facts: ConversionFact[] = [];
+        const reported: unknown[] = [];
+        await expect(
+            withOverrides(world, 1, state, {
+                onConversion: (fact) => facts.push(fact),
+                onTx: (info) => reported.push(info),
+            }),
+        ).rejects.toThrow(/funding program dispatch rejected/);
+        const txHash = `0x${"1".padStart(64, "0")}`;
+        expect(reported).toEqual([{ txHash, block: INCLUSION_BLOCK }]);
+        expect(facts).toEqual([{ type: "prepared" }]);
+        expect(state).toMatchObject({
+            xcmSubmitted: false,
+            nonceAtSubmit: null,
+            sentToPeople: null,
+            peopleFeeCash: null,
+        });
     });
 
     it("sends again under the same nonce when a lost submit never landed", async () => {
@@ -3518,7 +3548,7 @@ describe("the submit, and the arrival on People", () => {
         };
         await expect(
             withOverrides(world, 1, state, { inclusionTimeoutMs: 20, onBeforeSubmit }),
-        ).rejects.toThrow(/funding program submit not in a block after 0.02s/);
+        ).rejects.toThrow(/funding program submit: Transaction timed out after 0.02s/);
         expect(world.state.txs[0]!.watch).toEqual({ open: false, finalityReported: false });
         expect(state).toMatchObject({ attempts: 1, xcmSubmitted: false, nonceAtSubmit: 0 });
 
