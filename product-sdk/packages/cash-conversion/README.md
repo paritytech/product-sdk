@@ -231,6 +231,10 @@ own fees.
 `tickOnce` is one pass of the conversion. The caller runs it at its own pace and keeps a
 `TickState` between passes, starting from `freshTickState()`.
 
+The tick is for an account that receives one deposit and serves one run, as a provider's deposit
+address does. It converts everything the account holds of the route's asset beyond its fees, so
+it is not for an account that holds other funds in that asset.
+
 ```ts
 const codecs = await getTypedCodecs(polkadot_individuality);
 const state = freshTickState();
@@ -242,9 +246,7 @@ const tick = await tickOnce(
         network: network.value,
         route: route.value,
         transfer: transfer.value,
-        address,
         signer,
-        beneficiaryHex,
         target: cashWanted,
         terms: sizing.value,
         slippageBps: 100n,
@@ -259,10 +261,10 @@ const tick = await tickOnce(
 if (tick.ok && tick.value.step === "done") console.log("the CASH is on People");
 ```
 
-`address`, `signer` and `beneficiaryHex` are the one account's: its address, its transaction
-creator, which signs the conversion, and its public key. `getTypedCodecs` is polkadot-api's. Here
-`slippageBps` is how far below its quote a pool exchange may fill. The figures above are examples:
-the package defaults none of them.
+`signer` is the account's transaction creator. It signs the conversion, and its public key, an
+account id of 32 bytes, is the account that holds the deposit and is credited on People.
+`getTypedCodecs` is polkadot-api's. Here `slippageBps` is how far below its quote a pool exchange
+may fill. The figures above are examples: the package defaults none of them.
 
 A tick reads the deposit on Asset Hub and the CASH on People, and does at most one thing. Its
 `step` says which:
@@ -277,9 +279,6 @@ A tick reads the deposit on Asset Hub and the CASH on People, and does at most o
 Before it submits, a tick prices the program and runs it on both chains without submitting it. It
 does not submit one that a chain would reject, that would trap assets or that would land short.
 
-The account serves one run. A tick converts everything the account holds of the route's asset
-beyond its fees, so anything else it held of that asset goes with the deposit.
-
 `tickOnce` changes `state` in place, also when it fails, so the caller saves `state` after every
 tick whatever the tick returned. A run resumed from a saved state continues from what the chains
 show: a submit whose answer was lost is settled from the chain on a later tick. `onBeforeSubmit`
@@ -287,7 +286,7 @@ runs right before the broadcast, which is the moment to save a state that a cras
 The sizing's figures and the state hold bigints, which JSON refuses, so a caller that saves them
 as JSON writes each one in a form of its own, as `encodeRoute` does for a route.
 
-Keep calling after a `done` until `state.inclusionBlock` is `null`. Until then the chain can still
+Keep calling after a `done` until a tick answers `settled: true`. Until then the chain can still
 replace the block the program is in, and a later tick then takes the `done` back and sends the
 program again.
 
@@ -298,8 +297,14 @@ describes each.
 
 `tickTimeoutMs` bounds each chain read. `inclusionTimeoutMs` bounds the wait for a block to
 include the submit; past it the tick fails, and a later tick reads from the chain what became of
-the submit. `state.fundsSeenAt` is when a tick first saw the deposit, for a caller that bounds how
-long a conversion may take.
+the submit.
+
+A tick never ends a run for the time it has taken. `state.fundsSeenAt` is when a tick first saw
+the deposit, and the caller ends a conversion that has not credited People within a bound of its
+own. That bound is also what ends one case the tick reads wrong: a submit whose answer was lost
+and whose program the chain rejected, on a deposit that the rejection's fee left short of what the
+conversion needs. The tick reads it as landed and answers `await-arrival` from then on, also once
+the account is topped up.
 
 ## Reads answer from the best block
 
@@ -321,7 +326,7 @@ and throw on input they cannot read, such as an asset id that is not a whole num
 | `DepositBelowFeesError` | A fee estimator: the deposit does not cover what the program keeps back for its own fees |
 | `TargetBelowFeesError` | `sizeFunding`: the target does not cover what its program keeps back for its own fees. Its `cause` is the estimator's `DepositBelowFeesError` |
 | `ProgramRejectedError` | A dry run: Asset Hub rejects the call. Its `dispatchError` is the chain's own |
-| `CashConversionInputError` | `sizeFunding`, `quoteDepositValue` and a tick: an amount or a count out of range, or terms that are not the route's. The same input fails the same way |
+| `CashConversionInputError` | `sizeFunding`, `quoteDepositValue` and a tick: an amount or a count out of range, terms that are not the route's, or a signer whose public key is not an account id. The same input fails the same way |
 | `FundingPriceError` | A tick: the deposit covers what the conversion needs, but the pool's quote for it is under the target. Nothing was submitted, and a later tick converts once the price covers the target |
 | `FundingHeldError` | A tick, ending the run with the deposit still on the account. Its `kind` says why. `unavailable`: the PSM refused the mint `maxPsmRefusals` times over the run. `will-not-serve`: the PSM refused the swap as quoted. `rejected`: the chain rejected the program `maxProgramRejections` times in a row with the same answer, each costing its dispatch fee |
 | `FundingShortfallError` | A tick, ending the run: the CASH arrived on People and left the account short of the target, because People's fee took more than was sent along for it. `arrived` and `needed` are the two figures |

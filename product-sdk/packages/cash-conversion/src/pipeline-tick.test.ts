@@ -193,7 +193,9 @@ const DIRECT_TERMS: ConversionTerms = {
 const BENEFICIARY_HEX = `0x${"07".repeat(32)}`;
 const BENEFICIARY_SS58 = AccountId(42).dec(new Uint8Array(32).fill(7));
 const FEE_RECEIVER_SS58 = AccountId(42).dec(new Uint8Array(32).fill(9));
-const ACCOUNT = "5Account";
+/** The account's key, as its signer carries it, and the address the tick works out from it. */
+const ACCOUNT_KEY = new Uint8Array(32).fill(7);
+const ACCOUNT = AccountId().dec(ACCOUNT_KEY);
 
 describe("decideStep", () => {
     const targets = { target: SETTLE, depositNeeded: QUOTED + KEEP };
@@ -1647,6 +1649,7 @@ async function drive(
 ) {
     const steps: FundingStep[] = [];
     const submitted: boolean[] = [];
+    const settled: boolean[] = [];
     let now = 1_000;
     for (let tick = 0; tick < ticks; tick += 1) {
         now += 1_000;
@@ -1660,9 +1663,7 @@ async function drive(
                 network: NETWORK,
                 route,
                 transfer: "teleport",
-                address: ACCOUNT,
-                signer: {} as never,
-                beneficiaryHex: BENEFICIARY_HEX,
+                signer: { publicKey: ACCOUNT_KEY } as never,
                 target: SETTLE,
                 terms,
                 slippageBps: 200n,
@@ -1678,9 +1679,10 @@ async function drive(
         if (!result.ok) throw result.error;
         steps.push(result.value.step);
         submitted.push(result.value.submitted);
+        settled.push(result.value.settled);
         if (result.value.step === "done") break;
     }
-    return { steps, submitted, state, txs: world.state.txs.map((t) => t.call) };
+    return { steps, submitted, settled, state, txs: world.state.txs.map((t) => t.call) };
 }
 
 /** What a run failed with, for a test that reads the error's fields. */
@@ -1693,6 +1695,7 @@ describe("tickOnce", () => {
         const idle = await drive(world, 1);
         expect(idle.steps).toEqual(["await-deposit"]);
         expect(idle.submitted).toEqual([false]);
+        expect(idle.settled).toEqual([false]);
         expect(idle.state.fundsSeenAt).toBeNull();
 
         world.state.nativeAh = MAX_IN + KEEP;
@@ -1830,6 +1833,37 @@ describe("tickOnce", () => {
         expect(state).toEqual(freshTickState());
         return (error as Error).message;
     }
+
+    it("refuses a signer whose public key is not an account id of 32 bytes", async () => {
+        for (const length of [31, 33]) {
+            const signer = { publicKey: new Uint8Array(length).fill(7) } as never;
+            expect(await refusedInput({ signer })).toBe(
+                `the signer's public key is ${length} bytes, not an account id of 32`,
+            );
+        }
+    });
+
+    it("takes the account from the signer, whatever address or key the input still carries", async () => {
+        const world = scriptedWorld();
+        world.state.nativeAh = FUND;
+        const dryRunApi = world.api.apis.DryRunApi;
+        const dryRun = dryRunApi.dry_run_call;
+        let origin: unknown;
+        dryRunApi.dry_run_call = async (...args: Parameters<typeof dryRun>) => {
+            origin = args[0];
+            return dryRun(...args);
+        };
+        const stale = { address: "5Other", beneficiaryHex: `0x${"09".repeat(32)}` };
+        await drive(world, 1, freshTickState(), POOL, NATIVE_TERMS, stale as never);
+        expect(origin).toEqual({ type: "system", value: { type: "Signed", value: ACCOUNT } });
+        const transfer = instruction(world.state.txs[0]!.args, "InitiateTransfer") as {
+            remote_xcm: Array<{ value?: unknown }>;
+        };
+        const deposit = transfer.remote_xcm[2]!.value as {
+            beneficiary: { interior: { value: { value: { id: string } } } };
+        };
+        expect(deposit.beneficiary.interior.value.value.id).toBe(BENEFICIARY_HEX);
+    });
 
     it("refuses a slippage or a quote floor that is not a share of a quote, and takes both ends of the range", async () => {
         for (const share of [-1n, 10_000n]) {
@@ -3358,13 +3392,14 @@ describe("the submit, and the arrival on People", () => {
         }
     });
 
-    it("is done at People's best block before either chain finalizes, and keeps the record of the submit until Asset Hub does", async () => {
+    it("is done at People's best block before either chain finalizes, and keeps the record of the submit, unsettled, until Asset Hub does", async () => {
         const world = funded({ arrivalAfterReads: 1 });
         world.chain.finalityHeld = true;
         world.people.finalityHeld = true;
         const state = freshTickState();
         const run = await drive(world, 2, state);
         expect(run.steps).toEqual(["convert", "done"]);
+        expect(run.settled).toEqual([false, false]);
         // The finalized People block was never asked, and does not show the CASH yet.
         expect(world.people.reads).not.toContain("finalized");
         expect(await world.people.read(ACCOUNT, "finalized")).toBe(0n);
@@ -3374,9 +3409,11 @@ describe("the submit, and the arrival on People", () => {
             inclusionBlock: INCLUSION_BLOCK,
         });
 
-        // Done again once the chain is final, with the record let go.
+        // Done again once the chain is final, with the record let go, and settled.
         world.chain.finalize();
-        expect((await drive(world, 1, state)).steps).toEqual(["done"]);
+        const final = await drive(world, 1, state);
+        expect(final.steps).toEqual(["done"]);
+        expect(final.settled).toEqual([true]);
         expect(state).toMatchObject({
             xcmSubmitted: true,
             nonceAtSubmit: null,
@@ -3395,6 +3432,8 @@ describe("the submit, and the arrival on People", () => {
         };
         const first = await withOverrides(world, 2, state, { onBeforeSubmit });
         expect(first.steps).toEqual(["convert", "done"]);
+        // A done the chain may still take back is not settled.
+        expect(first.settled).toEqual([false, false]);
 
         // The block is gone from both chains: the deposit is back, the CASH is not.
         world.discard();

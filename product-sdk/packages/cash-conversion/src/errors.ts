@@ -98,8 +98,9 @@ export class ProgramRejectedError extends CashConversionError {
 }
 
 /**
- * The caller gave something no chain read could mend: an amount or a count out of range, or terms
- * that are not the route's. Calling again with the same input fails the same way.
+ * The caller gave something no chain read could mend: an amount or a count out of range, terms
+ * that are not the route's, or a signer whose public key is not an account id. Calling again with
+ * the same input fails the same way.
  */
 export class CashConversionInputError extends CashConversionError {
     constructor(message: string, options?: ErrorOptions) {

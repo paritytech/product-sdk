@@ -18,7 +18,9 @@
  *
  * THE CLOCK STARTS WHEN FUNDS ARE SEEN, not when the run does. Waiting for a deposit has no
  * natural bound, while the conversion after it does: a submitted program that never credits
- * People is a fault.
+ * People is a fault. A tick never ends a run for the time it has taken: `state.fundsSeenAt` is
+ * when funds were first seen, and whoever drives the ticks ends a conversion that has not
+ * credited People within a bound of its own.
  *
  * BALANCE-DRIVEN AND RE-ENTRANT. Every tick reads the two balances and performs the next step, so
  * a run resumed from saved state continues from the chain, never from memory. Nothing is bought
@@ -43,7 +45,8 @@
  * nonce cannot tell the two apart, since the conversion empties the account, the account is
  * reaped, and a reaped account's nonce starts over. A done run stays done while its block stands,
  * whatever has since been taken off People. Whoever drives the ticks keeps calling after a done
- * until that block is final, and takes the done back when the block was dropped.
+ * until that block is final, which a tick reports as settled, and takes the done back when the
+ * block was dropped.
  *
  * A PSM REFUSAL IS RETRIED, THEN HELD. A mint the PSM refuses, the pair paused or the mint over
  * its ceiling, is tried again on the next tick, and the refusal numbered `maxPsmRefusals` over
@@ -84,6 +87,8 @@
  */
 import type { Result } from "@parity/result";
 import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
+import { AccountId } from "polkadot-api";
+import { toHex } from "polkadot-api/utils";
 import {
     type AssetHubDepositReads,
     type Location,
@@ -416,12 +421,11 @@ export interface TickInput {
     route: ConversionRoute;
     /** How the CASH moves to People, as `chooseCashTransfer` answered. */
     transfer: CashTransfer;
-    /** The account's address, which holds the deposit and is credited on People. */
-    address: string;
-    /** The account's transaction creator. */
+    /**
+     * The transaction creator of the account that holds the deposit and is credited on People. It
+     * signs the conversion, and its public key, an account id of 32 bytes, is the account.
+     */
     signer: CommonSignerTxCreator;
-    /** The account's public key, as the program names it. */
-    beneficiaryHex: string;
     /** The CASH the account must hold on People for the run to be done. */
     target: bigint;
     /** What the conversion is held to, as `sizeFunding` or `quoteDepositValue` gave it. */
@@ -472,12 +476,37 @@ export interface TickInput {
     onConversion?: (fact: ConversionFact) => void;
 }
 
+/** A tick's input with the account its signer signs for. */
+type AccountInput = TickInput & {
+    /** The account's address, which holds the deposit and is credited on People. */
+    address: string;
+    /** The account's public key, as the program names it. */
+    beneficiaryHex: string;
+};
+
+/** The input with the account of `input.signer`, whose public key is the account id. */
+function withAccount(input: TickInput): AccountInput {
+    const { publicKey } = input.signer;
+    if (publicKey.length !== 32) {
+        throw new CashConversionInputError(
+            `the signer's public key is ${publicKey.length} bytes, not an account id of 32`,
+        );
+    }
+    return { ...input, address: AccountId().dec(publicKey), beneficiaryHex: toHex(publicKey) };
+}
+
 /** What a tick did. */
 export interface TickOutcome {
     step: FundingStep;
     balances: FundingBalances;
     /** A transaction went out and landed with its dispatch succeeding. */
     submitted: boolean;
+    /**
+     * The step is `done` and the tick keeps no block that still awaits finality. Until then the
+     * chain can discard the block the conversion landed in, and a later tick takes the `done`
+     * back: the caller keeps calling until a tick is settled.
+     */
+    settled: boolean;
 }
 
 type BlockTag = "best" | "finalized";
@@ -488,7 +517,7 @@ const reader =
     <T>(work: Promise<Result<T, CashConversionError>>, what: string): Promise<T> =>
         bounded(work, input.tickTimeoutMs, what).then(okValue);
 
-const readNonce = (input: TickInput, at: BlockTag) =>
+const readNonce = (input: AccountInput, at: BlockTag) =>
     bounded(
         input.chain.assetHub.apis.AccountNonceApi.account_nonce(input.address, { at }),
         input.tickTimeoutMs,
@@ -502,7 +531,7 @@ const readBlockNumber = (input: TickInput, at: BlockTag) =>
         `block number read (${at})`,
     );
 
-const readDepositAt = (input: TickInput, at: BlockTag, keepAlive = false) =>
+const readDepositAt = (input: AccountInput, at: BlockTag, keepAlive = false) =>
     reader(input)(
         readDeposit(input.chain, routeAsset(input.route, input.network), input.address, {
             at,
@@ -527,7 +556,7 @@ function markLanded(state: TickState, block: number, hash: string | null): void 
  * the caller's to describe.
  */
 async function submitConversion(
-    input: TickInput,
+    input: AccountInput,
     state: TickState,
     balances: FundingBalances,
     tx: Pick<ProgramTx, "createSubmitAndWatch">,
@@ -612,11 +641,11 @@ function rejected(
  * nonce may go out again; the nonce moved with the deposit still convertible, the program failed
  * at dispatch and the tick goes on to re-gate and retry. A paid rejection whose fee left the
  * deposit short of the gate reads as landed too, and the run then waits for an arrival that does
- * not come. A program that landed is in the best block or an earlier one, so that is the block
- * finality is then checked against.
+ * not come, until whoever drives the ticks ends it. A program that landed is in the best block or
+ * an earlier one, so that is the block finality is then checked against.
  */
 async function settleLostSubmit(
-    input: TickInput,
+    input: AccountInput,
     state: TickState,
     balances: FundingBalances,
     depositNeeded: bigint,
@@ -640,7 +669,7 @@ async function settleLostSubmit(
  * block, the account there shows whether the program ran: its nonce moved, or its deposit gone
  * with the reaped account.
  */
-async function convertedAtFinalized(input: TickInput, nonceAtSubmit: number): Promise<boolean> {
+async function convertedAtFinalized(input: AccountInput, nonceAtSubmit: number): Promise<boolean> {
     const [nonce, deposit] = await Promise.all([
         readNonce(input, "finalized"),
         readDepositAt(input, "finalized"),
@@ -655,7 +684,7 @@ async function convertedAtFinalized(input: TickInput, nonceAtSubmit: number): Pr
  * latch is released so the tick re-gates and sends again under the same nonce.
  */
 async function settleInclusion(
-    input: TickInput,
+    input: AccountInput,
     state: TickState,
     nonceAtSubmit: number,
     inclusionBlock: number,
@@ -700,7 +729,7 @@ type Gate = { depositNeeded: bigint; forTarget: bigint; fees: AssetLegFees | nul
  * than is still owed.
  */
 async function gateOf(
-    input: TickInput,
+    input: AccountInput,
     balances: FundingBalances,
     buyNow: bigint,
     owedWhole: boolean,
@@ -793,7 +822,7 @@ function assetOf(route: ConversionRoute): Location {
 
 /** What a conversion works from: the tick's input and state, the balances it read, and what it must buy. */
 interface Conversion {
-    input: TickInput;
+    input: AccountInput;
     state: TickState;
     balances: FundingBalances;
     /** The CASH to buy: what People still lacks of the target, and the buffer. */
@@ -1124,7 +1153,7 @@ function pricedFees(gate: Gate, tier: string): AssetLegFees {
     return gate.fees;
 }
 
-async function tick(input: TickInput, state: TickState): Promise<TickOutcome> {
+async function tick(input: AccountInput, state: TickState): Promise<TickOutcome> {
     const { network, route, terms } = input;
     const read = reader(input);
     const cashOnPeopleAt = (at: BlockTag) =>
@@ -1247,7 +1276,10 @@ async function tick(input: TickInput, state: TickState): Promise<TickOutcome> {
     if (state.fundsSeenAt === null && effective !== "await-deposit") {
         state.fundsSeenAt = input.now();
     }
-    if (effective !== "convert") return { step: effective, balances, submitted: false };
+    if (effective !== "convert") {
+        const settled = effective === "done" && state.inclusionBlock === null;
+        return { step: effective, balances, submitted: false, settled };
+    }
 
     const conversion: Conversion = {
         input,
@@ -1266,7 +1298,7 @@ async function tick(input: TickInput, state: TickState): Promise<TickOutcome> {
     } else {
         await swapThroughNativePool(conversion);
     }
-    return { step: effective, balances, submitted: true };
+    return { step: effective, balances, submitted: true, settled: false };
 }
 
 /**
@@ -1277,12 +1309,11 @@ async function tick(input: TickInput, state: TickState): Promise<TickOutcome> {
  * price, and no read failed. A tick that fails has changed `state` too, the record of a submit
  * owed an answer among it, so the caller keeps `state` whatever the tick returns. A returned
  * `done` holds while the program's block stands, and a later tick takes it back when the chain
- * discards the block: the caller keeps calling after a `done` until `state.inclusionBlock` is
- * null.
+ * discards the block: the caller keeps calling after a `done` until a tick is `settled`.
  */
 export function tickOnce(
     input: TickInput,
     state: TickState,
 ): Promise<Result<TickOutcome, CashConversionError>> {
-    return attempt(() => tick(input, state));
+    return attempt(() => tick(withAccount(input), state));
 }
