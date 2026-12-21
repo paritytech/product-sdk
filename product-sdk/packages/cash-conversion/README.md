@@ -74,6 +74,46 @@ for an amount: a quote does.
 `priceNativeFeeIn(chain, location, fee)` gives what a native fee costs in an asset when the
 transaction pays it in that asset, the pool's own fee included.
 
+## Routes
+
+A route is the tier that converts an asset. The PSM mints CASH against an asset it approves, one
+for one less its fee. The pool swaps, fed with the native or with another asset. The direct tier
+is for the asset CASH is backed by, which moves as it is.
+
+```ts
+const route = await chooseRoute(chain, network.value, {
+    direction: "mint",
+    internalAmount: cashWanted,
+    asset: assetHubLocal(1984),
+});
+if (!route.ok) throw route.error;
+const saved = JSON.stringify(encodeRoute(route.value));
+
+// Later, with no chain to ask.
+const resumed = recordedRoute(JSON.parse(saved));
+```
+
+`chooseRoute` decides once, at quote time. The native takes the pool, and the asset CASH is backed
+by takes the direct tier. Any other asset takes the PSM when its pair is approved and open, has
+room for the amount plus a margin, and the amount clears the PSM's minimum. Otherwise it takes the
+pool fed with that asset, which `chooseRoute` does not check exists: pass `canConvert` first.
+`cashWanted` is the CASH the mint must produce, in base units. For a `"redeem"`, `internalAmount`
+is the CASH it burns.
+
+The margin is ten percent of the amount, and at least 1 CASH on a mint or 20 on a redeem.
+`marginBps` and `marginFloor` on the query replace either part. With less margin the PSM is chosen
+with less room to spare, and the chain refuses the swap when that room is gone by the time it is
+submitted.
+
+The caller saves the route and converts with the saved one, so a run that resumes cannot take
+another tier than the one quoted. A location holds bigints, which JSON refuses: `encodeRoute`
+writes each as `{ "$bigint": "<digits>" }`, and `recordedRoute` reads a route back in that form or
+as it was chosen. It refuses a record it would have to guess about.
+
+`routeAsset(route, network)` is the route's asset on Asset Hub. `readRedeemCapacity` reads how
+much CASH can still be redeemed against an asset through the PSM, and `mintingOpen` whether the
+PSM still mints against it.
+
 ## CASH between the two chains
 
 `chooseCashTransfer(chain, network)` reads from the XCM trust of the two runtimes whether CASH
@@ -89,19 +129,20 @@ confirms it.
 
 ## Reads answer from the best block
 
-`readAssetFacts`, `priceNativeFeeIn` and the two balance reads take `{ at }` as their last
-argument, as papi does: `"finalized"` or a block hash reads another block.
+`readAssetFacts`, `priceNativeFeeIn`, `chooseRoute`, `readRedeemCapacity`, `mintingOpen` and the
+two balance reads take `{ at }` as their last argument, as papi does: `"finalized"` or a block
+hash reads another block.
 
 ## Errors
 
-The functions that read a chain or a descriptor return a `Result` from `@parity/result`: check
-`ok`, then take `value` or `error`. The pure helpers return plain values, and throw on input they
-cannot read, such as an asset id that is not a whole number.
+The functions that read a chain, a descriptor or a saved route return a `Result` from
+`@parity/result`: check `ok`, then take `value` or `error`. The pure helpers return plain values,
+and throw on input they cannot read, such as an asset id that is not a whole number.
 
 | Error | When |
 | --- | --- |
 | `StackDescriptorError` | `conversionNetwork`: no known stack has the connected Asset Hub, the descriptor is of another Asset Hub, or the stack does not have exactly one Asset Hub chain and one People chain with parachain ids, a single payment asset in Asset Hub's pallet-assets, and Coinage on People |
 | `NoCashTransferError` | `chooseCashTransfer`: the runtimes trust neither a teleport nor a reserve transfer of CASH |
-| `CashConversionError` | Any other failure, such as a chain read that did not answer, kept as its `cause`. The base class of the two above |
+| `CashConversionError` | Any other failure: a chain read that did not answer, kept as its `cause`, or a saved route `recordedRoute` refuses. The base class of the two above |
 
 All three pass `isSdkError` from `@parity/product-sdk-errors`.

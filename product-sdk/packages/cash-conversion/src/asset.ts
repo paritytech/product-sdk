@@ -128,6 +128,29 @@ export function localAssetId(location: Location): number | undefined {
 export const isNative = (location: Location): boolean =>
     location.parents === 1 && location.interior.type === "Here";
 
+/**
+ * Whether two locations name the same place, junction by junction. A field holding `undefined`
+ * counts as absent, and hex strings compare without regard to case, so a location written here
+ * matches the same one decoded from chain or read back from storage.
+ */
+export const sameLocation = (a: Location, b: Location): boolean => sameData(a, b);
+
+function sameData(a: unknown, b: unknown): boolean {
+    if (a === b) return true;
+    if (typeof a === "string" && typeof b === "string") {
+        return a.startsWith("0x") && b.startsWith("0x") && a.toLowerCase() === b.toLowerCase();
+    }
+    if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+    if (Array.isArray(a) !== Array.isArray(b)) return false;
+    const left = a as Record<string, unknown>;
+    const right = b as Record<string, unknown>;
+    const keys = (record: Record<string, unknown>) =>
+        Object.keys(record).filter((key) => record[key] !== undefined);
+    const leftKeys = keys(left);
+    if (leftKeys.length !== keys(right).length) return false;
+    return leftKeys.every((key) => sameData(left[key], right[key]));
+}
+
 type AssetDetails = { min_balance: bigint; is_sufficient: boolean };
 type AssetMetadata = { symbol: Uint8Array; decimals: number };
 

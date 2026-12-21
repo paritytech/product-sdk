@@ -41,6 +41,7 @@ export {
     localAssetId,
     priceNativeFeeIn,
     readAssetFacts,
+    sameLocation,
 } from "./asset.js";
 export type {
     AssetFacts,
@@ -63,6 +64,26 @@ export type {
     StackChain,
     StackDescriptor,
 } from "./stack.js";
+
+export {
+    chooseRoute,
+    encodeRoute,
+    isAssetPoolRoute,
+    mintingOpen,
+    readRedeemCapacity,
+    recordedRoute,
+    routeAsset,
+} from "./route.js";
+export type {
+    AssetPoolRoute,
+    ConversionRoute,
+    DirectRoute,
+    PoolRoute,
+    PsmReads,
+    PsmRoute,
+    RouteQuery,
+    SavedRoute,
+} from "./route.js";
 
 export { peopleAssetBalance, peopleNativeBalance } from "./people.js";
 export type { PeopleBalanceReads } from "./people.js";
