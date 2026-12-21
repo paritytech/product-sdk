@@ -69,7 +69,11 @@ export {
     SessionOverError,
     StorageFullError,
     TopUpRefusedError,
+    isTransient,
 } from "./errors.js";
+// For a provider's own calls: retry what `isTransient` says may clear, on the session's signal.
+export { retry, sleep } from "./time.js";
+export type { RetryOptions } from "./time.js";
 export type { FundingClient } from "./client.js";
 // The wire types a handler or a session call takes or returns.
 export type {
