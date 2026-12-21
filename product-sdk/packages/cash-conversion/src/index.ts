@@ -42,6 +42,7 @@ export {
     NoPoolPriceError,
     ProgramRejectedError,
     StackDescriptorError,
+    TargetBelowFeesError,
 } from "./errors.js";
 
 export {
@@ -134,14 +135,10 @@ export type {
     DryRunLanding,
     ExecuteArgs,
     FundingProgramFees,
-    Inclusion,
     Instruction,
     PeopleProgramApi,
     ProgramTx,
     PsmMintArgs,
-    TxOptions,
-    TxWatch,
-    TxWatchEvent,
     Versioned,
     VersionedXcm,
     Weight,

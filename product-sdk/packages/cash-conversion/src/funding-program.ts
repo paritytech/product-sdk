@@ -110,49 +110,16 @@ export type Versioned = { type: string; value: unknown };
 type RuntimeResult<T> = { success: true; value: T } | { success: false; value: unknown };
 
 /**
- * What a transaction says beyond its call, priced or submitted: the asset the dispatch fee is
- * charged in, the native when absent.
- */
-export interface TxOptions {
-    asset?: Location;
-}
-
-/** A transaction's outcome in a block it was found in. */
-export interface Inclusion {
-    txHash: string;
-    /** Whether the dispatch succeeded. A failed one rolled back whole and still paid its fee. */
-    ok: boolean;
-    /** The events the transaction emitted, in order. */
-    events: ReadonlyArray<{ type: string; value: { type: string; value?: unknown } }>;
-    block: { hash: string; number: number };
-    /** Why the dispatch failed, when `ok` is false. */
-    dispatchError?: unknown;
-}
-
-/** What a watched submit reports, as papi does. Only the events that carry an outcome are spelt out. */
-export type TxWatchEvent =
-    | ({ type: "inBestBlock" | "finalized" } & Inclusion)
-    | { type: "created" | "broadcasted" | "notInBestBlock"; txHash: string };
-
-/** A submitted transaction being watched: the part of papi's observable that is used here. */
-export interface TxWatch {
-    subscribe(observer: {
-        next(event: TxWatchEvent): void;
-        error(error: unknown): void;
-        complete(): void;
-    }): { unsubscribe(): void };
-}
-
-/**
- * A transaction the runtime can price and take, with the call it carries. The fee is priced for a
+ * A transaction the runtime can price, with the call it carries. The fee is priced for a
  * transaction creator, as papi builds signed transactions: the account's own, or a fake one of
- * its key type, since the fee does not depend on the balance. A submit signs with the account's
- * own and broadcasts at every subscription.
+ * its key type, since the fee does not depend on the balance.
  */
 export interface ProgramTx {
     decodedCall: Call;
-    getEstimatedFees(creator: CommonSignerTxCreator, options?: TxOptions): Promise<bigint>;
-    createSubmitAndWatch(creator: CommonSignerTxCreator, options?: TxOptions): TxWatch;
+    getEstimatedFees(
+        creator: CommonSignerTxCreator,
+        options?: { asset?: Location },
+    ): Promise<bigint>;
 }
 
 /** What `DryRunApi.dry_run_call` reports about a call. */

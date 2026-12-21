@@ -35,6 +35,7 @@ import {
     CashConversionInputError,
     DepositBelowFeesError,
     NoPoolPriceError,
+    TargetBelowFeesError,
     attempt,
     okValue,
 } from "./errors.js";
@@ -166,7 +167,9 @@ export interface NativeTerms {
     remoteFeeBuffer: bigint;
     /**
      * Native the deposit carries beyond the pool's quote, for the program's dispatch fee and its
-     * own fees. The conversion gate adds it to the pool's live quote.
+     * own fees, both as measured. They are paid in the native itself, so no pool's price moves
+     * them, and the room `slippageBps` gives on the quote is the only slack for a fee that rises.
+     * The conversion gate adds it to the pool's live quote.
      */
     keepNativeForFees: bigint;
 }
@@ -245,30 +248,50 @@ const assetSizing = (
 });
 
 /**
+ * The fees an estimator measured with a probe carved from what `target` needs. A probe under its
+ * own fees is a target too small to size.
+ */
+function feesProbedFor<Fees>(target: bigint, estimate: Result<Fees, CashConversionError>): Fees {
+    if (!estimate.ok && estimate.error instanceof DepositBelowFeesError) {
+        throw new TargetBelowFeesError(
+            `a target of ${target} does not cover what its program keeps back for its own fees`,
+            { cause: estimate.error },
+        );
+    }
+    return okValue(estimate);
+}
+
+/**
  * The deposit `route` asks for so that `target` CASH reaches the account on People, with the
  * figures the conversion is then held to. Every fee probe carries the amounts a real deposit
  * would, so the dispatch fee it measures is the submitted call's. Fails when a read fails, with
- * `NoPoolPriceError` when a pool gives no price, and with `DepositBelowFeesError` when the probe,
+ * `NoPoolPriceError` when a pool gives no price, and with `TargetBelowFeesError` when the probe,
  * which is carved from what must reach the conversion and not from the deposit asked, does not
- * cover the program's own fees: a target of a few hundredths of a CASH.
+ * cover the program's own fees.
  */
 export function sizeFunding(
     args: SizingContext & {
         route: ConversionRoute;
-        /** The CASH that must reach the account on People. */
+        /** The CASH that must reach the account on People, above zero. */
         target: bigint;
         /**
          * Headroom the deposit is asked above the pool's live quote, in basis points. Applied once,
          * here: the conversion gate checks the plain quote, so this is how far the pool may move
          * against the deposit between sizing and converting before it stops clearing the gate.
          * The surplus is converted with the rest, so what lands is never less than the target and
-         * can be up to this much more. Pool tiers only: the PSM's rate does not move.
+         * can be up to this much more. Pool tiers only: the PSM's rate does not move. On the tier
+         * fed with the native it is the only slack over the program's fees as well, which that
+         * tier asks as measured: at zero, a deposit of the size asked stops covering the target
+         * once a fee has risen.
          */
         slippageBps: bigint;
     },
 ): Promise<Result<FundingSizing, CashConversionError>> {
     return attempt(async () => {
         const { chain, network, route, transfer, feePayer, slippageBps } = args;
+        if (args.target <= 0n) {
+            throw new CashConversionInputError(`a target of ${args.target} is not above zero`);
+        }
         if (slippageBps < 0n) {
             throw new CashConversionInputError(
                 `a headroom of ${slippageBps} basis points is below zero`,
@@ -286,7 +309,8 @@ export function sizeFunding(
         };
 
         if (route.tier === "direct") {
-            const fees = okValue(
+            const fees = feesProbedFor(
+                args.target,
                 await estimateDirectProgramFees({ ...probe, depositUnderlying: buyTarget }),
             );
             const quotedDeposit = assetDepositNeeded(buyTarget, fees);
@@ -294,7 +318,8 @@ export function sizeFunding(
         }
 
         if (route.tier === "psm") {
-            const fees = okValue(
+            const fees = feesProbedFor(
+                args.target,
                 await estimatePsmBatchFees({
                     ...probe,
                     route,
@@ -311,7 +336,8 @@ export function sizeFunding(
                 await quoteAssetForCash(chain, network, route.external, buyTarget),
             );
             const assetInMax = withHeadroom(assetIn, slippageBps);
-            const fees = okValue(
+            const fees = feesProbedFor(
+                args.target,
                 await estimateAssetProgramFees({
                     ...probe,
                     asset: route.external,
@@ -332,7 +358,8 @@ export function sizeFunding(
             await quoteExactOut(chain, NATIVE, network.cash.location, buyTarget),
         );
         const nativeInMax = withHeadroom(nativeIn, slippageBps);
-        const fees = okValue(
+        const fees = feesProbedFor(
+            args.target,
             await estimateFundingProgramFees({
                 ...probe,
                 nativeBalance: nativeInMax,
@@ -365,7 +392,7 @@ export type DepositValue = ConversionTerms & {
 
 type ValueArgs = SizingContext & {
     route: ConversionRoute;
-    /** The deposit, in the route's deposit asset. */
+    /** The deposit, in the route's deposit asset, not below zero. */
     deposit: bigint;
     /** What is kept back from a pool's quote, in basis points below 10,000. Pool tiers only. */
     slippageBps: bigint;
@@ -392,6 +419,9 @@ export function quoteDepositValue(
 ): Promise<Result<DepositValue | null, CashConversionError>> {
     return attempt(async () => {
         const { deposit, slippageBps, claimUnit } = args;
+        if (deposit < 0n) {
+            throw new CashConversionInputError(`a deposit of ${deposit} is below zero`);
+        }
         if (claimUnit <= 0n) {
             throw new CashConversionInputError(`a claim unit of ${claimUnit} is not above zero`);
         }
@@ -400,8 +430,9 @@ export function quoteDepositValue(
                 `a share of ${slippageBps} basis points kept back is not between 0 and 9999`,
             );
         }
-        // People's fee does not depend on the amount, so the deposit stands in for it, or one
-        // claim unit where the deposit is too little for People to run a program on.
+        // People's fee does not depend on the amount, so the deposit, an amount of the route's
+        // asset, stands in for the CASH sent, or one claim unit where the deposit is too little
+        // for People to run a program on.
         const remoteFeeBuffer = await destinationFee(
             args,
             deposit > claimUnit ? deposit : claimUnit,
@@ -435,6 +466,9 @@ async function cashReachedBy(
         chain,
         network,
         beneficiaryHex: NO_ONE,
+        // The deposit stands in for the CASH sent here too, which is not known until the fees
+        // are. The earmark can then encode a few bytes longer or shorter than the submitted
+        // program's, and the dispatch fee measured differs from the call's by those bytes' price.
         remoteFeesCash: destinationEarmark(deposit, remoteFeeBuffer),
         transfer: args.transfer,
         feePayer: args.feePayer,

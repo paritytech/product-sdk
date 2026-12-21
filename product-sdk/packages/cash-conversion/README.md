@@ -211,7 +211,9 @@ its key type, since the fee does not depend on the account's balance.
 
 `slippageBps` is the headroom asked over a pool's quote, in basis points, so that a deposit still
 converts when the pool has moved a little since it was sized. It has no default, and the PSM and
-direct tiers, whose rate does not move, do not use it.
+direct tiers, whose rate does not move, do not use it. On the pool tier fed with the native it is
+also the only slack over the program's fees, which that tier asks as measured, so zero leaves
+none.
 
 `quoteDepositValue` prices a deposit that is already on the account. It takes `deposit` in place
 of the target, and `claimUnit`, the unit its answer is counted in, in CASH's base units. `receive`
@@ -221,7 +223,7 @@ is the share kept back from a pool's quote. It answers `null` when the deposit d
 own fees, or when less than one `claimUnit` would arrive.
 
 Both fail with `NoPoolPriceError` when a pool gives no price for the conversion or for its fees,
-and `sizeFunding` with `DepositBelowFeesError` when the target is too small to cover the program's
+and `sizeFunding` with `TargetBelowFeesError` when the target is too small to cover the program's
 own fees.
 
 ## Converting a deposit
@@ -317,12 +319,13 @@ and throw on input they cannot read, such as an asset id that is not a whole num
 | `NoCashTransferError` | `chooseCashTransfer`: the runtimes trust neither a teleport nor a reserve transfer of CASH |
 | `NoPoolPriceError` | `quoteExactOut`, `priceNativeFeeIn`, a fee estimator pricing a fee in an asset, `sizeFunding`, `quoteDepositValue` and a tick: the pair has no pool, or its pool holds too little for the amount |
 | `DepositBelowFeesError` | A fee estimator: the deposit does not cover what the program keeps back for its own fees |
+| `TargetBelowFeesError` | `sizeFunding`: the target does not cover what its program keeps back for its own fees. Its `cause` is the estimator's `DepositBelowFeesError` |
 | `ProgramRejectedError` | A dry run: Asset Hub rejects the call. Its `dispatchError` is the chain's own |
 | `CashConversionInputError` | `sizeFunding`, `quoteDepositValue` and a tick: an amount or a count out of range, or terms that are not the route's. The same input fails the same way |
 | `FundingPriceError` | A tick: the deposit covers what the conversion needs, but the pool's quote for it is under the target. Nothing was submitted, and a later tick converts once the price covers the target |
 | `FundingHeldError` | A tick, ending the run with the deposit still on the account. Its `kind` says why. `unavailable`: the PSM refused the mint `maxPsmRefusals` times over the run. `will-not-serve`: the PSM refused the swap as quoted. `rejected`: the chain rejected the program `maxProgramRejections` times in a row with the same answer, each costing its dispatch fee |
 | `FundingShortfallError` | A tick, ending the run: the CASH arrived on People and left the account short of the target, because People's fee took more than was sent along for it. `arrived` and `needed` are the two figures |
 | `FundingTrappedError` | A tick, ending the run: the program left the CASH in People's trap. `amount` is what the trap holds, which a claim must name exactly, `key` is the trap's key and `claimerHex` the account's public key |
-| `CashConversionError` | Any other failure: a chain read that did not answer, kept as its `cause`, a People that names no network, a saved route `recordedRoute` refuses, or a program a dry run refuses. The base class of the ten above |
+| `CashConversionError` | Any other failure: a chain read that did not answer, kept as its `cause`, a People that names no network, a saved route `recordedRoute` refuses, or a program a dry run refuses. The base class of the eleven above |
 
-All eleven pass `isSdkError` from `@parity/product-sdk-errors`.
+All twelve pass `isSdkError` from `@parity/product-sdk-errors`.

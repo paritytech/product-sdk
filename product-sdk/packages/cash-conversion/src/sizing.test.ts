@@ -14,6 +14,7 @@ import {
     CashConversionInputError,
     DepositBelowFeesError,
     NoPoolPriceError,
+    TargetBelowFeesError,
 } from "./errors.js";
 import type { ConversionRoute } from "./route.js";
 import {
@@ -482,22 +483,42 @@ describe("sizeFunding", () => {
         expect(unread.message).toMatch(/socket closed/);
     });
 
-    it("refuses, by its own class, a target too small for the probe to carry its fees, and a headroom below zero", async () => {
+    it("refuses, by a class that names the target and keeps the estimator's refusal, a target too small for the probe to carry its fees, on every tier", async () => {
+        const tooSmall = [
+            [DIRECT, 30_000n],
+            [PSM, 90_000n],
+            [POOL_FED_USDC, 100_000n],
+            [POOL, 70_000n],
+        ] as const;
+        for (const [route, target] of tooSmall) {
+            const { context } = scriptedChains();
+            const small = unwrapErr(
+                await sizeFunding({ ...context, route, target, slippageBps: SLIPPAGE_BPS }),
+            );
+            expect(isErrorOf(small, TargetBelowFeesError)).toBe(true);
+            expect(small.message).toBe(
+                `a target of ${target} does not cover what its program keeps back for its own fees`,
+            );
+            expect(small.cause).toBeInstanceOf(DepositBelowFeesError);
+        }
+    });
+
+    it("refuses a target that is not above zero, and a headroom below zero", async () => {
         const { context } = scriptedChains();
-        const small = unwrapErr(
-            await sizeFunding({
-                ...context,
-                route: PSM,
-                target: 90_000n,
-                slippageBps: SLIPPAGE_BPS,
-            }),
+        const refusal = async (amounts: { target: bigint; slippageBps: bigint }) => {
+            const error = unwrapErr(await sizeFunding({ ...context, route: POOL, ...amounts }));
+            expect(isErrorOf(error, CashConversionInputError)).toBe(true);
+            return error.message;
+        };
+        expect(await refusal({ target: 0n, slippageBps: SLIPPAGE_BPS })).toMatch(
+            /target of 0 is not above zero/,
         );
-        expect(isErrorOf(small, DepositBelowFeesError)).toBe(true);
-        const negative = unwrapErr(
-            await sizeFunding({ ...context, route: POOL, target: TARGET, slippageBps: -1n }),
+        expect(await refusal({ target: -1n, slippageBps: SLIPPAGE_BPS })).toMatch(
+            /target of -1 is not above zero/,
         );
-        expect(isErrorOf(negative, CashConversionInputError)).toBe(true);
-        expect(negative.message).toMatch(/headroom of -1 basis points is below zero/);
+        expect(await refusal({ target: TARGET, slippageBps: -1n })).toMatch(
+            /headroom of -1 basis points is below zero/,
+        );
     });
 });
 
@@ -662,7 +683,10 @@ describe("quoteDepositValue", () => {
         expect(unwrapErr(result).message).toMatch(/socket closed/);
     });
 
-    it("refuses a claim unit that is not above zero, and a share kept back outside what a quote can lose", async () => {
+    it("refuses a deposit below zero, a claim unit that is not above zero, and a share kept back outside what a quote can lose", async () => {
+        const negative = unwrapErr((await priced(POOL, -1n)).result);
+        expect(isErrorOf(negative, CashConversionInputError)).toBe(true);
+        expect(negative.message).toMatch(/deposit of -1 is below zero/);
         const refusal = async (pricing: { slippageBps: bigint; claimUnit: bigint }) => {
             const error = unwrapErr((await priced(POOL, 30_000_000_000n, pricing)).result);
             expect(isErrorOf(error, CashConversionInputError)).toBe(true);
