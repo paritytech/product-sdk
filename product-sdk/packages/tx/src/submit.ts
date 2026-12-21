@@ -62,7 +62,10 @@ function isInvalidTxError(error: unknown): error is InvalidTxError {
     );
 }
 
-function classifyFailure(event: { dispatchError?: unknown }, formatted: string): TxError {
+function classifyFailure(
+    event: { txHash: string; block?: TxResult["block"]; dispatchError?: unknown },
+    formatted: string,
+): TxError {
     // Only called on included events (best-block / finalized). A missing
     // dispatchError here is an anomalous included failure we couldn't decode —
     // NOT a pre-inclusion validity error (those arrive via InvalidTxError on the
@@ -70,6 +73,7 @@ function classifyFailure(event: { dispatchError?: unknown }, formatted: string):
     return new TxDispatchError(
         event.dispatchError,
         event.dispatchError == null ? "no decodable dispatch error" : formatted,
+        { txHash: event.txHash, block: event.block },
     );
 }
 
@@ -81,7 +85,8 @@ function classifyFailure(event: { dispatchError?: unknown }, formatted: string):
  *   transactions and Ink SDK `AsyncTransaction` wrappers (resolved automatically).
  * @param signer - The signer to use. Can come from the Host API
  *   (`getProductAccountSigner`) or {@link createDevSigner}.
- * @param options - Submission options (waitFor, timeout, mortality, status callback).
+ * @param options - Submission options (waitFor, timeout, mortality, status callback, and the
+ *   transaction's own options such as the asset the fee is paid in).
  * @returns A {@link Result}: `ok(TxResult)` once included/finalized, or `err(TxError)` on failure.
  *   The `err` channel carries a typed `TxError` — a `TxTimeoutError` (target state not reached
  *   within `timeoutMs`), `TxDispatchError` (on-chain dispatch failed, e.g. insufficient balance or
@@ -131,6 +136,7 @@ export async function submitAndWatch(
         try {
             const observable = resolvedTx.createSubmitAndWatch(signer, {
                 mortality: { mortal: true, period: mortalityPeriod },
+                ...options?.txOptions,
             });
 
             subscription = observable.subscribe({
@@ -369,6 +375,26 @@ if (import.meta.vitest) {
             if (!result.ok) expect(result.error).toBeInstanceOf(TxDispatchError);
         });
 
+        test("a failed dispatch carries the transaction's hash and the block it failed in", async () => {
+            const inBestBlock = await submitAndWatch(
+                createMockTx((h) => h.next(bestBlockFail)),
+                mockSigner,
+            );
+            expect(inBestBlock).toMatchObject({
+                ok: false,
+                error: { txHash: "0xabc", block: { hash: "0xblock1", number: 100, index: 0 } },
+            });
+            const finalized = await submitAndWatch(
+                createMockTx((h) => h.next(finalizedFail)),
+                mockSigner,
+                { waitFor: "finalized" },
+            );
+            expect(finalized).toMatchObject({
+                ok: false,
+                error: { txHash: "0xabc", block: { hash: "0xblock2", number: 101, index: 0 } },
+            });
+        });
+
         test("returns err(TxValidityError) when PAPI rejects with InvalidTxError (pre-inclusion)", async () => {
             // The real pre-inclusion path: PAPI errors the subscription with
             // an InvalidTxError carrying the decoded TransactionValidityError.
@@ -481,6 +507,40 @@ if (import.meta.vitest) {
             };
             await submitAndWatch(tx, mockSigner, { mortalityPeriod: 512 });
             expect(capturedOptions).toEqual({ mortality: { mortal: true, period: 512 } });
+        });
+
+        /** The options the transaction is handed when `submitAndWatch` is called with `options`. */
+        async function handedToTransaction(options: SubmitOptions): Promise<unknown> {
+            let handed: unknown;
+            const tx: SubmittableTransaction = {
+                createSubmitAndWatch: (_signer: CommonSignerTxCreator, given?: unknown) => {
+                    handed = given;
+                    return {
+                        subscribe: (handlers: MockSubscribeHandlers) => {
+                            queueMicrotask(() => handlers.next(bestBlockOk));
+                            return { unsubscribe: vi.fn() };
+                        },
+                    };
+                },
+            };
+            await submitAndWatch(tx, mockSigner, options);
+            return handed;
+        }
+
+        test("hands txOptions to the transaction beside the mortality", async () => {
+            const asset = { parents: 0, interior: { type: "Here" } };
+            expect(await handedToTransaction({ txOptions: { asset, nonce: 7 } })).toEqual({
+                mortality: { mortal: true, period: 256 },
+                asset,
+                nonce: 7,
+            });
+        });
+
+        test("a mortality in txOptions replaces the one mortalityPeriod sets", async () => {
+            const mortality = { mortal: true, period: 64, at: { hash: "0xf1", number: 90 } };
+            expect(
+                await handedToTransaction({ mortalityPeriod: 512, txOptions: { mortality } }),
+            ).toEqual({ mortality });
         });
 
         test("wraps signing rejection in TxSigningRejectedError", async () => {
