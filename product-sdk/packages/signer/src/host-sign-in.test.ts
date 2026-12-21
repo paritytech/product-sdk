@@ -23,14 +23,18 @@ function hostSession(initial: HostStatus = "Connected") {
     let accountRequests = 0;
     let accountFill = 0xa2;
     let nameRequests = 0;
+    let nameDelayMs = 0;
 
     const provider = {
         getUserId: () => {
             nameRequests++;
             const fill = accountFill;
+            const delay = nameDelayMs;
             return {
-                match: async (onOk: (v: unknown) => unknown) =>
-                    onOk({ primaryUsername: `user-${fill.toString(16)}` }),
+                match: async (onOk: (v: unknown) => unknown) => {
+                    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+                    return onOk({ primaryUsername: `user-${fill.toString(16)}` });
+                },
             };
         },
         getProductAccount: () => {
@@ -86,6 +90,10 @@ function hostSession(initial: HostStatus = "Connected") {
         /** Keep refusing the product account as signed out, even when signed in. */
         refuseAccount: () => {
             refuseWhileSignedIn = true;
+        },
+        /** Answer each name request after this long, as a prompt the user leaves open. */
+        delayName: (ms: number) => {
+            nameDelayMs = ms;
         },
         /** Answer each product account request after this long. */
         delayAccount: (ms: number) => {
@@ -296,7 +304,34 @@ describe("HostProvider sign-in status", () => {
         session.switchUser(0xc3);
         await vi.advanceTimersByTimeAsync(0);
         expect(session.nameRequests).toBe(2);
-        expect(accounts.map((a) => a[0]?.name)).toEqual(["user-c3"]);
+        expect(accounts.map((a) => a[0]?.name)).toEqual([null, "user-c3"]);
+    });
+
+    test("a new session reports the account before a slow name", async () => {
+        const session = hostSession();
+        const provider = hostProvider(session, { requestName: true });
+        const accounts: SignerAccount[][] = [];
+        provider.onAccountsChange((a) => accounts.push(a));
+        await provider.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        session.delayName(10_000);
+        session.switchUser(0xc3);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(accounts.map((a) => a[0]?.publicKey[0])).toEqual([0xc3]);
+        // A sign-out before the name arrives drops it.
+        session.signOut();
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(accounts.map((a) => a.length)).toEqual([1, 0]);
+    });
+
+    test("a new session without the name asks for the account once", async () => {
+        const session = hostSession();
+        const { accounts } = await connected(session);
+        session.switchUser(0xc3);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(accounts).toHaveLength(1);
+        expect(session.accountRequests).toBe(2);
+        expect(session.nameRequests).toBe(0);
     });
 
     test("a second Connected while the fetch is in flight reports only the last session", async () => {

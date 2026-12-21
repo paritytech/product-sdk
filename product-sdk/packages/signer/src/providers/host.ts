@@ -882,7 +882,7 @@ export class HostProvider implements SignerProvider {
 
         log.info("host connected", { accounts: this.accounts.length });
 
-        // A sign-out during step 4 cleared the accounts.
+        // A sign-out or a new session during step 5 changed the accounts.
         return ok(this.accounts);
     }
 
@@ -938,10 +938,14 @@ export class HostProvider implements SignerProvider {
      * out at first), and pass them to the account listeners unless a sign-out or
      * `disconnect()` came first.
      *
-     * For a new session (`session`), the first fetch skips the name, which can
-     * prompt the user, and the listeners hear of nothing unless the addresses
-     * changed: then the name is fetched once, and a session with no account
-     * clears the previous user's.
+     * For a new session (`session`), the fetch skips the name, which can prompt
+     * the user, and the listeners hear of nothing unless the addresses changed.
+     * Then they get the new accounts at once, and again with the name once it
+     * arrives. A session with no account clears the previous user's, and so
+     * does one the host still refuses as signed out after the retries: the
+     * account of a session whose info changed is then dropped until the next
+     * `Connected`, which is the safe side for a session that may be another
+     * user's. A fetch that fails outright keeps the accounts.
      */
     private async fetchAccountsAfterSignIn(
         provider: AccountsProvider,
@@ -965,27 +969,40 @@ export class HostProvider implements SignerProvider {
             });
             return;
         }
-        let accounts = result.value.accounts;
-        if (session) {
-            if (sameAddresses(accounts, this.accounts)) {
-                this.signInFetch = null;
-                return;
-            }
-            if (accounts.length > 0) {
-                const named = await this.fetchAccounts(provider, true);
-                if (controller.signal.aborted) return;
-                if (named.ok && sameAddresses(named.value.accounts, accounts)) {
-                    accounts = named.value.accounts;
-                }
-            }
-            log.info("host session replaced; switching accounts", { accounts: accounts.length });
-        } else if (accounts.length === 0) {
+        const accounts = result.value.accounts;
+        if (session ? sameAddresses(accounts, this.accounts) : accounts.length === 0) {
             this.signInFetch = null;
             return;
         }
+        if (session) {
+            log.info("host session replaced; switching accounts", { accounts: accounts.length });
+        }
+        this.reportAccounts(accounts);
+        // The name can wait on a prompt, so the new user's account goes out first.
+        if (session && accounts.length > 0 && this.requestsName()) {
+            const named = await this.fetchAccounts(provider, true);
+            if (controller.signal.aborted) return;
+            if (
+                named.ok &&
+                sameAddresses(named.value.accounts, accounts) &&
+                named.value.accounts.some((a, i) => a.name !== accounts[i]?.name)
+            ) {
+                this.reportAccounts(named.value.accounts);
+            }
+        }
         this.signInFetch = null;
+    }
+
+    private reportAccounts(accounts: SignerAccount[]): void {
         this.accounts = accounts;
         for (const listener of this.accountListeners) listener(accounts);
+    }
+
+    /** Whether the account fetch asks the host for the user's name. */
+    private requestsName(): boolean {
+        return this.productAccount
+            ? (this.productAccount.requestName ?? true)
+            : this.dappName !== undefined;
     }
 
     private async fetchProductSignerAccount(
