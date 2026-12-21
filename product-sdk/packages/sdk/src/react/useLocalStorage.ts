@@ -4,7 +4,7 @@
  * useLocalStorage hook
  */
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useProductSDK } from "./context.js";
 
 /**
@@ -41,24 +41,27 @@ export function useLocalStorage<T = string>(
     const [value, setValue] = useState<T | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<Error | null>(null);
+    // Bumped by each write, so a read that settles after one keeps its value.
+    const writes = useRef(0);
 
     // Load initial value
     useEffect(() => {
         let mounted = true;
 
         const loadValue = async () => {
+            const writesAtStart = writes.current;
             try {
                 setLoading(true);
                 setError(null);
                 const stored = await app.localStorage.getJSON<T>(key);
                 if (mounted) {
-                    setValue(stored ?? defaultValue ?? null);
+                    if (writes.current === writesAtStart) setValue(stored ?? defaultValue ?? null);
                     setLoading(false);
                 }
             } catch (e) {
                 if (mounted) {
                     // Not the previous key's value, which may still be set.
-                    setValue(defaultValue ?? null);
+                    if (writes.current === writesAtStart) setValue(defaultValue ?? null);
                     setError(e instanceof Error ? e : new Error(String(e)));
                     setLoading(false);
                 }
@@ -77,6 +80,7 @@ export function useLocalStorage<T = string>(
             try {
                 setError(null);
                 await app.localStorage.setJSON(key, newValue);
+                writes.current++;
                 setValue(newValue);
             } catch (e) {
                 setError(e instanceof Error ? e : new Error(String(e)));
@@ -107,23 +111,26 @@ export function useLocalStorageString(
     const [value, setValue] = useState<string | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<Error | null>(null);
+    // Bumped by each write, so a read that settles after one keeps its value.
+    const writes = useRef(0);
 
     useEffect(() => {
         let mounted = true;
 
         const loadValue = async () => {
+            const writesAtStart = writes.current;
             try {
                 setLoading(true);
                 setError(null);
                 const stored = await app.localStorage.get(key);
                 if (mounted) {
-                    setValue(stored ?? defaultValue ?? null);
+                    if (writes.current === writesAtStart) setValue(stored ?? defaultValue ?? null);
                     setLoading(false);
                 }
             } catch (e) {
                 if (mounted) {
                     // Not the previous key's value, which may still be set.
-                    setValue(defaultValue ?? null);
+                    if (writes.current === writesAtStart) setValue(defaultValue ?? null);
                     setError(e instanceof Error ? e : new Error(String(e)));
                     setLoading(false);
                 }
@@ -142,6 +149,7 @@ export function useLocalStorageString(
             try {
                 setError(null);
                 await app.localStorage.set(key, newValue);
+                writes.current++;
                 setValue(newValue);
             } catch (e) {
                 setError(e instanceof Error ? e : new Error(String(e)));

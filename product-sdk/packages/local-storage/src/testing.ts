@@ -111,11 +111,8 @@ export function createFakeHostLocalStorage(
 
 if (import.meta.vitest) {
     // Round-trip guard: drive the fake through the *real* createLocalKvStore.
-    const { describe, test, expect, beforeEach } = import.meta.vitest;
+    const { describe, test, expect } = import.meta.vitest;
     const { createLocalKvStore } = await import("./kv-store.js");
-    const { configure } = await import("@parity/product-sdk-logger");
-
-    beforeEach(() => configure({ handler: () => {} }));
 
     describe("createFakeHostLocalStorage", () => {
         test("round-trips string and JSON values through the real store", async () => {

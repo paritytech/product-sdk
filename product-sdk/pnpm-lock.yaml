@@ -808,9 +808,6 @@ importers:
       '@parity/product-sdk-host':
         specifier: workspace:*
         version: link:../host
-      '@parity/product-sdk-logger':
-        specifier: workspace:*
-        version: link:../logger
     devDependencies:
       typescript:
         specifier: ^5.7.0
