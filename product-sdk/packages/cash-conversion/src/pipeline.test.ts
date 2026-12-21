@@ -249,40 +249,65 @@ const minted = () =>
 describe("isConverted", () => {
     it("takes the mint on the PSM tier, and not the swap its fee went through", () => {
         const feeSwap = swap([USDT, 2_363n], [NATIVE, 25_030_650n]);
-        expect(isConverted(PSM, { ok: true, events: [feeSwap, minted()] })).toBe(true);
-        expect(isConverted(PSM, { ok: true, events: [feeSwap] })).toBe(false);
+        expect(isConverted(PSM, NETWORK, { ok: true, events: [feeSwap, minted()] })).toBe(true);
+        expect(isConverted(PSM, NETWORK, { ok: true, events: [feeSwap] })).toBe(false);
     });
 
-    it("takes a pool swap on the pool tier, fed with the native or with an asset", () => {
+    it("takes an exchange into CASH on the pool tier, fed with the native or with an asset", () => {
         const intoCash = swap([NATIVE, 48_000_000_000n], [CASH, 5_100_000n]);
-        expect(isConverted(POOL, { ok: true, events: [intoCash] })).toBe(true);
-        expect(isConverted(POOL_FED_USDC, { ok: true, events: [intoCash] })).toBe(true);
-        expect(isConverted(POOL, { ok: true, events: [minted()] })).toBe(false);
-        expect(isConverted(POOL, { ok: true, events: [] })).toBe(false);
+        expect(isConverted(POOL, NETWORK, { ok: true, events: [intoCash] })).toBe(true);
+        expect(isConverted(POOL_FED_USDC, NETWORK, { ok: true, events: [intoCash] })).toBe(true);
+        expect(isConverted(POOL, NETWORK, { ok: true, events: [minted()] })).toBe(false);
+        expect(isConverted(POOL, NETWORK, { ok: true, events: [] })).toBe(false);
+    });
+
+    it("does not take the swaps a fee paid in the asset went through on the pool tier, which do not end in CASH", () => {
+        const feeSwap = swap([USDC, 2_257n], [NATIVE, 22_689_570n]);
+        const intoNative = swap([USDC, 11_891_118n], [NATIVE, 119_522_965_568n]);
+        const intoCash = swap([NATIVE, 119_522_965_568n], [CASH, 26_987_036n]);
+        const feeRefund = swap([NATIVE, 3_000_000n], [USDC, 298n]);
+        const converted = { ok: true, events: [feeSwap, intoNative, intoCash, feeRefund] };
+        expect(isConverted(POOL_FED_USDC, NETWORK, converted)).toBe(true);
+        const feeOnly = { ok: true, events: [feeSwap, intoNative, feeRefund] };
+        expect(isConverted(POOL_FED_USDC, NETWORK, feeOnly)).toBe(false);
     });
 
     it("matches the event by its pallet and its name together, not by either alone", () => {
         const mintedElsewhere = { type: "Balances", value: { type: "Minted", value: {} } };
         const otherPsmEvent = { type: "Psm", value: { type: "Redeemed", value: {} } };
-        expect(isConverted(PSM, { ok: true, events: [mintedElsewhere, otherPsmEvent] })).toBe(
-            false,
-        );
-        const swapElsewhere = { type: "Revive", value: { type: "SwapCreditExecuted", value: {} } };
-        const otherPoolEvent = { type: "AssetConversion", value: { type: "Touched", value: {} } };
-        expect(isConverted(POOL, { ok: true, events: [swapElsewhere, otherPoolEvent] })).toBe(
-            false,
-        );
+        expect(
+            isConverted(PSM, NETWORK, { ok: true, events: [mintedElsewhere, otherPsmEvent] }),
+        ).toBe(false);
+        const intoCash = {
+            path: [
+                [NATIVE, 10n],
+                [CASH, 3n],
+            ],
+            amount_in: 10n,
+            amount_out: 3n,
+        };
+        const swapElsewhere = {
+            type: "Revive",
+            value: { type: "SwapCreditExecuted", value: intoCash },
+        };
+        const otherPoolEvent = {
+            type: "AssetConversion",
+            value: { type: "SwapExecuted", value: intoCash },
+        };
+        expect(
+            isConverted(POOL, NETWORK, { ok: true, events: [swapElsewhere, otherPoolEvent] }),
+        ).toBe(false);
     });
 
     it("takes the direct tier's successful send as the conversion: it exchanges nothing", () => {
-        expect(isConverted(DIRECT, { ok: true, events: [] })).toBe(true);
+        expect(isConverted(DIRECT, NETWORK, { ok: true, events: [] })).toBe(true);
     });
 
     it("takes nothing from a transaction that failed, whatever its events", () => {
         const intoCash = swap([NATIVE, 48_000_000_000n], [CASH, 5_100_000n]);
-        expect(isConverted(PSM, { ok: false, events: [minted()] })).toBe(false);
-        expect(isConverted(POOL, { ok: false, events: [intoCash] })).toBe(false);
-        expect(isConverted(DIRECT, { ok: false, events: [] })).toBe(false);
+        expect(isConverted(PSM, NETWORK, { ok: false, events: [minted()] })).toBe(false);
+        expect(isConverted(POOL, NETWORK, { ok: false, events: [intoCash] })).toBe(false);
+        expect(isConverted(DIRECT, NETWORK, { ok: false, events: [] })).toBe(false);
     });
 });
 

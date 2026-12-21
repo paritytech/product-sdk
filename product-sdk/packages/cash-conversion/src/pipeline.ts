@@ -72,31 +72,14 @@ export function includedInBlock(
 /**
  * The event a successful transaction of each tier carries once it converted the deposit. A fee
  * paid in an asset other than the native is swapped through the pool as well, so on the PSM tier
- * only the mint counts. The direct tier exchanges nothing: its successful send is the conversion.
+ * only the mint counts, and on the pool tier only an exchange that ends in CASH. The direct tier
+ * exchanges nothing: its successful send is the conversion.
  */
 const CONVERSION_EVENT = {
     psm: { pallet: "Psm", name: "Minted" },
     pool: { pallet: "AssetConversion", name: "SwapCreditExecuted" },
     direct: null,
 } satisfies Record<ConversionRoute["tier"], { pallet: string; name: string } | null>;
-
-/**
- * Whether an inclusion converted the deposit: the transaction succeeded and its events hold the
- * tier's conversion event.
- */
-export function isConverted(
-    route: ConversionRoute,
-    inclusion: Pick<Inclusion, "ok" | "events">,
-): boolean {
-    if (!inclusion.ok) return false;
-    const expected = CONVERSION_EVENT[route.tier];
-    return (
-        expected === null ||
-        inclusion.events.some(
-            (event) => event.type === expected.pallet && event.value.type === expected.name,
-        )
-    );
-}
 
 /**
  * Whether a swap's path, as the pool's event carries it, ends in CASH as Asset Hub keys it. A fee
@@ -107,6 +90,35 @@ function swapEndsInCash(path: unknown, network: ConversionNetwork): boolean {
     const last: unknown = Array.isArray(path) ? path.at(-1) : undefined;
     const location: unknown = Array.isArray(last) ? last[0] : undefined;
     return sameLocation(location as Location, network.cash.location);
+}
+
+/** The pool's exchanges into CASH among an inclusion's events, in the order they ran. */
+function exchangesIntoCash(events: Inclusion["events"], network: ConversionNetwork) {
+    const { pallet, name } = CONVERSION_EVENT.pool;
+    return events
+        .filter((event) => event.type === pallet && event.value.type === name)
+        .map((event) => event.value.value as { path?: unknown; amount_out?: unknown })
+        .filter((swap) => swapEndsInCash(swap?.path, network));
+}
+
+/**
+ * Whether an inclusion converted the deposit: the transaction succeeded and its events hold the
+ * tier's conversion event.
+ */
+export function isConverted(
+    route: ConversionRoute,
+    network: ConversionNetwork,
+    inclusion: Pick<Inclusion, "ok" | "events">,
+): boolean {
+    if (!inclusion.ok) return false;
+    if (route.tier === "pool") return exchangesIntoCash(inclusion.events, network).length > 0;
+    const expected = CONVERSION_EVENT[route.tier];
+    return (
+        expected === null ||
+        inclusion.events.some(
+            (event) => event.type === expected.pallet && event.value.type === expected.name,
+        )
+    );
 }
 
 /**
@@ -122,12 +134,6 @@ export function sentAmountOf(
     events: Inclusion["events"],
 ): bigint | null {
     if (route.tier !== "pool") return null;
-    const expected = CONVERSION_EVENT.pool;
-    const lastIntoCash = events
-        .filter((event) => event.type === expected.pallet && event.value.type === expected.name)
-        .map((event) => event.value.value as { path?: unknown; amount_out?: unknown })
-        .filter((swap) => swapEndsInCash(swap?.path, network))
-        .at(-1);
-    const amount = lastIntoCash?.amount_out;
+    const amount = exchangesIntoCash(events, network).at(-1)?.amount_out;
     return typeof amount === "bigint" ? amount : null;
 }
