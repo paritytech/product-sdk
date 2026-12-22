@@ -178,6 +178,29 @@ export class FundingPriceError extends CashConversionError {
 }
 
 /**
+ * Ends a run: the conversion did not settle within the worked time its caller allows once funds
+ * were seen. A submit may still be owed an answer, which the run's state says and a later run on
+ * that state settles from the chain. `step` is where the last tick stood, or null when that tick
+ * failed, and its failure is then the `cause`.
+ */
+export class FundingTimeoutError extends CashConversionError {
+    constructor(
+        /** The time counted as worked, in milliseconds. */
+        readonly workedMs: number,
+        /** The time the caller allows, in milliseconds. */
+        readonly limitMs: number,
+        readonly step: "await-deposit" | "convert" | "await-arrival" | "done" | null,
+        options?: ErrorOptions,
+    ) {
+        super(
+            `funding timed out: ${workedMs} ms worked of the ${limitMs} allowed, ${step === null ? "and the last tick failed" : `at ${step}`}`,
+            options,
+        );
+        this.name = "FundingTimeoutError";
+    }
+}
+
+/**
  * `cause` as an error: itself when it is one, so a caller can still tell its class, and a
  * `CashConversionError` carrying it when a rejection gave something else.
  */

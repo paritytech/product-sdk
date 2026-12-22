@@ -1,15 +1,16 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 /**
- * The forms a caller saves a tick's state, a sizing and a quote in, and the readers that take them
- * back. They hold bigints, which JSON refuses, and a run resumes from what was saved: a reader
- * takes a record only when every field is there and holds what was written in it.
+ * The forms a caller saves a tick's state, a sizing, a quote and a run's state in, and the readers
+ * that take them back. They hold bigints, which JSON refuses, and a run resumes from what was
+ * saved: a reader takes a record only when every field is there and holds what was written in it.
  */
 import { type Result, err, normalizeError, ok } from "@parity/result";
 import { CashConversionError, okValue } from "./errors.js";
 import type { TickState } from "./pipeline.js";
 import type { FundingQuote } from "./quote.js";
 import { type SavedRoute, plain, recordedRoute, revived, shown } from "./route.js";
+import type { FundingRunState } from "./run.js";
 import type { FundingSizing } from "./sizing.js";
 
 /** `Value` as JSON takes it: each bigint as `{ "$bigint": "<digits>" }`. */
@@ -41,6 +42,12 @@ export type SavedQuote = {
     readonly route: SavedRoute;
     readonly sizing: SavedSizing;
 };
+
+/**
+ * A run's state in the form `encodeRunState` writes, which `JSON.stringify` takes: the state's
+ * own fields, with each bigint of its tick state as `{ "$bigint": "<digits>" }`.
+ */
+export type SavedRunState = Saved<FundingRunState>;
 
 /** What a saved field may hold: how a refusal names it, and whether a value is one. */
 interface Kind<Value> {
@@ -216,6 +223,33 @@ export function recordedQuote(record: unknown): Result<FundingQuote, CashConvers
             slippageBps: field("slippageBps", AMOUNT),
             route: okValue(recordedRoute(route)),
             sizing: okValue(recordedSizing(sizing)),
+        };
+    });
+}
+
+/**
+ * A run's state as JSON takes it, for the `save` of a run that keeps it as text.
+ * `recordedRunState` reads the result back.
+ */
+export function encodeRunState(state: FundingRunState): SavedRunState {
+    return plain(state) as SavedRunState;
+}
+
+/**
+ * The run state a saved record carries, which a run resumes from. The record is a state as a run
+ * left it or as `encodeRunState` wrote it. Its tick state must be one `recordedTickState` takes,
+ * its worked time a time not below zero, its last tick a time or null and its wait on the price
+ * true or false; anything else is refused rather than guessed.
+ */
+export function recordedRunState(record: unknown): Result<FundingRunState, CashConversionError> {
+    return reading((): FundingRunState => {
+        const field = fieldsOf(record, "run state");
+        const { tick } = record as { tick?: unknown };
+        return {
+            tick: okValue(recordedTickState(tick)),
+            workedMs: field("workedMs", TIME),
+            lastTickAt: field("lastTickAt", orNull(TIME)),
+            waitingOnPrice: field("waitingOnPrice", FLAG),
         };
     });
 }

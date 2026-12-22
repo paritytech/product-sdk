@@ -39,6 +39,10 @@ const transfer = await chooseCashTransfer(chain, network.value);
 if (transfer.ok) console.log(`CASH crosses to People by ${transfer.value}`);
 ```
 
+A conversion itself is two calls: `quoteFunding` decides what a deposit must be and on what terms,
+and `runFunding` converts the deposit once it is asked for. The sections Quoting a conversion and
+Running a conversion describe them.
+
 ## The chain client
 
 Every function that reads a chain takes `chain`: the client `getChainAPI()` returns. It is the
@@ -263,10 +267,85 @@ record and is not checked: its pool's quote says whether it converts. Any other 
 of the step that failed. A target or a `slippageBps` out of range is refused with
 `CashConversionInputError` before anything is read.
 
+## Running a conversion
+
+`runFunding` converts the deposit of a quote into its target. It ticks at the caller's pace until
+the CASH is on People in a block that is final, and saves the state as it goes.
+
+```ts
+const state = freshFundingRunState();
+
+const run = await runFunding(
+    {
+        chain,
+        codecs: await getTypedCodecs(polkadot_individuality),
+        quote: quote.value,
+        signer,
+        maxPsmRefusals: 5,
+        maxProgramRejections: 3,
+        tickTimeoutMs: 30_000,
+        inclusionTimeoutMs: 120_000,
+        tickEveryMs: 6_000,
+        timeLimitMs: 900_000,
+        maxTickGapMs: 30_000,
+        now: Date.now,
+        save: (current) => store.write(JSON.stringify(encodeRunState(current))),
+        signal,
+        onStatus: (status) => console.log(status.type),
+    },
+    state,
+);
+if (!run.ok) throw run.error;
+if (run.value.status === "settled") console.log("the CASH is on People");
+```
+
+`quote` is what `quoteFunding` returned or `recordedQuote` read back. The other inputs are a
+tick's, which the next section describes, and the run's own. The figures above are examples: the
+package defaults none of them. With no `network` or `transfer`, the run reads them before its
+first tick.
+
+A run does what a caller of `tickOnce` otherwise does itself:
+
+- **Pace.** One tick every `tickEveryMs`, until a tick answers `settled: true`.
+- **Saving.** `save` is called before a submit leaves and after every tick, a failed one too.
+  `encodeRunState` writes the state in a form JSON takes and `recordedRunState` reads it back. A
+  `save` that throws before a submit stops that submit. One that throws after a tick is reported,
+  and the next pass saves again.
+- **Failures.** A tick that fails is reported through `onStatus` and tried again. A
+  `FundingTrappedError`, a `FundingHeldError` and a `CashConversionInputError` end the run, and so
+  does a `FundingShortfallError` once the block the conversion is in is final. A
+  `FundingPriceError` is waited out.
+- **A time limit.** The run fails with `FundingTimeoutError` when the conversion has taken more
+  than `timeLimitMs` of worked time since funds were seen. Worked time is the gaps between ticks,
+  each cut to `maxTickGapMs`, so a process that slept does not fail its run on waking. A wait for
+  the deposit, or for a pool's price, is not counted and has no limit: a caller with a deadline
+  for them stops the run.
+- **A stop.** `signal` ends the run between two ticks. A tick under way is finished and saved, and
+  sends nothing new.
+
+A stopped run answers `{ status: "stopped" }`, which is not a failure: a submit may still be owed
+an answer, and a later run on the saved state goes on from the chain. So does a run after a crash,
+and it keeps its worked time.
+
+```ts
+const resumed = recordedRunState(JSON.parse(saved));
+if (!resumed.ok) throw resumed.error;
+const run = await runFunding(input, resumed.value);
+```
+
+`onStatus` is told what the run sees:
+
+| `type` | What happened |
+| --- | --- |
+| `tick` | A tick answered. `outcome` is what it returned |
+| `retry` | A tick or one of the first reads failed with `error`, and the next pass tries again |
+| `unsaved` | `save` threw `error` after a tick. A run that ends on that tick ends unsaved |
+
 ## Converting a deposit
 
-`tickOnce` is one pass of the conversion. The caller runs it at its own pace and keeps a
-`TickState` between passes, starting from `freshTickState()`.
+`tickOnce` is one pass of the conversion, for a caller that drives it with a loop of its own in
+place of `runFunding`. The caller runs it at its own pace and keeps a `TickState` between passes,
+starting from `freshTickState()`.
 
 The tick is for an account that receives one deposit and serves one run, as a provider's deposit
 address does. It converts everything the account holds of the route's asset beyond its fees, so
@@ -376,11 +455,12 @@ and throw on input they cannot read, such as an asset id that is not a whole num
 | `DepositBelowFeesError` | A fee estimator: the deposit does not cover what the program keeps back for its own fees |
 | `TargetBelowFeesError` | `sizeFunding`: the target does not cover what its program keeps back for its own fees. Its `cause` is the estimator's `DepositBelowFeesError` |
 | `ProgramRejectedError` | A dry run: Asset Hub rejects the call. Its `dispatchError` is the chain's own |
-| `CashConversionInputError` | `sizeFunding`, `quoteDepositValue`, `quoteFunding` and a tick: an amount or a count out of range, terms that are not the route's, or a signer whose public key is not an account id. The same input fails the same way |
+| `CashConversionInputError` | `sizeFunding`, `quoteDepositValue`, `quoteFunding`, `runFunding` and a tick: an amount, a count or a time out of range, terms that are not the route's, or a signer whose public key is not an account id. The same input fails the same way |
 | `FundingPriceError` | A tick: the deposit covers what the conversion needs, but the pool's quote for it is under the target. Nothing was submitted, and a later tick converts once the price covers the target |
 | `FundingHeldError` | A tick, ending the run with the deposit still on the account. Its `kind` says why. `unavailable`: the PSM refused the mint `maxPsmRefusals` times over the run. `will-not-serve`: the PSM refused the swap as quoted. `rejected`: the chain rejected the program `maxProgramRejections` times in a row with the same answer, each costing its dispatch fee |
 | `FundingShortfallError` | A tick, ending the run: the CASH arrived on People and left the account short of the target, because People's fee took more than was sent along for it. `arrived` and `needed` are the two figures |
 | `FundingTrappedError` | A tick, ending the run: the program left the CASH in People's trap. `amount` is what the trap holds, which a claim must name exactly, `key` is the trap's key and `claimerHex` the account's public key |
-| `CashConversionError` | Any other failure: a chain read that did not answer, kept as its `cause`, a People that names no network, a saved record its reader refuses, or a program a dry run refuses. The base class of the eleven above |
+| `FundingTimeoutError` | `runFunding`, ending the run: the conversion took more worked time than `timeLimitMs` once funds were seen. `workedMs` and `limitMs` are the two figures, and `step` is where the last tick stood, or `null` when it failed, with that failure as the `cause`. A submit may still be owed an answer, which a later run on the same state settles |
+| `CashConversionError` | Any other failure: a chain read that did not answer, kept as its `cause`, a People that names no network, a saved record its reader refuses, or a program a dry run refuses. The base class of the twelve above |
 
-All twelve pass `isSdkError` from `@parity/product-sdk-errors`.
+All thirteen pass `isSdkError` from `@parity/product-sdk-errors`.

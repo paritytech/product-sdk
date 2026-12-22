@@ -1,8 +1,8 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
-// The saved forms of a tick's state, of a sizing and of a quote: each survives JSON with its
-// bigints whole, and a reader refuses a record that misses a field or holds another kind of value
-// in one.
+// The saved forms of a tick's state, of a sizing, of a quote and of a run's state: each survives
+// JSON with its bigints whole, and a reader refuses a record that misses a field or holds another
+// kind of value in one.
 
 import { isErrorOf, unwrapErr, unwrapOk } from "@parity/result";
 import { describe, expect, it } from "vitest";
@@ -11,11 +11,14 @@ import { CashConversionError } from "./errors.js";
 import { type TickState, freshTickState } from "./pipeline.js";
 import type { FundingQuote } from "./quote.js";
 import { encodeRoute } from "./route.js";
+import { type FundingRunState, freshFundingRunState } from "./run.js";
 import {
     encodeQuote,
+    encodeRunState,
     encodeSizing,
     encodeTickState,
     recordedQuote,
+    recordedRunState,
     recordedSizing,
     recordedTickState,
 } from "./saved.js";
@@ -422,5 +425,100 @@ describe("recordedQuote", () => {
 
     it("leaves out a field a quote does not have", () => {
         expect(unwrapOk(recordedQuote({ ...NATIVE_QUOTE, asset: "DOT" }))).toEqual(NATIVE_QUOTE);
+    });
+});
+
+/** A run's state part of the way, with a submit owed an answer in its tick state. */
+const MID_CONVERSION: FundingRunState = {
+    tick: MID_RUN,
+    workedMs: 42_500.5,
+    lastTickAt: 1_700_000_060_000,
+    waitingOnPrice: true,
+};
+
+describe("encodeRunState", () => {
+    it("writes a state JSON takes, and recordedRunState reads the same state back", () => {
+        expect(() => JSON.stringify(MID_CONVERSION)).toThrow();
+        for (const state of [MID_CONVERSION, freshFundingRunState()]) {
+            expect(unwrapOk(recordedRunState(throughJson(encodeRunState(state))))).toEqual(state);
+        }
+    });
+
+    it("writes its tick state as that state's own saved form, and the rest as it is", () => {
+        expect(encodeRunState(MID_CONVERSION)).toEqual({
+            ...MID_CONVERSION,
+            tick: encodeTickState(MID_RUN),
+        });
+    });
+});
+
+describe("recordedRunState", () => {
+    const refused = (record: unknown, message: RegExp) => {
+        const error = unwrapErr(recordedRunState(record));
+        expect(isErrorOf(error, CashConversionError)).toBe(true);
+        expect(error.message).toMatch(message);
+    };
+
+    it("takes a state as a run left it, with no encoding between", () => {
+        expect(unwrapOk(recordedRunState(MID_CONVERSION))).toEqual(MID_CONVERSION);
+    });
+
+    it("refuses a value that is not an object", () => {
+        for (const record of [undefined, null, "state", 7]) {
+            refused(record, /a recorded run state must be an object/);
+        }
+    });
+
+    it("refuses a record that misses any one part, naming it", () => {
+        refused(without(MID_CONVERSION, "tick"), /a recorded tick state must be an object/);
+        for (const field of ["workedMs", "lastTickAt", "waitingOnPrice"]) {
+            refused(
+                without(MID_CONVERSION, field),
+                new RegExp(`run state whose ${field} is not .*: 'undefined'`),
+            );
+        }
+    });
+
+    it("refuses a tick state its own reader refuses, with that reader's reason", () => {
+        refused(
+            { ...MID_CONVERSION, tick: without(MID_RUN, "nonceAtSubmit") },
+            /tick state whose nonceAtSubmit is not a whole number not below zero or null/,
+        );
+    });
+
+    it("takes in each field the kind of value a run writes there, and no other", () => {
+        // A time may be a fraction, as a caller's clock gives it.
+        const times = [0, 42_500.5];
+        const takes: Record<string, readonly unknown[]> = {
+            workedMs: times,
+            lastTickAt: [...times, null],
+            waitingOnPrice: [true, false],
+        };
+        const offered = [
+            ...times,
+            -1,
+            Number.NaN,
+            Number.POSITIVE_INFINITY,
+            null,
+            true,
+            false,
+            9n,
+            "7",
+        ];
+        for (const [field, taken] of Object.entries(takes)) {
+            for (const value of offered) {
+                expect([
+                    field,
+                    value,
+                    recordedRunState({ ...MID_CONVERSION, [field]: value }).ok,
+                ]).toEqual([field, value, taken.includes(value)]);
+            }
+        }
+    });
+
+    it("leaves out a field a run's state does not have", () => {
+        expect(unwrapOk(recordedRunState({ ...MID_CONVERSION, step: "convert" }))).toEqual(
+            MID_CONVERSION,
+        );
     });
 });

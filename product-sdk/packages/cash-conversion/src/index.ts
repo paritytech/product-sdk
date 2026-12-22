@@ -37,6 +37,7 @@ export {
     FundingHeldError,
     FundingPriceError,
     FundingShortfallError,
+    FundingTimeoutError,
     FundingTrappedError,
     NoCashTransferError,
     NoPoolPriceError,
@@ -184,15 +185,25 @@ export type {
 export { quoteFunding } from "./quote.js";
 export type { FundingQuote, FundingQuoteInput } from "./quote.js";
 
+export { freshFundingRunState, runFunding } from "./run.js";
+export type {
+    FundingRunInput,
+    FundingRunOutcome,
+    FundingRunState,
+    FundingRunStatus,
+} from "./run.js";
+
 export {
     encodeQuote,
+    encodeRunState,
     encodeSizing,
     encodeTickState,
     recordedQuote,
+    recordedRunState,
     recordedSizing,
     recordedTickState,
 } from "./saved.js";
-export type { SavedQuote, SavedSizing, SavedTickState } from "./saved.js";
+export type { SavedQuote, SavedRunState, SavedSizing, SavedTickState } from "./saved.js";
 
 export { findTrap } from "./trap.js";
 export type { PeopleCodecs, PeopleTrapReads, Trap } from "./trap.js";
