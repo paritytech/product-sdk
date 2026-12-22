@@ -181,8 +181,18 @@ export type {
     SizingContext,
 } from "./sizing.js";
 
-export { encodeSizing, encodeTickState, recordedSizing, recordedTickState } from "./saved.js";
-export type { SavedSizing, SavedTickState } from "./saved.js";
+export { quoteFunding } from "./quote.js";
+export type { FundingQuote, FundingQuoteInput } from "./quote.js";
+
+export {
+    encodeQuote,
+    encodeSizing,
+    encodeTickState,
+    recordedQuote,
+    recordedSizing,
+    recordedTickState,
+} from "./saved.js";
+export type { SavedQuote, SavedSizing, SavedTickState } from "./saved.js";
 
 export { findTrap } from "./trap.js";
 export type { PeopleCodecs, PeopleTrapReads, Trap } from "./trap.js";

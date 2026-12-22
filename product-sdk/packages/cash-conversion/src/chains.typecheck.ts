@@ -52,6 +52,7 @@ import type {
 import type { PeopleBalanceReads, peopleAssetBalance, peopleNativeBalance } from "./people.js";
 import type { TickApi, TickPeopleApi, tickOnce } from "./pipeline.js";
 import type { buildPsmBatch, dryRunPsmBatch, estimatePsmBatchFees } from "./psm-batch.js";
+import type { quoteFunding } from "./quote.js";
 import type { PsmReads, chooseRoute, mintingOpen, readRedeemCapacity } from "./route.js";
 import type { quoteDepositValue, sizeFunding } from "./sizing.js";
 import type { PeopleNetworkReads, StackDescriptor, conversionNetwork } from "./stack.js";
@@ -113,6 +114,7 @@ type EveryChain = Parameters<typeof conversionNetwork>[0] &
     Parameters<typeof estimateDestinationFeeCash>[0]["chain"] &
     Parameters<typeof sizeFunding>[0]["chain"] &
     Parameters<typeof quoteDepositValue>[0]["chain"] &
+    Parameters<typeof quoteFunding>[0]["chain"] &
     Parameters<typeof tickOnce>[0]["chain"] &
     Parameters<typeof findTrap>[0]["chain"];
 

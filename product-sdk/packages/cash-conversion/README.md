@@ -227,6 +227,42 @@ Both fail with `NoPoolPriceError` when a pool gives no price for the conversion 
 and `sizeFunding` with `TargetBelowFeesError` when the target is too small to cover the program's
 own fees.
 
+## Quoting a conversion
+
+`quoteFunding` takes the steps above in one call, and returns what the conversion is then held to
+as one value to save.
+
+```ts
+const quote = await quoteFunding({
+    chain,
+    asset: assetHubLocal(1984),
+    target: cashWanted,
+    slippageBps: 100n,
+    feePayer,
+});
+if (!quote.ok) throw quote.error;
+const saved = JSON.stringify(encodeQuote(quote.value));
+
+// Later, with no chain to ask.
+const resumed = recordedQuote(JSON.parse(saved));
+```
+
+It reads the network and how CASH crosses to People, refuses an asset that cannot be converted,
+chooses the route and sizes the deposit on it. A caller that has read the network or the transfer
+passes it as `network` or `transfer`, and the quote does not read it again. On a network
+`@parity/product-sdk-descriptors` does not carry, `network` is how the quote gets it.
+
+The quote holds `target`, `slippageBps`, `route` and `sizing`. `sizing.askedDeposit` is the amount
+to ask for, in the asset `routeAsset(route, network)` names. `slippageBps` is between 0 and 9999
+here: it is the headroom the sizing asks, and the share a tick lets a pool exchange fill below
+its quote.
+
+An asset is refused when Asset Hub has no record of it or when an account holding nothing else
+cannot hold it, and with `NoPoolPriceError` when it has no pool with the native. The native has no
+record and is not checked: its pool's quote says whether it converts. Any other failure is that
+of the step that failed. A target or a `slippageBps` out of range is refused with
+`CashConversionInputError` before anything is read.
+
 ## Converting a deposit
 
 `tickOnce` is one pass of the conversion. The caller runs it at its own pace and keeps a
@@ -336,11 +372,11 @@ and throw on input they cannot read, such as an asset id that is not a whole num
 | --- | --- |
 | `StackDescriptorError` | `conversionNetwork`: no known stack has the connected Asset Hub, the descriptor is of another Asset Hub, or the stack does not have exactly one Asset Hub chain and one People chain with parachain ids, a single payment asset in Asset Hub's pallet-assets, and Coinage on People |
 | `NoCashTransferError` | `chooseCashTransfer`: the runtimes trust neither a teleport nor a reserve transfer of CASH |
-| `NoPoolPriceError` | `quoteExactOut`, `priceNativeFeeIn`, a fee estimator pricing a fee in an asset, `sizeFunding`, `quoteDepositValue` and a tick: the pair has no pool, or its pool holds too little for the amount |
+| `NoPoolPriceError` | `quoteExactOut`, `priceNativeFeeIn`, a fee estimator pricing a fee in an asset, `sizeFunding`, `quoteDepositValue`, `quoteFunding` and a tick: the pair has no pool, or its pool holds too little for the amount |
 | `DepositBelowFeesError` | A fee estimator: the deposit does not cover what the program keeps back for its own fees |
 | `TargetBelowFeesError` | `sizeFunding`: the target does not cover what its program keeps back for its own fees. Its `cause` is the estimator's `DepositBelowFeesError` |
 | `ProgramRejectedError` | A dry run: Asset Hub rejects the call. Its `dispatchError` is the chain's own |
-| `CashConversionInputError` | `sizeFunding`, `quoteDepositValue` and a tick: an amount or a count out of range, terms that are not the route's, or a signer whose public key is not an account id. The same input fails the same way |
+| `CashConversionInputError` | `sizeFunding`, `quoteDepositValue`, `quoteFunding` and a tick: an amount or a count out of range, terms that are not the route's, or a signer whose public key is not an account id. The same input fails the same way |
 | `FundingPriceError` | A tick: the deposit covers what the conversion needs, but the pool's quote for it is under the target. Nothing was submitted, and a later tick converts once the price covers the target |
 | `FundingHeldError` | A tick, ending the run with the deposit still on the account. Its `kind` says why. `unavailable`: the PSM refused the mint `maxPsmRefusals` times over the run. `will-not-serve`: the PSM refused the swap as quoted. `rejected`: the chain rejected the program `maxProgramRejections` times in a row with the same answer, each costing its dispatch fee |
 | `FundingShortfallError` | A tick, ending the run: the CASH arrived on People and left the account short of the target, because People's fee took more than was sent along for it. `arrived` and `needed` are the two figures |

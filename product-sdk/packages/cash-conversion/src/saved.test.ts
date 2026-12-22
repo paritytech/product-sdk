@@ -1,13 +1,24 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
-// The saved forms of a tick's state and of a sizing: each survives JSON with its bigints whole, and
-// a reader refuses a record that misses a field or holds another kind of value in one.
+// The saved forms of a tick's state, of a sizing and of a quote: each survives JSON with its
+// bigints whole, and a reader refuses a record that misses a field or holds another kind of value
+// in one.
 
 import { isErrorOf, unwrapErr, unwrapOk } from "@parity/result";
 import { describe, expect, it } from "vitest";
+import { assetHubLocal } from "./asset.js";
 import { CashConversionError } from "./errors.js";
 import { type TickState, freshTickState } from "./pipeline.js";
-import { encodeSizing, encodeTickState, recordedSizing, recordedTickState } from "./saved.js";
+import type { FundingQuote } from "./quote.js";
+import { encodeRoute } from "./route.js";
+import {
+    encodeQuote,
+    encodeSizing,
+    encodeTickState,
+    recordedQuote,
+    recordedSizing,
+    recordedTickState,
+} from "./saved.js";
 import type { AssetSizing, NativeSizing } from "./sizing.js";
 
 /** An amount no JSON number holds exactly. */
@@ -311,5 +322,105 @@ describe("recordedSizing", () => {
             /sizing whose quotedDeposit is not an amount/,
         );
         refused({ ...ASSET_SIZING, feesIn: "native" }, /sizing whose keepNativeForFees is not an/);
+    });
+});
+
+/** A quote on the PSM, whose route names its asset with a bigint. */
+const PSM_QUOTE: FundingQuote = {
+    target: WIDE,
+    slippageBps: 100n,
+    route: { tier: "psm", external: assetHubLocal(1984), feeRate: 5_000 },
+    sizing: ASSET_SIZING,
+};
+
+const NATIVE_QUOTE: FundingQuote = {
+    target: 10_000_000n,
+    slippageBps: 0n,
+    route: { tier: "pool" },
+    sizing: NATIVE_SIZING,
+};
+
+describe("encodeQuote", () => {
+    it("writes a quote JSON takes, and recordedQuote reads the same quote back", () => {
+        expect(() => JSON.stringify(PSM_QUOTE)).toThrow();
+        for (const quote of [PSM_QUOTE, NATIVE_QUOTE]) {
+            expect(unwrapOk(recordedQuote(throughJson(encodeQuote(quote))))).toEqual(quote);
+        }
+    });
+
+    it("writes its route and its sizing as their own saved forms write them", () => {
+        expect(encodeQuote(PSM_QUOTE)).toEqual({
+            target: { $bigint: "18446744073709551617" },
+            slippageBps: { $bigint: "100" },
+            route: encodeRoute(PSM_QUOTE.route),
+            sizing: encodeSizing(ASSET_SIZING),
+        });
+    });
+});
+
+describe("recordedQuote", () => {
+    const refused = (record: unknown, message: RegExp) => {
+        const error = unwrapErr(recordedQuote(record));
+        expect(isErrorOf(error, CashConversionError)).toBe(true);
+        expect(error.message).toMatch(message);
+    };
+
+    it("takes a quote as it was returned, with no encoding between", () => {
+        expect(unwrapOk(recordedQuote(PSM_QUOTE))).toEqual(PSM_QUOTE);
+        expect(unwrapOk(recordedQuote(NATIVE_QUOTE))).toEqual(NATIVE_QUOTE);
+    });
+
+    it("refuses a value that is not an object", () => {
+        for (const record of [undefined, null, "quote", 7]) {
+            refused(record, /a recorded quote must be an object/);
+        }
+    });
+
+    it("refuses a record that misses any one part, naming it", () => {
+        refused(
+            without(PSM_QUOTE, "target"),
+            /quote whose target is not an amount .*: 'undefined'/,
+        );
+        refused(
+            without(PSM_QUOTE, "slippageBps"),
+            /quote whose slippageBps is not an amount .*: 'undefined'/,
+        );
+        refused(without(PSM_QUOTE, "route"), /a recorded route must be an object/);
+        refused(without(PSM_QUOTE, "sizing"), /a recorded sizing must be an object/);
+    });
+
+    it("wants the target and the slippage as bigints not below zero", () => {
+        for (const field of ["target", "slippageBps"]) {
+            for (const value of [-1n, 5, "5", null, { $bigint: "-1" }]) {
+                refused(
+                    { ...PSM_QUOTE, [field]: value },
+                    new RegExp(`quote whose ${field} is not`),
+                );
+            }
+        }
+    });
+
+    it("refuses a route or a sizing its own reader refuses, with that reader's reason", () => {
+        refused(
+            { ...PSM_QUOTE, route: { tier: "teleport" } },
+            /unknown conversion tier 'teleport'/,
+        );
+        refused(
+            { ...PSM_QUOTE, route: without(PSM_QUOTE.route, "feeRate") },
+            /psm route without a Permill fee rate/,
+        );
+        refused(
+            { ...PSM_QUOTE, sizing: without(ASSET_SIZING, "heldBack") },
+            /sizing whose heldBack is not an amount/,
+        );
+    });
+
+    it("refuses a quote saved with a replacer that flattens its bigints", () => {
+        refused(flattened(PSM_QUOTE, String), /quote whose target is not an amount/);
+        refused(flattened(NATIVE_QUOTE, Number), /quote whose target is not an amount/);
+    });
+
+    it("leaves out a field a quote does not have", () => {
+        expect(unwrapOk(recordedQuote({ ...NATIVE_QUOTE, asset: "DOT" }))).toEqual(NATIVE_QUOTE);
     });
 });

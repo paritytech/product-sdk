@@ -1,14 +1,15 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 /**
- * The forms a caller saves a tick's state and a sizing in, and the readers that take them back.
- * Both hold bigints, which JSON refuses, and a run resumes from what was saved: a reader takes a
- * record only when every field is there and holds what the tick or the sizing writes in it.
+ * The forms a caller saves a tick's state, a sizing and a quote in, and the readers that take them
+ * back. They hold bigints, which JSON refuses, and a run resumes from what was saved: a reader
+ * takes a record only when every field is there and holds what was written in it.
  */
 import { type Result, err, normalizeError, ok } from "@parity/result";
-import { CashConversionError } from "./errors.js";
+import { CashConversionError, okValue } from "./errors.js";
 import type { TickState } from "./pipeline.js";
-import { plain, revived, shown } from "./route.js";
+import type { FundingQuote } from "./quote.js";
+import { type SavedRoute, plain, recordedRoute, revived, shown } from "./route.js";
 import type { FundingSizing } from "./sizing.js";
 
 /** `Value` as JSON takes it: each bigint as `{ "$bigint": "<digits>" }`. */
@@ -29,6 +30,17 @@ export type SavedTickState = Saved<TickState>;
  * fields, with each bigint as `{ "$bigint": "<digits>" }`.
  */
 export type SavedSizing = Saved<FundingSizing>;
+
+/**
+ * A quote in the form `encodeQuote` writes, which `JSON.stringify` takes: its route and its sizing
+ * in their own saved forms, and its target and slippage as `{ "$bigint": "<digits>" }`.
+ */
+export type SavedQuote = {
+    readonly target: Saved<bigint>;
+    readonly slippageBps: Saved<bigint>;
+    readonly route: SavedRoute;
+    readonly sizing: SavedSizing;
+};
 
 /** What a saved field may hold: how a refusal names it, and whether a value is one. */
 interface Kind<Value> {
@@ -174,6 +186,36 @@ export function recordedSizing(record: unknown): Result<FundingSizing, CashConve
             askedDeposit,
             dispatchFee: field("dispatchFee", AMOUNT),
             heldBack: field("heldBack", AMOUNT),
+        };
+    });
+}
+
+/**
+ * A quote as JSON takes it, for a caller that saves it as text: each bigint as
+ * `{ "$bigint": "<digits>" }`, those of its route's location included. `recordedQuote` reads the
+ * result back.
+ */
+export function encodeQuote(quote: FundingQuote): SavedQuote {
+    return plain(quote) as SavedQuote;
+}
+
+/**
+ * The quote a saved record carries, which a conversion then runs on. The record is a quote as
+ * `quoteFunding` returned it or as `encodeQuote` wrote it. Its target and its slippage must be
+ * there as bigints not below zero, its route must be one `recordedRoute` takes and its sizing one
+ * `recordedSizing` takes; anything else is refused rather than guessed. Whether the sizing is the
+ * route's is not judged here: a tick refuses terms that are not its route's before it reads
+ * anything.
+ */
+export function recordedQuote(record: unknown): Result<FundingQuote, CashConversionError> {
+    return reading((): FundingQuote => {
+        const field = fieldsOf(record, "quote");
+        const { route, sizing } = record as { route?: unknown; sizing?: unknown };
+        return {
+            target: field("target", AMOUNT),
+            slippageBps: field("slippageBps", AMOUNT),
+            route: okValue(recordedRoute(route)),
+            sizing: okValue(recordedSizing(sizing)),
         };
     });
 }
