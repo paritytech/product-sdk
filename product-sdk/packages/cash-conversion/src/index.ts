@@ -181,6 +181,9 @@ export type {
     SizingContext,
 } from "./sizing.js";
 
+export { encodeSizing, encodeTickState, recordedSizing, recordedTickState } from "./saved.js";
+export type { SavedSizing, SavedTickState } from "./saved.js";
+
 export { findTrap } from "./trap.js";
 export type { PeopleCodecs, PeopleTrapReads, Trap } from "./trap.js";
 

@@ -284,8 +284,19 @@ does not submit one that a chain would reject, that would trap assets or that wo
 tick whatever the tick returned. A run resumed from a saved state continues from what the chains
 show: a submit whose answer was lost is settled from the chain on a later tick. `onBeforeSubmit`
 runs right before the broadcast, which is the moment to save a state that a crash must not lose.
-The sizing's figures and the state hold bigints, which JSON refuses, so a caller that saves them
-as JSON writes each one in a form of its own, as `encodeRoute` does for a route.
+The sizing's figures and the state hold bigints, which JSON refuses. `encodeSizing` and
+`encodeTickState` write them as `encodeRoute` writes a route, and `recordedSizing` and
+`recordedTickState` read them back, in that form or as they were. A reader refuses a record that
+misses a field or holds another kind of value in one, rather than fill it in: the state is what
+tells a resumed run of a submit whose answer is still owed.
+
+```ts
+const saved = JSON.stringify(encodeTickState(state));
+
+// Later, before the next tick.
+const resumed = recordedTickState(JSON.parse(saved));
+if (!resumed.ok) throw resumed.error;
+```
 
 Keep calling after a `done` until a tick answers `settled: true`. Until then the chain can still
 replace the block the program is in, and a later tick then takes the `done` back and sends the
@@ -317,7 +328,7 @@ last argument, as papi does: `"finalized"` or a block hash reads another block.
 
 ## Errors
 
-The functions that read a chain, a descriptor or a saved route return a `Result` from
+The functions that read a chain, a descriptor or a saved record return a `Result` from
 `@parity/result`: check `ok`, then take `value` or `error`. The pure helpers return plain values,
 and throw on input they cannot read, such as an asset id that is not a whole number.
 
@@ -334,6 +345,6 @@ and throw on input they cannot read, such as an asset id that is not a whole num
 | `FundingHeldError` | A tick, ending the run with the deposit still on the account. Its `kind` says why. `unavailable`: the PSM refused the mint `maxPsmRefusals` times over the run. `will-not-serve`: the PSM refused the swap as quoted. `rejected`: the chain rejected the program `maxProgramRejections` times in a row with the same answer, each costing its dispatch fee |
 | `FundingShortfallError` | A tick, ending the run: the CASH arrived on People and left the account short of the target, because People's fee took more than was sent along for it. `arrived` and `needed` are the two figures |
 | `FundingTrappedError` | A tick, ending the run: the program left the CASH in People's trap. `amount` is what the trap holds, which a claim must name exactly, `key` is the trap's key and `claimerHex` the account's public key |
-| `CashConversionError` | Any other failure: a chain read that did not answer, kept as its `cause`, a People that names no network, a saved route `recordedRoute` refuses, or a program a dry run refuses. The base class of the eleven above |
+| `CashConversionError` | Any other failure: a chain read that did not answer, kept as its `cause`, a People that names no network, a saved record its reader refuses, or a program a dry run refuses. The base class of the eleven above |
 
 All twelve pass `isSdkError` from `@parity/product-sdk-errors`.

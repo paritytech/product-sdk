@@ -375,7 +375,7 @@ export type SavedRoute = {
 };
 
 /** `value` as JSON takes it: each bigint as `{ "$bigint": "<digits>" }`. */
-function plain(value: unknown): unknown {
+export function plain(value: unknown): unknown {
     if (typeof value === "bigint") return { $bigint: value.toString() };
     if (Array.isArray(value)) return value.map(plain);
     if (typeof value !== "object" || value === null) return value;
@@ -383,7 +383,7 @@ function plain(value: unknown): unknown {
 }
 
 /** `plain` undone: each `{ "$bigint": "<digits>" }` is the bigint it stands for again. */
-function revived(value: unknown): unknown {
+export function revived(value: unknown): unknown {
     if (Array.isArray(value)) return value.map(revived);
     if (typeof value !== "object" || value === null) return value;
     const entries = Object.entries(value);
@@ -403,7 +403,7 @@ export function encodeRoute(route: ConversionRoute): SavedRoute {
 }
 
 /** A saved value as a refusal names it: a string as it is, anything else as JSON, bigints included. */
-const shown = (value: unknown): string =>
+export const shown = (value: unknown): string =>
     typeof value === "string"
         ? value
         : (JSON.stringify(value, (_, field) =>
