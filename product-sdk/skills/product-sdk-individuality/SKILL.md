@@ -792,7 +792,30 @@ await submitAndWatch(tx, withScoreParticipant(accounts.getProductAccountSigner(a
 
 `readyToRegister` reproduces the pallet's three guards: the participant exists, its recognition is `NotRecognized`, and `reachedPersonhood || score >= personhoodThreshold`. It is a read, not an authorization oracle — eligibility can move between the read and the transaction landing.
 
-A `Suspended` participant resumes with `register(None)`, which this package does not build: that arm has different guards. `readyToRegister` reports such a participant as not ready rather than offering a call that would fail.
+### Resuming a suspended person
+
+A `Suspended` participant keeps their personal id and key, so they resume with `Score.register(None)`. `readyToRegister` is `false` for them. `readyToResume`, on the same read, says when the call passes: `reachedPersonhood || score >= personhoodThreshold` again. The suspension keeps the score, so this can hold right away.
+
+```ts
+if (eligibility.ok && eligibility.value.readyToResume) {
+  await submitAndWatch(resumePersonhoodTx(chain), withScoreParticipant(signer));
+}
+```
+
+> **REGISTERED OR RESUMED, A PROOF HAS TO WAIT FOR THE RING.** `Score.register` only queues the key. `readRingMembership(chain, { ring: "people", memberKey })` answers `Onboarding`, then `AwaitingRoot` once the key is filed in a ring, and `Included` once the ring's root covers it. Until `Included`, a proof under the key fails.
+
+## Missing a Game
+
+| Question | Call |
+|---|---|
+| Does the next absence suspend them? | `nextAbsenceSuspends(participant, policy)`, the rule behind `Caution` |
+| What does an absence leave them with? | `afterAbsence(participant, { personhoodThreshold, policy })`, applied once per absence |
+| Did the game set them aside at score zero? | `readArchivedPlayer(chain, { player })`, with `kickoutAfter`, the last block that refuses `Game.kickout` |
+| How do they sit out a game they signed up for? | `unregisterTx(chain)` under `withScoreParticipant` |
+
+> **`Game.unregister` DOES NOT EXCUSE THE GAME.** The game counts the player as absent, so it can suspend a member, and there is no second sign-up until the game ends. It pays its fee, unlike `reportTx`. Runtimes before individuality-community#254 do not have the call.
+
+> **AN ARCHIVED PLAYER LOOKS LIKE A NEW ONE.** `Game.Players` holds no record for either. Read `readArchivedPlayer` before telling somebody they never played.
 
 ## Common Mistakes
 

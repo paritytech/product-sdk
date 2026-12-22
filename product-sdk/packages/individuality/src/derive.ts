@@ -13,7 +13,12 @@
  * permanent, and `Caution` is a *projection* of the next absence rather than a
  * count of past ones. See the package skill for the plain-language version.
  */
-import type { PersonhoodInputs, PersonhoodParticipant, PersonhoodState } from "./types.js";
+import type {
+    AbsenceGracePolicy,
+    PersonhoodInputs,
+    PersonhoodParticipant,
+    PersonhoodState,
+} from "./types.js";
 
 /** Attendance history is one byte, so a window wider than 8 games is capped. */
 const HISTORY_BITS = 8;
@@ -53,6 +58,88 @@ export function missesInWindow(history: number, window: number): number {
 function projectedMisses(history: number, window: number): number {
     return missesInWindow((history << 1) & 0xff, window);
 }
+
+/** The pallet counts a streak in a `u8` and saturates it. */
+const MAX_STREAK = 0xff;
+
+/**
+ * Whether the grace policy is breached by a window that holds `misses`. A
+ * window of `0` is no grace at all: any absence breaches it.
+ */
+function breachesPolicy(misses: number, policy: AbsenceGracePolicy): boolean {
+    return policy.window === 0 || misses > policy.allowedMisses;
+}
+
+/**
+ * Whether the chain suspends this participant at their next recorded absence.
+ *
+ * Only a `Recognized` participant who reached personhood can be suspended.
+ * This is the rule behind `Caution`, for a caller that holds a participant and
+ * the policy and does not need the whole state.
+ */
+export function nextAbsenceSuspends(
+    participant: PersonhoodParticipant,
+    policy: AbsenceGracePolicy,
+): boolean {
+    return (
+        participant.recognition === "Recognized" &&
+        participant.reachedPersonhood &&
+        breachesPolicy(projectedMisses(participant.attendanceHistory, policy.window), policy)
+    );
+}
+
+/**
+ * The participant as the chain stores them after one more absence.
+ *
+ * Mirrors the runtime's `set_attendance(false)`: the absence streak grows by
+ * one, the score loses that streak, the history shifts in a miss, and
+ * personhood is judged on the result. Apply it again for the absence after
+ * that, for example to count how many absences a member has left, or feed the
+ * result to {@link derivePersonhoodState} to see what one costs a candidate.
+ *
+ * A projection under the threshold and the policy passed in. Both move with
+ * the size of the population, so the chain can judge a later absence by others.
+ */
+export function afterAbsence(
+    participant: PersonhoodParticipant,
+    rules: Pick<PersonhoodInputs, "personhoodThreshold" | "policy">,
+): PersonhoodParticipant {
+    const { personhoodThreshold, policy } = rules;
+    const streak =
+        participant.streak.tag === "Absent"
+            ? Math.min(participant.streak.count + 1, MAX_STREAK)
+            : 1;
+    // An externally recognized person's score is pinned to the threshold.
+    const score =
+        participant.recognition === "ExternallyRecognized"
+            ? personhoodThreshold
+            : Math.max(0, participant.score - streak);
+    const attendanceHistory = (participant.attendanceHistory << 1) & 0xff;
+    const breached = breachesPolicy(missesInWindow(attendanceHistory, policy.window), policy);
+
+    let { reachedPersonhood, recognition } = participant;
+    if (!reachedPersonhood) {
+        // The threshold can fall below a score that was short of it before.
+        reachedPersonhood = score >= personhoodThreshold;
+    } else if (recognition === "Recognized" && breached) {
+        reachedPersonhood = false;
+        recognition = "Suspended";
+    } else if (recognition === "NotRecognized" && (breached || score < personhoodThreshold)) {
+        reachedPersonhood = false;
+    }
+
+    return {
+        ...participant,
+        streak: { tag: "Absent", count: streak },
+        score,
+        attendanceHistory,
+        reachedPersonhood,
+        hasEverReachedPersonhood: participant.hasEverReachedPersonhood || reachedPersonhood,
+        recognition,
+        newlyRecognized: false,
+    };
+}
+
 /**
  * Project candidate progress using the runtime's streak-weighted scoring.
  *
@@ -105,13 +192,12 @@ export function derivePersonhoodState(snapshot: PersonhoodInputs): PersonhoodSta
                 // Fail-safe: recognized without personhood is inconsistent state.
                 return { tag: "Suspended" };
             }
-            const misses = projectedMisses(participant.attendanceHistory, snapshot.policy.window);
             // Window 0 means no grace (the runtime suspends immediately): the next
             // absence suspends regardless of the counted misses.
-            if (snapshot.policy.window === 0 || misses > snapshot.policy.allowedMisses) {
+            if (nextAbsenceSuspends(participant, snapshot.policy)) {
                 return {
                     tag: "Caution",
-                    misses,
+                    misses: projectedMisses(participant.attendanceHistory, snapshot.policy.window),
                     allowedMisses: snapshot.policy.allowedMisses,
                     window: snapshot.policy.window,
                     lastAttendedGame: participant.lastAttendedGame,
@@ -212,6 +298,140 @@ if (import.meta.vitest) {
             expect(missesInWindow(0x00, 99)).toBe(8);
             expect(missesInWindow(0x00, 0)).toBe(0);
             expect(missesInWindow(DEFAULT_HISTORY, -3)).toBe(0);
+        });
+    });
+
+    describe("afterAbsence", () => {
+        const rules = { personhoodThreshold: 5, policy: { allowedMisses: 1, window: 8 } };
+
+        test("starts an absence streak at one, takes it off the score and shifts in a miss", () => {
+            expect(afterAbsence(participant({ newlyRecognized: true }), rules)).toEqual(
+                participant({
+                    streak: { tag: "Absent", count: 1 },
+                    score: 6,
+                    attendanceHistory: 0b11111110,
+                    newlyRecognized: false,
+                }),
+            );
+        });
+
+        test("each absence in a row costs one more than the last, down to zero", () => {
+            const lenient = { personhoodThreshold: 5, policy: { allowedMisses: 7, window: 8 } };
+            const scores: number[] = [];
+            let row = participant({ score: 7 });
+            for (let absence = 0; absence < 5; absence++) {
+                row = afterAbsence(row, lenient);
+                scores.push(row.score);
+            }
+            expect(scores).toEqual([6, 4, 1, 0, 0]);
+        });
+
+        test("saturates the streak where the pallet's u8 does", () => {
+            const row = participant({ streak: { tag: "Absent", count: 255 }, score: 0 });
+            expect(afterAbsence(row, rules).streak).toEqual({ tag: "Absent", count: 255 });
+        });
+
+        test("suspends a recognized member whose window is breached, whatever the score", () => {
+            const row = afterAbsence(
+                participant({ attendanceHistory: 0b11111110, score: 21 }),
+                rules,
+            );
+            expect(row).toMatchObject({
+                recognition: "Suspended",
+                reachedPersonhood: false,
+                hasEverReachedPersonhood: true,
+                score: 20,
+            });
+        });
+
+        test("keeps a recognized member whose score falls under the threshold", () => {
+            const row = afterAbsence(participant({ score: 5 }), rules);
+            expect(row).toMatchObject({
+                recognition: "Recognized",
+                reachedPersonhood: true,
+                score: 4,
+            });
+        });
+
+        test("takes personhood from an unregistered candidate under the threshold", () => {
+            const row = afterAbsence(
+                participant({ recognition: "NotRecognized", score: 5 }),
+                rules,
+            );
+            expect(row).toMatchObject({ recognition: "NotRecognized", reachedPersonhood: false });
+        });
+
+        test("grants personhood when the threshold fell to the score", () => {
+            const row = afterAbsence(
+                participant({
+                    recognition: "NotRecognized",
+                    reachedPersonhood: false,
+                    hasEverReachedPersonhood: false,
+                    score: 7,
+                }),
+                rules,
+            );
+            expect(row).toMatchObject({ reachedPersonhood: true, hasEverReachedPersonhood: true });
+        });
+
+        test("never suspends an externally recognized person, and pins their score", () => {
+            const row = afterAbsence(
+                participant({
+                    recognition: "ExternallyRecognized",
+                    attendanceHistory: 0,
+                    score: 1,
+                }),
+                rules,
+            );
+            expect(row).toMatchObject({
+                recognition: "ExternallyRecognized",
+                reachedPersonhood: true,
+                score: 5,
+            });
+        });
+    });
+
+    describe("nextAbsenceSuspends", () => {
+        // Every history under every policy the runtime accepts: a window of 0 with no
+        // misses allowed, or fewer misses allowed than the window holds.
+        const POLICIES = [
+            { allowedMisses: 0, window: 0 },
+            ...Array.from({ length: 8 }, (_, w) =>
+                Array.from({ length: w + 1 }, (_, allowedMisses) => ({
+                    allowedMisses,
+                    window: w + 1,
+                })),
+            ).flat(),
+        ];
+
+        test("agrees with Caution and with the absence itself on every history", () => {
+            for (const policy of POLICIES) {
+                for (let attendanceHistory = 0; attendanceHistory <= 0xff; attendanceHistory++) {
+                    const row = participant({ attendanceHistory });
+                    const suspends = nextAbsenceSuspends(row, policy);
+                    const state = derivePersonhoodState(snapshot({ participant: row, policy }));
+                    const next = afterAbsence(row, { personhoodThreshold: 5, policy });
+                    if (
+                        suspends !== (state.tag === "Caution") ||
+                        suspends !== (next.recognition === "Suspended")
+                    ) {
+                        expect.fail(
+                            `history ${attendanceHistory} under ${policy.allowedMisses}/${policy.window}`,
+                        );
+                    }
+                }
+            }
+        });
+
+        test("is false for anyone the chain has not recognized by score", () => {
+            const noGrace = { allowedMisses: 0, window: 0 };
+            for (const recognition of [
+                "NotRecognized",
+                "Suspended",
+                "ExternallyRecognized",
+            ] as const) {
+                expect(nextAbsenceSuspends(participant({ recognition }), noGrace)).toBe(false);
+            }
         });
     });
 

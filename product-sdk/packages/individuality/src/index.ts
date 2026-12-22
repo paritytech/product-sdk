@@ -88,8 +88,14 @@ export type {
 
 // The pure derivation, for a snapshot the caller already holds. `missesInWindow`
 // comes with it, or a caller reproducing `metrics.misses` reaches for the
-// projected count the grace policy uses instead.
-export { derivePersonhoodState, missesInWindow } from "./derive.js";
+// projected count the grace policy uses instead. `afterAbsence` steps a participant
+// one missed game ahead, for what the next one costs.
+export {
+    afterAbsence,
+    derivePersonhoodState,
+    missesInWindow,
+    nextAbsenceSuspends,
+} from "./derive.js";
 
 // Raw storage values to domain shapes, for callers doing their own reads.
 export { decodeAbsenceGracePolicy, toPersonhoodParticipant } from "./decode.js";
@@ -380,10 +386,28 @@ export type {
     ReadClaimEligibilityOptions,
 } from "./claim.js";
 
-// Reporting on a finished game, and leaving the game. Unsigned, like `claimPrizeTx`.
-// Both take the score participant origin, so wrap the signer in `withScoreParticipant`.
-export { offboardTx, reportTx } from "./report.js";
-export type { RawReportVote, ReportChain, ReportOptions, ReportVote } from "./report.js";
+// Reporting on a finished game, sitting out one, and leaving the game. Unsigned, like
+// `claimPrizeTx`. All take the score participant origin, so wrap the signer in
+// `withScoreParticipant`.
+export { offboardTx, reportTx, unregisterTx } from "./report.js";
+export type {
+    RawReportVote,
+    ReportChain,
+    ReportOptions,
+    ReportVote,
+    UnregisterChain,
+} from "./report.js";
+
+// The players the game set aside at score zero, whom `Game.Players` no longer holds,
+// and the block from which anyone can remove them.
+export { readArchivedPlayer } from "./archived-player.js";
+export type {
+    ArchivedPlayer,
+    ArchivedPlayerResult,
+    ArchivedPlayersChain,
+    RawArchivedPlayer,
+    ReadArchivedPlayerOptions,
+} from "./archived-player.js";
 
 // The hash of one NFT claim credit, derived offline. Reading the claims the chain has
 // awarded belongs to `@parity/product-sdk-nfts`, which carries the proof a mint needs.
@@ -430,6 +454,18 @@ export type {
     ScoreContextChain,
 } from "./rings.js";
 
+// Where a member key stands with one of those rings, and whether its root covers the
+// key yet: until it does, a proof under the key fails.
+export { readRingMembership } from "./ring-membership.js";
+export type {
+    RawRingKeysStatus,
+    RawRingPosition,
+    ReadRingMembershipOptions,
+    RingMembership,
+    RingMembershipChain,
+    RingMembershipResult,
+} from "./ring-membership.js";
+
 // The write half: wrap a signer so the call runs under a person origin. Returns
 // a PAPI 3 transaction creator, so submission stays with `@parity/product-sdk-tx`.
 export { withAsPerson } from "./as-person-signer.js";
@@ -471,13 +507,16 @@ export type {
 // Full-personhood registration: the byte-exact proof-of-ownership message, the
 // Score.register builder, and the readiness read. The (memberKey,
 // proofOfOwnership) pair is caller-supplied and opaque — only the personhood
-// product's own host session can mint it, so the builder never tries.
+// product's own host session can mint it, so the builder never tries. A suspended
+// person needs neither: `resumePersonhoodTx` restores the one they had.
 export {
     readRegistrationEligibility,
     readyToRegister,
+    readyToResume,
     REGISTER_MESSAGE_PREFIX,
     registerMessage,
     registerPersonhoodTx,
+    resumePersonhoodTx,
 } from "./register.js";
 export type {
     ReadRegistrationEligibilityOptions,
