@@ -212,8 +212,9 @@ its key type, since the fee does not depend on the account's balance.
 `slippageBps` is the headroom asked over a pool's quote, in basis points, so that a deposit still
 converts when the pool has moved a little since it was sized. It has no default, and the PSM and
 direct tiers, whose rate does not move, do not use it. On the pool tier fed with the native it is
-also the only slack over the program's fees, which that tier asks as measured, so zero leaves
-none.
+also the slack over the program's fees, which that tier asks as measured. The ask carries the
+existential deposit and one more dispatch fee for an account the chain keeps open, and at zero a
+fee that has risen is covered only by what the account does not need of them.
 
 `quoteDepositValue` prices a deposit that is already on the account. It takes `deposit` in place
 of the target, and `claimUnit`, the unit its answer is counted in, in CASH's base units. `receive`

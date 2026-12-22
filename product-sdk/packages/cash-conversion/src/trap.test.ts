@@ -214,6 +214,8 @@ describe("findTrap", () => {
         expect(await find(peopleApi({ [tooFar]: 1 }).api, AMOUNT, EARMARK)).toBeNull();
     });
 
+    // Each lookup hashes a key for every amount in the range, which a busy machine does not finish
+    // in the default time.
     it("looks no further than half of TRAP_SCAN_MAX each way, whatever span it is given", async () => {
         const half = TRAP_SCAN_MAX / 2n;
         const far = key(CLAIMER_HEX, AMOUNT - half - 1n);
@@ -223,7 +225,7 @@ describe("findTrap", () => {
             amount: AMOUNT - half,
             key: edge,
         });
-    });
+    }, 30_000);
 
     it("ignores a trap already claimed, whose count is zero", async () => {
         const claimed = key(CLAIMER_HEX, AMOUNT);

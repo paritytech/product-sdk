@@ -167,9 +167,10 @@ export interface NativeTerms {
     remoteFeeBuffer: bigint;
     /**
      * Native the deposit carries beyond the pool's quote, for the program's dispatch fee and its
-     * own fees, both as measured. They are paid in the native itself, so no pool's price moves
-     * them, and the room `slippageBps` gives on the quote is the only slack for a fee that rises.
-     * The conversion gate adds it to the pool's live quote.
+     * own fees, both as measured. The conversion gate adds it to the pool's live quote. The fees
+     * are paid in the native itself, so no pool's price moves them. One that rises is covered by
+     * the room `slippageBps` gives on the quote, and by what the account does not need of the
+     * existential deposit and the dispatch fee `askedDeposit` carries on top.
      */
     keepNativeForFees: bigint;
 }
@@ -280,9 +281,9 @@ export function sizeFunding(
          * against the deposit between sizing and converting before it stops clearing the gate.
          * The surplus is converted with the rest, so what lands is never less than the target and
          * can be up to this much more. Pool tiers only: the PSM's rate does not move. On the tier
-         * fed with the native it is the only slack over the program's fees as well, which that
-         * tier asks as measured: at zero, a deposit of the size asked stops covering the target
-         * once a fee has risen.
+         * fed with the native it is the slack over the program's fees as well, which that tier
+         * asks as measured: at zero, a fee that has risen is covered only by what the account
+         * does not need of the existential deposit and the dispatch fee the ask carries on top.
          */
         slippageBps: bigint;
     },
