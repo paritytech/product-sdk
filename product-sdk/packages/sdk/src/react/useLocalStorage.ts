@@ -41,8 +41,11 @@ export function useLocalStorage<T = string>(
     const [value, setValue] = useState<T | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<Error | null>(null);
-    // Bumped by each write, so a read that settles after one keeps its value.
+    // Bumped by each write to the current key, so a read that settles after
+    // one keeps its value. A write to a key the hook has left changes nothing.
     const writes = useRef(0);
+    const currentKey = useRef(key);
+    currentKey.current = key;
 
     // Load initial value
     useEffect(() => {
@@ -61,8 +64,10 @@ export function useLocalStorage<T = string>(
             } catch (e) {
                 if (mounted) {
                     // Not the previous key's value, which may still be set.
-                    if (writes.current === writesAtStart) setValue(defaultValue ?? null);
-                    setError(e instanceof Error ? e : new Error(String(e)));
+                    if (writes.current === writesAtStart) {
+                        setValue(defaultValue ?? null);
+                        setError(e instanceof Error ? e : new Error(String(e)));
+                    }
                     setLoading(false);
                 }
             }
@@ -80,6 +85,7 @@ export function useLocalStorage<T = string>(
             try {
                 setError(null);
                 await app.localStorage.setJSON(key, newValue);
+                if (currentKey.current !== key) return;
                 writes.current++;
                 setValue(newValue);
             } catch (e) {
@@ -111,8 +117,11 @@ export function useLocalStorageString(
     const [value, setValue] = useState<string | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<Error | null>(null);
-    // Bumped by each write, so a read that settles after one keeps its value.
+    // Bumped by each write to the current key, so a read that settles after
+    // one keeps its value. A write to a key the hook has left changes nothing.
     const writes = useRef(0);
+    const currentKey = useRef(key);
+    currentKey.current = key;
 
     useEffect(() => {
         let mounted = true;
@@ -130,8 +139,10 @@ export function useLocalStorageString(
             } catch (e) {
                 if (mounted) {
                     // Not the previous key's value, which may still be set.
-                    if (writes.current === writesAtStart) setValue(defaultValue ?? null);
-                    setError(e instanceof Error ? e : new Error(String(e)));
+                    if (writes.current === writesAtStart) {
+                        setValue(defaultValue ?? null);
+                        setError(e instanceof Error ? e : new Error(String(e)));
+                    }
                     setLoading(false);
                 }
             }
@@ -149,6 +160,7 @@ export function useLocalStorageString(
             try {
                 setError(null);
                 await app.localStorage.set(key, newValue);
+                if (currentKey.current !== key) return;
                 writes.current++;
                 setValue(newValue);
             } catch (e) {
