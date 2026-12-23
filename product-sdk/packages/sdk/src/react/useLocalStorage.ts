@@ -5,7 +5,14 @@
  */
 
 import { useState, useEffect, useCallback, useRef } from "react";
+import type { App } from "../core/types.js";
 import { useProductSDK } from "./context.js";
+
+type StoredValue<T> = [
+    T | null,
+    (value: T) => Promise<void>,
+    { loading: boolean; error: Error | null },
+];
 
 /**
  * Hook for key-value storage operations
@@ -32,71 +39,8 @@ import { useProductSDK } from "./context.js";
  * }
  * ```
  */
-export function useLocalStorage<T = string>(
-    key: string,
-    defaultValue?: T,
-): [T | null, (value: T) => Promise<void>, { loading: boolean; error: Error | null }] {
-    const app = useProductSDK();
-
-    const [value, setValue] = useState<T | null>(null);
-    const [loading, setLoading] = useState(true);
-    const [error, setError] = useState<Error | null>(null);
-    // Bumped by each write to the current key, so a read that settles after
-    // one keeps its value. A write to a key the hook has left changes nothing.
-    const writes = useRef(0);
-    const currentKey = useRef(key);
-    currentKey.current = key;
-
-    // Load initial value
-    useEffect(() => {
-        let mounted = true;
-
-        const loadValue = async () => {
-            const writesAtStart = writes.current;
-            try {
-                setLoading(true);
-                setError(null);
-                const stored = await app.localStorage.getJSON<T>(key);
-                if (mounted) {
-                    if (writes.current === writesAtStart) setValue(stored ?? defaultValue ?? null);
-                    setLoading(false);
-                }
-            } catch (e) {
-                if (mounted) {
-                    // Not the previous key's value, which may still be set.
-                    if (writes.current === writesAtStart) {
-                        setValue(defaultValue ?? null);
-                        setError(e instanceof Error ? e : new Error(String(e)));
-                    }
-                    setLoading(false);
-                }
-            }
-        };
-
-        loadValue();
-
-        return () => {
-            mounted = false;
-        };
-    }, [app, key, defaultValue]);
-
-    const setStoredValue = useCallback(
-        async (newValue: T) => {
-            try {
-                setError(null);
-                await app.localStorage.setJSON(key, newValue);
-                if (currentKey.current !== key) return;
-                writes.current++;
-                setValue(newValue);
-            } catch (e) {
-                setError(e instanceof Error ? e : new Error(String(e)));
-                throw e;
-            }
-        },
-        [app, key],
-    );
-
-    return [value, setStoredValue, { loading, error }];
+export function useLocalStorage<T = string>(key: string, defaultValue?: T): StoredValue<T> {
+    return useStoredValue<T>(key, defaultValue, readJSON, writeJSON);
 }
 
 /**
@@ -108,67 +52,87 @@ export function useLocalStorage<T = string>(
  * @param key - Storage key
  * @param defaultValue - Default value if key doesn't exist or can't be read
  */
-export function useLocalStorageString(
+export function useLocalStorageString(key: string, defaultValue?: string): StoredValue<string> {
+    return useStoredValue<string>(key, defaultValue, readString, writeString);
+}
+
+const readJSON = <T>(app: App, key: string) => app.localStorage.getJSON<T>(key);
+const writeJSON = <T>(app: App, key: string, value: T) => app.localStorage.setJSON(key, value);
+const readString = (app: App, key: string) => app.localStorage.get(key);
+const writeString = (app: App, key: string, value: string) => app.localStorage.set(key, value);
+
+/**
+ * The state both hooks share. What shows is the last of the key's read and its
+ * successful writes to settle, with these rules:
+ * - A read that settles after a write has applied keeps the written value and
+ *   reports no error.
+ * - Of overlapping writes, the one called last wins, whatever order they
+ *   settle in.
+ * - A write to a key the hook has left changes neither the value nor `error`;
+ *   its caller still gets the result.
+ */
+function useStoredValue<T>(
     key: string,
-    defaultValue?: string,
-): [string | null, (value: string) => Promise<void>, { loading: boolean; error: Error | null }] {
+    defaultValue: T | undefined,
+    read: (app: App, key: string) => Promise<T | null>,
+    write: (app: App, key: string, value: T) => Promise<void>,
+): StoredValue<T> {
     const app = useProductSDK();
 
-    const [value, setValue] = useState<string | null>(null);
+    const [value, setValue] = useState<T | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<Error | null>(null);
-    // Bumped by each write to the current key, so a read that settles after
-    // one keeps its value. A write to a key the hook has left changes nothing.
-    const writes = useRef(0);
+    // Writes are numbered as they are called. `applied` is the number of the
+    // last one whose value shows, so a read or write that settles behind it
+    // changes nothing.
+    const called = useRef(0);
+    const applied = useRef(0);
     const currentKey = useRef(key);
     currentKey.current = key;
 
     useEffect(() => {
         let mounted = true;
-
-        const loadValue = async () => {
-            const writesAtStart = writes.current;
-            try {
-                setLoading(true);
-                setError(null);
-                const stored = await app.localStorage.get(key);
-                if (mounted) {
-                    if (writes.current === writesAtStart) setValue(stored ?? defaultValue ?? null);
-                    setLoading(false);
-                }
-            } catch (e) {
-                if (mounted) {
+        const appliedAtStart = applied.current;
+        setLoading(true);
+        setError(null);
+        read(app, key).then(
+            (stored) => {
+                if (!mounted) return;
+                if (applied.current === appliedAtStart) setValue(stored ?? defaultValue ?? null);
+                setLoading(false);
+            },
+            (e: unknown) => {
+                if (!mounted) return;
+                if (applied.current === appliedAtStart) {
                     // Not the previous key's value, which may still be set.
-                    if (writes.current === writesAtStart) {
-                        setValue(defaultValue ?? null);
-                        setError(e instanceof Error ? e : new Error(String(e)));
-                    }
-                    setLoading(false);
+                    setValue(defaultValue ?? null);
+                    setError(e instanceof Error ? e : new Error(String(e)));
                 }
-            }
-        };
-
-        loadValue();
-
+                setLoading(false);
+            },
+        );
         return () => {
             mounted = false;
         };
-    }, [app, key, defaultValue]);
+    }, [app, key, defaultValue, read]);
 
     const setStoredValue = useCallback(
-        async (newValue: string) => {
+        async (newValue: T) => {
+            const number = ++called.current;
+            const onKey = () => currentKey.current === key;
+            if (onKey()) setError(null);
             try {
-                setError(null);
-                await app.localStorage.set(key, newValue);
-                if (currentKey.current !== key) return;
-                writes.current++;
-                setValue(newValue);
+                await write(app, key, newValue);
             } catch (e) {
-                setError(e instanceof Error ? e : new Error(String(e)));
+                if (onKey()) setError(e instanceof Error ? e : new Error(String(e)));
                 throw e;
             }
+            if (onKey() && number > applied.current) {
+                applied.current = number;
+                setValue(newValue);
+            }
         },
-        [app, key],
+        [app, key, write],
     );
 
     return [value, setStoredValue, { loading, error }];
