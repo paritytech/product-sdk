@@ -947,8 +947,9 @@ export class HostProvider implements SignerProvider {
      * the user, and the listeners hear of nothing unless the addresses changed.
      * Then they get the new accounts at once, and again with the name once it
      * arrives, so `onConnect` gets the new account without its name. A
-     * `Connected` while the name is fetched fetches it again. A session with no account clears the previous user's, and so
-     * does one the host still refuses as signed out after the retries: the
+     * `Connected` while the name is fetched fetches it again. A session with no
+     * account clears the previous user's, and so does one the host still
+     * refuses as signed out after the retries: the
      * account of a session whose info changed is then dropped until the next
      * `Connected`, which is the safe side for a session that may be another
      * user's. A fetch that fails outright keeps the accounts.
@@ -983,6 +984,8 @@ export class HostProvider implements SignerProvider {
             return;
         }
         if (!same) {
+            // Owed to accounts that are no longer reported.
+            this.nameOwed = false;
             if (session) {
                 log.info("host session replaced; switching accounts", {
                     accounts: accounts.length,
@@ -1000,7 +1003,8 @@ export class HostProvider implements SignerProvider {
             if (
                 named.ok &&
                 sameAddresses(named.value.accounts, current) &&
-                named.value.accounts.some((a, i) => a.name !== current[i]?.name)
+                // A failed name lookup never erases a name already shown.
+                named.value.accounts.some((a, i) => a.name != null && a.name !== current[i]?.name)
             ) {
                 this.reportAccounts(named.value.accounts);
             }

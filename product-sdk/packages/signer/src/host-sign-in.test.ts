@@ -94,6 +94,10 @@ function hostSession(initial: HostStatus = "Connected") {
         refuseAccount: () => {
             refuseWhileSignedIn = true;
         },
+        /** Answer the product account again. */
+        allowAccount: () => {
+            refuseWhileSignedIn = false;
+        },
         /** Answer each name request after this long, as a prompt the user leaves open. */
         delayName: (ms: number) => {
             nameDelayMs = ms;
@@ -344,6 +348,37 @@ describe("HostProvider sign-in status", () => {
         session.signIn();
         await vi.advanceTimersByTimeAsync(5_000);
         expect(accounts.map((a) => a[0]?.name)).toEqual([null, "user-c3"]);
+    });
+
+    test("a name owed to a session that went away asks for no name later", async () => {
+        const session = hostSession();
+        const provider = hostProvider(session, { requestName: true });
+        const accounts: SignerAccount[][] = [];
+        provider.onAccountsChange((a) => accounts.push(a));
+        await provider.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        session.delayName(1_000);
+        session.switchUser(0xc3);
+        await vi.advanceTimersByTimeAsync(0);
+        // The next session has no product account, while the name is still owed.
+        session.refuseAccount();
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(5_000);
+        session.allowAccount();
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(accounts.map((a) => (a.length === 0 ? "none" : a[0]?.name))).toEqual([
+            null,
+            "none",
+            "user-c3",
+        ]);
+        const names = session.nameRequests;
+        // A plain info update asks for nothing more.
+        session.failName();
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(session.nameRequests).toBe(names);
+        expect(accounts).toHaveLength(3);
     });
 
     test("a new session whose name fetch fails reports the account once", async () => {
