@@ -68,6 +68,7 @@ describe.each([
             reads,
             writes,
             shown: () => ({ value: result[0], ...result[2] }),
+            setter: () => result[1],
             setKey: (storageKey: string) => act(async () => mounted?.update(tree(storageKey))),
             /** Call the setter, and return how its promise settles. */
             write: async (value: string) => {
@@ -178,13 +179,60 @@ describe.each([
         const first = await hook.write("first");
         const second = await hook.write("second");
         await hook.setKey("b");
-        await hook.writes[0].resolve();
-        await hook.writes[1].reject(writeError);
         expect(hook.reads[1].key).toBe("b");
         await hook.reads[1].resolve("stored under b");
-        expect(hook.shown()).toEqual({ value: "stored under b", loading: false, error: null });
+        const shown = { value: "stored under b", loading: false, error: null };
+        await hook.writes[0].resolve();
+        expect(hook.shown()).toEqual(shown);
+        await hook.writes[1].reject(writeError);
+        expect(hook.shown()).toEqual(shown);
         expect(first).toHaveBeenCalledWith("resolved");
         expect(second).toHaveBeenCalledWith(writeError);
+    });
+
+    test("a write that settles during the new key's read does not displace it", async () => {
+        const hook = await mount();
+        await hook.reads[0].resolve("stored");
+        await hook.write("new");
+        await hook.setKey("b");
+        await hook.writes[0].resolve();
+        await hook.reads[1].resolve("stored under b");
+        expect(hook.shown()).toEqual({ value: "stored under b", loading: false, error: null });
+    });
+
+    test("a read that settles after the key changed leaves the new key alone", async () => {
+        const hook = await mount();
+        await hook.setKey("b");
+        await hook.setKey("c");
+        await hook.reads[2].resolve("stored under c");
+        const shown = { value: "stored under c", loading: false, error: null };
+        await hook.reads[0].resolve("stored");
+        expect(hook.shown()).toEqual(shown);
+        await hook.reads[1].reject(readError);
+        expect(hook.shown()).toEqual(shown);
+    });
+
+    test("a key change clears the error and loads again", async () => {
+        const hook = await mount();
+        await hook.reads[0].reject(readError);
+        await hook.setKey("b");
+        expect(hook.shown()).toEqual({ value: "default", loading: true, error: null });
+    });
+
+    test("a new write clears the last one's error, but not when called for a key the hook has left", async () => {
+        const hook = await mount();
+        await hook.reads[0].resolve("stored");
+        await hook.write("first");
+        await hook.writes[0].reject(writeError);
+        await hook.write("second");
+        expect(hook.shown().error).toBeNull();
+
+        const setUnderA = hook.setter();
+        await hook.setKey("b");
+        await hook.reads[1].reject(readError);
+        await act(async () => void setUnderA("third"));
+        expect(hook.writes[2].key).toBe("a");
+        expect(hook.shown().error).toBe(readError);
     });
 
     test("a pending write still shows after the key changed and came back", async () => {
