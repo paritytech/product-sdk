@@ -64,12 +64,13 @@ const writeString = (app: App, key: string, value: string) => app.localStorage.s
 /**
  * The state both hooks share. What shows is the last of the key's read and its
  * successful writes to settle, with these rules:
- * - A read that settles after a write has applied keeps the written value and
- *   reports no error.
+ * - A read that settles after a write applied during it keeps the written
+ *   value, and its own failure is not reported.
  * - Of overlapping writes, the one called last wins, whatever order they
- *   settle in.
- * - A write to a key the hook has left changes neither the value nor `error`;
- *   its caller still gets the result.
+ *   settle in. A write that applies clears the error of the read and of the
+ *   writes called before it, and one that fails behind it reports nothing.
+ * - A write that settles while the hook is on another key changes neither the
+ *   value nor `error`; its caller still gets the result.
  */
 function useStoredValue<T>(
     key: string,
@@ -81,32 +82,34 @@ function useStoredValue<T>(
 
     const [value, setValue] = useState<T | null>(null);
     const [loading, setLoading] = useState(true);
-    const [error, setError] = useState<Error | null>(null);
-    // Writes are numbered as they are called. `applied` is the number of the
-    // last one whose value shows, so a read or write that settles behind it
-    // changes nothing.
-    const called = useRef(0);
-    const applied = useRef(0);
+    // `write` is the number of the write that failed, 0 for a read.
+    const [failure, setFailure] = useState<{ error: Error; write: number } | null>(null);
+    const writes = useRef(new Map<string, WriteCount>());
     const currentKey = useRef(key);
-    currentKey.current = key;
+
+    // Not during render: a render React discards must not move the key.
+    useEffect(() => {
+        currentKey.current = key;
+    }, [key]);
 
     useEffect(() => {
         let mounted = true;
-        const appliedAtStart = applied.current;
+        const count = writeCount(writes.current, key);
+        const appliedAtStart = count.applied;
         setLoading(true);
-        setError(null);
+        setFailure(null);
         read(app, key).then(
             (stored) => {
                 if (!mounted) return;
-                if (applied.current === appliedAtStart) setValue(stored ?? defaultValue ?? null);
+                if (count.applied === appliedAtStart) setValue(stored ?? defaultValue ?? null);
                 setLoading(false);
             },
             (e: unknown) => {
                 if (!mounted) return;
-                if (applied.current === appliedAtStart) {
+                if (count.applied === appliedAtStart) {
                     // Not the previous key's value, which may still be set.
                     setValue(defaultValue ?? null);
-                    setError(e instanceof Error ? e : new Error(String(e)));
+                    setFailure({ error: toError(e), write: 0 });
                 }
                 setLoading(false);
             },
@@ -118,22 +121,47 @@ function useStoredValue<T>(
 
     const setStoredValue = useCallback(
         async (newValue: T) => {
-            const number = ++called.current;
+            const count = writeCount(writes.current, key);
+            const number = ++count.called;
             const onKey = () => currentKey.current === key;
-            if (onKey()) setError(null);
+            if (onKey()) setFailure(null);
             try {
                 await write(app, key, newValue);
             } catch (e) {
-                if (onKey()) setError(e instanceof Error ? e : new Error(String(e)));
+                if (onKey() && number > count.applied) {
+                    setFailure({ error: toError(e), write: number });
+                }
                 throw e;
             }
-            if (onKey() && number > applied.current) {
-                applied.current = number;
+            if (onKey() && number > count.applied) {
+                count.applied = number;
                 setValue(newValue);
+                // A later write's failure stays.
+                setFailure((current) => (current && current.write > number ? current : null));
             }
         },
         [app, key, write],
     );
 
-    return [value, setStoredValue, { loading, error }];
+    return [value, setStoredValue, { loading, error: failure?.error ?? null }];
+}
+
+/**
+ * A key's writes, numbered as they are called. `applied` is the number of the
+ * last one whose value shows, so a read or write that settles behind it changes
+ * nothing. Counted per key, so writes to another key never outrank this one's.
+ */
+type WriteCount = { called: number; applied: number };
+
+function writeCount(counts: Map<string, WriteCount>, key: string): WriteCount {
+    let count = counts.get(key);
+    if (!count) {
+        count = { called: 0, applied: 0 };
+        counts.set(key, count);
+    }
+    return count;
+}
+
+function toError(e: unknown): Error {
+    return e instanceof Error ? e : new Error(String(e));
 }
