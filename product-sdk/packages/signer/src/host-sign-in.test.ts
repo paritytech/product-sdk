@@ -370,6 +370,7 @@ describe("HostProvider sign-in status", () => {
         expect(accounts.map((a) => (a.length === 0 ? "none" : a[0]?.name))).toEqual([
             null,
             "none",
+            null,
             "user-c3",
         ]);
         const names = session.nameRequests;
@@ -378,7 +379,31 @@ describe("HostProvider sign-in status", () => {
         session.signIn();
         await vi.advanceTimersByTimeAsync(5_000);
         expect(session.nameRequests).toBe(names);
-        expect(accounts).toHaveLength(3);
+        expect(accounts).toHaveLength(4);
+    });
+
+    test("a signed-in user with no account is asked for the name only once an account returns", async () => {
+        const session = hostSession();
+        session.refuseAccount();
+        const provider = hostProvider(session, { requestName: true });
+        const names: (string | null | undefined)[] = [];
+        provider.onAccountsChange((a) => names.push(a[0]?.name));
+        await provider.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        const requests = session.nameRequests;
+
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(0);
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(session.nameRequests).toBe(requests);
+        expect(names).toEqual([]);
+
+        session.allowAccount();
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(session.nameRequests).toBe(requests + 1);
+        expect(names).toEqual([null, "user-a2"]);
     });
 
     test("a new session whose name fetch fails reports the account once", async () => {

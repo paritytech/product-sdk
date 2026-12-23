@@ -915,8 +915,7 @@ export class HostProvider implements SignerProvider {
             if (signedIn && !first) {
                 log.debug("host session replaced or updated; fetching accounts");
                 this.signInFetch?.abort();
-                // With no account yet, as while a sign-in still fetches, this is a sign-in.
-                void this.fetchAccountsAfterSignIn(provider, this.accounts.length > 0);
+                void this.fetchAccountsAfterSignIn(provider, true);
             }
             return;
         }
@@ -943,16 +942,16 @@ export class HostProvider implements SignerProvider {
      * out at first), and pass them to the account listeners unless a sign-out or
      * `disconnect()` came first.
      *
-     * For a new session (`session`), the fetch skips the name, which can prompt
-     * the user, and the listeners hear of nothing unless the addresses changed.
+     * For a `Connected` while signed in (`session`), including one that finds no
+     * account yet, the fetch skips the name, which can prompt the user, and the listeners hear of nothing unless the addresses changed.
      * Then they get the new accounts at once, and again with the name once it
      * arrives, so `onConnect` gets the new account without its name. A
      * `Connected` while the name is fetched fetches it again. A session with no
      * account clears the previous user's, and so does one the host still
-     * refuses as signed out after the retries: the
-     * account of a session whose info changed is then dropped until the next
-     * `Connected`, which is the safe side for a session that may be another
-     * user's. A fetch that fails outright keeps the accounts.
+     * refuses as signed out after the retries: the account of a session whose
+     * info changed is then dropped until the next `Connected`, which is the safe
+     * side for a session that may be another user's. A fetch that fails outright
+     * keeps the accounts.
      */
     private async fetchAccountsAfterSignIn(
         provider: AccountsProvider,
