@@ -24,15 +24,18 @@ function hostSession(initial: HostStatus = "Connected") {
     let accountFill = 0xa2;
     let nameRequests = 0;
     let nameDelayMs = 0;
+    let nameFails = false;
 
     const provider = {
         getUserId: () => {
             nameRequests++;
             const fill = accountFill;
             const delay = nameDelayMs;
+            const fails = nameFails;
             return {
-                match: async (onOk: (v: unknown) => unknown) => {
+                match: async (onOk: (v: unknown) => unknown, onErr: (e: unknown) => unknown) => {
                     if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+                    if (fails) return onErr({ tag: "PermissionDenied" });
                     return onOk({ primaryUsername: `user-${fill.toString(16)}` });
                 },
             };
@@ -94,6 +97,10 @@ function hostSession(initial: HostStatus = "Connected") {
         /** Answer each name request after this long, as a prompt the user leaves open. */
         delayName: (ms: number) => {
             nameDelayMs = ms;
+        },
+        /** Refuse each name request, as a user who declines the prompt. */
+        failName: () => {
+            nameFails = true;
         },
         /** Answer each product account request after this long. */
         delayAccount: (ms: number) => {
@@ -324,6 +331,34 @@ describe("HostProvider sign-in status", () => {
         expect(accounts.map((a) => a.length)).toEqual([1, 0]);
     });
 
+    test("a Connected while a new session's name is fetched still reports the name", async () => {
+        const session = hostSession();
+        const provider = hostProvider(session, { requestName: true });
+        const accounts: SignerAccount[][] = [];
+        provider.onAccountsChange((a) => accounts.push(a));
+        await provider.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        session.delayName(1_000);
+        session.switchUser(0xc3);
+        await vi.advanceTimersByTimeAsync(0);
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(accounts.map((a) => a[0]?.name)).toEqual([null, "user-c3"]);
+    });
+
+    test("a new session whose name fetch fails reports the account once", async () => {
+        const session = hostSession();
+        const provider = hostProvider(session, { requestName: true });
+        const accounts: SignerAccount[][] = [];
+        provider.onAccountsChange((a) => accounts.push(a));
+        await provider.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        session.failName();
+        session.switchUser(0xc3);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(accounts.map((a) => a[0]?.name)).toEqual([null]);
+    });
+
     test("a new session without the name asks for the account once", async () => {
         const session = hostSession();
         const { accounts } = await connected(session);
@@ -460,6 +495,27 @@ describe("SignerManager over a host the user signs out of", () => {
         await vi.advanceTimersByTimeAsync(60_000);
         expect(signer.getState().accounts).toHaveLength(1);
         expect(session.accountRequests).toBe(2);
+        signer.destroy();
+    });
+
+    test("a session replaced by another user's fires onConnect once, then fills in the name", async () => {
+        const session = hostSession();
+        const names: (string | null)[] = [];
+        const signer = new SignerManager({
+            createProvider: () => hostProvider(session, { requestName: true }),
+            persistence: null,
+            onConnect: (account) => {
+                names.push(account.name);
+            },
+        });
+        await signer.connect("host");
+        await vi.advanceTimersByTimeAsync(0);
+        session.delayName(1_000);
+        session.switchUser(0xc3);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(names).toEqual(["user-a2", null]);
+        expect(signer.getState().selectedAccount?.name).toBe("user-c3");
+        expect(signer.getState().selectedAccount?.publicKey).toEqual(new Uint8Array(32).fill(0xc3));
         signer.destroy();
     });
 

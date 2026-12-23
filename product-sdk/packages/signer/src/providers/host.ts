@@ -291,6 +291,8 @@ export class HostProvider implements SignerProvider {
     private accounts: SignerAccount[] = [];
     /** Whether the host has sent its first status, which repeats what `connect()` saw. */
     private statusSeen = false;
+    /** Whether a new session's account went out without the name it is still owed. */
+    private nameOwed = false;
 
     constructor(options?: HostProviderOptions) {
         this.ss58Prefix = options?.ss58Prefix ?? 42;
@@ -335,6 +337,7 @@ export class HostProvider implements SignerProvider {
         this.signedIn = undefined;
         this.accounts = [];
         this.statusSeen = false;
+        this.nameOwed = false;
         this.signInFetch?.abort();
         this.signInFetch = null;
         this.statusListeners.clear();
@@ -842,6 +845,7 @@ export class HostProvider implements SignerProvider {
             signerAccounts.length > 0 ? true : fetched.value.signedOut ? false : undefined;
         this.accounts = signerAccounts;
         this.statusSeen = false;
+        this.nameOwed = false;
         const sub = provider.subscribeAccountConnectionStatus((status) => {
             this.handleSignInStatus(provider, String(status).toLowerCase() === "connected");
         });
@@ -928,6 +932,7 @@ export class HostProvider implements SignerProvider {
         } else {
             log.info("signed out of the host; clearing accounts");
             this.accounts = [];
+            this.nameOwed = false;
             for (const listener of this.accountListeners) listener([]);
         }
     }
@@ -941,7 +946,8 @@ export class HostProvider implements SignerProvider {
      * For a new session (`session`), the fetch skips the name, which can prompt
      * the user, and the listeners hear of nothing unless the addresses changed.
      * Then they get the new accounts at once, and again with the name once it
-     * arrives. A session with no account clears the previous user's, and so
+     * arrives, so `onConnect` gets the new account without its name. A
+     * `Connected` while the name is fetched fetches it again. A session with no account clears the previous user's, and so
      * does one the host still refuses as signed out after the retries: the
      * account of a session whose info changed is then dropped until the next
      * `Connected`, which is the safe side for a session that may be another
@@ -970,22 +976,31 @@ export class HostProvider implements SignerProvider {
             return;
         }
         const accounts = result.value.accounts;
-        if (session ? sameAddresses(accounts, this.accounts) : accounts.length === 0) {
+        const same = session && sameAddresses(accounts, this.accounts);
+        // A Connected that cut short the name fetch still owes the name.
+        if (session ? same && !this.nameOwed : accounts.length === 0) {
             this.signInFetch = null;
             return;
         }
-        if (session) {
-            log.info("host session replaced; switching accounts", { accounts: accounts.length });
+        if (!same) {
+            if (session) {
+                log.info("host session replaced; switching accounts", {
+                    accounts: accounts.length,
+                });
+            }
+            this.reportAccounts(accounts);
         }
-        this.reportAccounts(accounts);
         // The name can wait on a prompt, so the new user's account goes out first.
         if (session && accounts.length > 0 && this.requestsName()) {
+            this.nameOwed = true;
             const named = await this.fetchAccounts(provider, true);
             if (controller.signal.aborted) return;
+            this.nameOwed = false;
+            const current = this.accounts;
             if (
                 named.ok &&
-                sameAddresses(named.value.accounts, accounts) &&
-                named.value.accounts.some((a, i) => a.name !== accounts[i]?.name)
+                sameAddresses(named.value.accounts, current) &&
+                named.value.accounts.some((a, i) => a.name !== current[i]?.name)
             ) {
                 this.reportAccounts(named.value.accounts);
             }
