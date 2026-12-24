@@ -1,6 +1,6 @@
 {
     "name": "@parity/product-sdk-cloud-storage",
-    "version": "0.14.4",
+    "version": "0.14.5",
     "description": "TypeScript SDK for uploading and retrieving data from the Cloud (currently through the Polkadot Bulletin Chain)",
     "type": "module",
     "sideEffects": false,

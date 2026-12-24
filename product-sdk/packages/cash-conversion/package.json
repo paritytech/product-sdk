@@ -1,6 +1,6 @@
 {
     "name": "@parity/product-sdk-cash-conversion",
-    "version": "0.0.0",
+    "version": "0.1.0",
     "description": "Convert an asset on Asset Hub into CASH on People, and back",
     "type": "module",
     "sideEffects": false,

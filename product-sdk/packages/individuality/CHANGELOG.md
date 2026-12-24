@@ -1,5 +1,14 @@
 # @parity/product-sdk-individuality
 
+## 0.13.4
+
+### Patch Changes
+
+- Updated dependencies [f86a094]
+  - @parity/product-sdk-descriptors@0.19.0
+  - @parity/product-sdk-host@0.38.2
+  - @parity/product-sdk-tx@0.5.18
+
 ## 0.13.3
 
 ### Patch Changes

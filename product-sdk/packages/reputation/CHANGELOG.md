@@ -1,5 +1,12 @@
 # @parity/product-sdk-reputation
 
+## 0.4.2
+
+### Patch Changes
+
+- @parity/product-sdk-contracts@0.12.5
+- @parity/product-sdk-tx@0.5.18
+
 ## 0.4.1
 
 ### Patch Changes
