@@ -99,15 +99,15 @@ export interface WalletApi {
  * or track the keys your app writes and remove them.
  */
 export interface LocalStorageApi {
-    /** Get a value by key */
+    /** The value under `key`, or `null` if there is none. Rejects when the host read fails. */
     get(key: string): Promise<string | null>;
-    /** Set a value by key */
+    /** Stores `value` under `key`. Rejects when the host write fails. */
     set(key: string, value: string): Promise<void>;
-    /** Get a JSON value by key */
+    /** The JSON value under `key`, or `null` if there is none. Rejects when the host read fails or the value isn't valid JSON. */
     getJSON<T = unknown>(key: string): Promise<T | null>;
-    /** Set a JSON value by key */
+    /** Stores `value` as JSON under `key`. Rejects when the host write fails. */
     setJSON<T = unknown>(key: string, value: T): Promise<void>;
-    /** Remove a value by key */
+    /** Removes `key`. Rejects when the host call fails. */
     remove(key: string): Promise<void>;
 }
 

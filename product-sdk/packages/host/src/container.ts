@@ -307,6 +307,10 @@ if (import.meta.vitest) {
 
         await ls.clear("s");
         expect(await ls.readString("s")).toBe("");
+
+        // A string that isn't JSON rejects, rather than reading as missing.
+        await ls.writeString("plain", "dark");
+        await expect(ls.readJSON("plain")).rejects.toThrow(SyntaxError);
     });
 
     // --- chain-support gating (resolveHostProvider over truApi.system/chain) ---

@@ -102,7 +102,7 @@ Create a new session key from a fresh mnemonic. Overwrites any existing key.
 get(): Promise<SessionKeyInfo | null>
 ```
 
-Load an existing session key. Returns `null` if none stored.
+Load an existing session key. Returns `null` if none stored, and rejects when the store read fails, so a failed read is never taken for a missing key.
 
 #### getOrCreate
 
@@ -110,7 +110,7 @@ Load an existing session key. Returns `null` if none stored.
 getOrCreate(): Promise<SessionKeyInfo>
 ```
 
-Load existing or create a new session key. Idempotent.
+Load existing or create a new session key. Idempotent. Rejects when the store read fails, without creating a key, so a key the store holds is never overwritten.
 
 #### fromMnemonic
 

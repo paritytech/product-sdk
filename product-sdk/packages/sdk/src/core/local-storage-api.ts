@@ -66,6 +66,23 @@ if (import.meta.vitest) {
             expect(await api.getJSON("o")).toEqual({ n: 1 });
         });
 
+        test("passes a store rejection through", async () => {
+            const failure = new Error("host localStorage write failed");
+            const failing: LocalKvStore = {
+                get: () => Promise.reject(failure),
+                set: () => Promise.reject(failure),
+                remove: () => Promise.reject(failure),
+                getJSON: () => Promise.reject(failure),
+                setJSON: () => Promise.reject(failure),
+            };
+            const api = createLocalStorageApi(failing);
+            await expect(api.get("k")).rejects.toBe(failure);
+            await expect(api.set("k", "v")).rejects.toBe(failure);
+            await expect(api.getJSON("k")).rejects.toBe(failure);
+            await expect(api.setJSON("k", 1)).rejects.toBe(failure);
+            await expect(api.remove("k")).rejects.toBe(failure);
+        });
+
         test("exposes exactly the LocalStorageApi surface — no clear()", () => {
             const api = createLocalStorageApi(memoryKvStore());
             expect(Object.keys(api).sort()).toEqual(["get", "getJSON", "remove", "set", "setJSON"]);
