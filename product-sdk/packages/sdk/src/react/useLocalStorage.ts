@@ -22,9 +22,9 @@ type StoredValue<T> = [
  * fails, so catch it where it is called.
  *
  * @param key - Storage key
- * @param defaultValue - Shown while the key doesn't exist or can't be read. Can
- *   be written inline: a new object on each render doesn't read the key again.
- *   It is returned as given, so keep one object if effects depend on the value.
+ * @param defaultValue - Shown once the read finds no key or fails. The value is
+ *   then this very object, so an object or array written inline is a new value
+ *   on each render: hoist or memoize it if an effect or memo depends on it.
  *
  * @example
  * ```tsx
@@ -52,7 +52,7 @@ export function useLocalStorage<T = string>(key: string, defaultValue?: T): Stor
  * and rejects when the write fails, so catch it where it is called.
  *
  * @param key - Storage key
- * @param defaultValue - Shown while the key doesn't exist or can't be read
+ * @param defaultValue - Shown once the read finds no key or fails
  */
 export function useLocalStorageString(key: string, defaultValue?: string): StoredValue<string> {
     return useStoredValue<string>(key, defaultValue, readString, writeString);
