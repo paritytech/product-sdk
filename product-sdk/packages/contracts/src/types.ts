@@ -121,8 +121,11 @@ export interface QueryOptions {
     at?: ContractDryRunAt;
 }
 
-/** Options for transaction calls — passed as the last argument after positional args. */
-export interface TxOptions extends SubmitOptions {
+/**
+ * Options for transaction calls — passed as the last argument after positional args. They take
+ * the submission's options except `txOptions`, which a contract call does not hand on.
+ */
+export interface TxOptions extends Omit<SubmitOptions, "txOptions"> {
     signer?: CommonSignerTxCreator;
     origin?: SS58String;
     value?: bigint;
