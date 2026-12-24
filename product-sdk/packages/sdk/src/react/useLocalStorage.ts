@@ -4,14 +4,25 @@
  * useLocalStorage hook
  */
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
+import type { App } from "../core/types.js";
 import { useProductSDK } from "./context.js";
+
+type StoredValue<T> = [
+    T | null,
+    (value: T) => Promise<void>,
+    { loading: boolean; error: Error | null },
+];
 
 /**
  * Hook for key-value storage operations
  *
+ * A failed read, or a stored value that isn't valid JSON, sets `error` and
+ * shows `defaultValue`. The setter sets `error` and rejects when the write
+ * fails, so catch it where it is called.
+ *
  * @param key - Storage key
- * @param defaultValue - Default value if key doesn't exist
+ * @param defaultValue - Default value if key doesn't exist or can't be read
  *
  * @example
  * ```tsx
@@ -21,107 +32,136 @@ import { useProductSDK } from "./context.js";
  *   if (loading) return <div>Loading...</div>;
  *
  *   return (
- *     <button onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}>
+ *     <button onClick={() => setTheme(theme === 'light' ? 'dark' : 'light').catch(() => {})}>
  *       Current: {theme}
  *     </button>
  *   );
  * }
  * ```
  */
-export function useLocalStorage<T = string>(
-    key: string,
-    defaultValue?: T,
-): [T | null, (value: T) => Promise<void>, { loading: boolean; error: Error | null }] {
-    const app = useProductSDK();
-
-    const [value, setValue] = useState<T | null>(null);
-    const [loading, setLoading] = useState(true);
-    const [error, setError] = useState<Error | null>(null);
-
-    // Load initial value
-    useEffect(() => {
-        let mounted = true;
-
-        const loadValue = async () => {
-            try {
-                setLoading(true);
-                const stored = await app.localStorage.getJSON<T>(key);
-                if (mounted) {
-                    setValue(stored ?? defaultValue ?? null);
-                    setLoading(false);
-                }
-            } catch (e) {
-                if (mounted) {
-                    setError(e instanceof Error ? e : new Error(String(e)));
-                    setLoading(false);
-                }
-            }
-        };
-
-        loadValue();
-
-        return () => {
-            mounted = false;
-        };
-    }, [app, key, defaultValue]);
-
-    const setStoredValue = useCallback(
-        async (newValue: T) => {
-            try {
-                setError(null);
-                await app.localStorage.setJSON(key, newValue);
-                setValue(newValue);
-            } catch (e) {
-                setError(e instanceof Error ? e : new Error(String(e)));
-                throw e;
-            }
-        },
-        [app, key],
-    );
-
-    return [value, setStoredValue, { loading, error }];
+export function useLocalStorage<T = string>(key: string, defaultValue?: T): StoredValue<T> {
+    return useStoredValue<T>(key, defaultValue, readJSON, writeJSON);
 }
 
 /**
  * Hook for string storage (simpler API)
  *
+ * A failed read sets `error` and shows `defaultValue`. The setter sets `error`
+ * and rejects when the write fails, so catch it where it is called.
+ *
  * @param key - Storage key
- * @param defaultValue - Default value
+ * @param defaultValue - Default value if key doesn't exist or can't be read
  */
-export function useLocalStorageString(
+export function useLocalStorageString(key: string, defaultValue?: string): StoredValue<string> {
+    return useStoredValue<string>(key, defaultValue, readString, writeString);
+}
+
+const readJSON = <T>(app: App, key: string) => app.localStorage.getJSON<T>(key);
+const writeJSON = <T>(app: App, key: string, value: T) => app.localStorage.setJSON(key, value);
+const readString = (app: App, key: string) => app.localStorage.get(key);
+const writeString = (app: App, key: string, value: string) => app.localStorage.set(key, value);
+
+/**
+ * The state both hooks share. What shows is the last of the key's read and its
+ * successful writes to settle, with these rules:
+ * - A read that settles after a write applied during it keeps the written
+ *   value, and its own failure is not reported.
+ * - Of overlapping writes, the one called last wins, whatever order they
+ *   settle in. A write that applies clears the error of the read and of the
+ *   writes called before it, and one that fails behind it reports nothing.
+ * - A write that settles while the hook is on another key changes neither the
+ *   value nor `error`; its caller still gets the result.
+ */
+function useStoredValue<T>(
     key: string,
-    defaultValue?: string,
-): [string | null, (value: string) => Promise<void>, { loading: boolean }] {
+    defaultValue: T | undefined,
+    read: (app: App, key: string) => Promise<T | null>,
+    write: (app: App, key: string, value: T) => Promise<void>,
+): StoredValue<T> {
     const app = useProductSDK();
 
-    const [value, setValue] = useState<string | null>(null);
+    const [value, setValue] = useState<T | null>(null);
     const [loading, setLoading] = useState(true);
+    // `write` is the number of the write that failed, 0 for a read.
+    const [failure, setFailure] = useState<{ error: Error; write: number } | null>(null);
+    const writes = useRef(new Map<string, WriteCount>());
+    const currentKey = useRef(key);
+
+    // Not during render: a render React discards must not move the key.
+    useEffect(() => {
+        currentKey.current = key;
+    }, [key]);
 
     useEffect(() => {
         let mounted = true;
-
-        const loadValue = async () => {
-            const stored = await app.localStorage.get(key);
-            if (mounted) {
-                setValue(stored ?? defaultValue ?? null);
+        const count = writeCount(writes.current, key);
+        const appliedAtStart = count.applied;
+        setLoading(true);
+        setFailure(null);
+        read(app, key).then(
+            (stored) => {
+                if (!mounted) return;
+                if (count.applied === appliedAtStart) setValue(stored ?? defaultValue ?? null);
                 setLoading(false);
-            }
-        };
-
-        loadValue();
-
+            },
+            (e: unknown) => {
+                if (!mounted) return;
+                if (count.applied === appliedAtStart) {
+                    // Not the previous key's value, which may still be set.
+                    setValue(defaultValue ?? null);
+                    setFailure({ error: toError(e), write: 0 });
+                }
+                setLoading(false);
+            },
+        );
         return () => {
             mounted = false;
         };
-    }, [app, key, defaultValue]);
+    }, [app, key, defaultValue, read]);
 
     const setStoredValue = useCallback(
-        async (newValue: string) => {
-            await app.localStorage.set(key, newValue);
-            setValue(newValue);
+        async (newValue: T) => {
+            const count = writeCount(writes.current, key);
+            const number = ++count.called;
+            const onKey = () => currentKey.current === key;
+            if (onKey()) setFailure(null);
+            try {
+                await write(app, key, newValue);
+            } catch (e) {
+                if (onKey() && number > count.applied) {
+                    setFailure({ error: toError(e), write: number });
+                }
+                throw e;
+            }
+            if (onKey() && number > count.applied) {
+                count.applied = number;
+                setValue(newValue);
+                // A later write's failure stays.
+                setFailure((current) => (current && current.write > number ? current : null));
+            }
         },
-        [app, key],
+        [app, key, write],
     );
 
-    return [value, setStoredValue, { loading }];
+    return [value, setStoredValue, { loading, error: failure?.error ?? null }];
+}
+
+/**
+ * A key's writes, numbered as they are called. `applied` is the number of the
+ * last one whose value shows, so a read or write that settles behind it changes
+ * nothing. Counted per key, so writes to another key never outrank this one's.
+ */
+type WriteCount = { called: number; applied: number };
+
+function writeCount(counts: Map<string, WriteCount>, key: string): WriteCount {
+    let count = counts.get(key);
+    if (!count) {
+        count = { called: 0, applied: 0 };
+        counts.set(key, count);
+    }
+    return count;
+}
+
+function toError(e: unknown): Error {
+    return e instanceof Error ? e : new Error(String(e));
 }

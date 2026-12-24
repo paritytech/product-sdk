@@ -32,7 +32,7 @@ export class SessionKeyManager {
 
     /**
      * Create a new session key from a fresh mnemonic.
-     * Persists the mnemonic to the store.
+     * Persists the mnemonic to the store, and rejects when the store write fails.
      */
     async create(): Promise<SessionKeyInfo> {
         const mnemonic = generateMnemonic();
@@ -42,7 +42,7 @@ export class SessionKeyManager {
 
     /**
      * Load an existing session key from the store.
-     * Returns null if no mnemonic is stored.
+     * Returns null if no mnemonic is stored, and rejects when the store read fails.
      */
     async get(): Promise<SessionKeyInfo | null> {
         const mnemonic = await this.store.get(this.name);
@@ -52,6 +52,7 @@ export class SessionKeyManager {
 
     /**
      * Load existing or create a new session key.
+     * Rejects when the store read fails, so a stored key is never replaced because it couldn't be read.
      */
     async getOrCreate(): Promise<SessionKeyInfo> {
         const existing = await this.get();
@@ -67,7 +68,7 @@ export class SessionKeyManager {
     }
 
     /**
-     * Clear the stored mnemonic from the store.
+     * Clear the stored mnemonic from the store. Rejects when the store call fails.
      */
     async clear(): Promise<void> {
         await this.store.remove(this.name);
@@ -144,6 +145,17 @@ if (import.meta.vitest) {
             const loaded = await skm.getOrCreate();
             expect(loaded.mnemonic).toBe(created.mnemonic);
             expect(loaded.account.ss58Address).toBe(created.account.ss58Address);
+        });
+
+        test("getOrCreate keeps the stored key when the store read fails", async () => {
+            const store = mockLocalKvStore();
+            store.data.set("default", TEST_MNEMONIC);
+            store.get = async () => {
+                throw new Error("host read failed");
+            };
+            const skm = new SessionKeyManager({ store });
+            await expect(skm.getOrCreate()).rejects.toThrow("host read failed");
+            expect(store.data.get("default")).toBe(TEST_MNEMONIC);
         });
 
         test("clear removes mnemonic from store", async () => {

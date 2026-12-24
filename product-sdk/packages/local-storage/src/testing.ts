@@ -111,11 +111,8 @@ export function createFakeHostLocalStorage(
 
 if (import.meta.vitest) {
     // Round-trip guard: drive the fake through the *real* createLocalKvStore.
-    const { describe, test, expect, beforeEach } = import.meta.vitest;
+    const { describe, test, expect } = import.meta.vitest;
     const { createLocalKvStore } = await import("./kv-store.js");
-    const { configure } = await import("@parity/product-sdk-logger");
-
-    beforeEach(() => configure({ handler: () => {} }));
 
     describe("createFakeHostLocalStorage", () => {
         test("round-trips string and JSON values through the real store", async () => {
@@ -129,6 +126,14 @@ if (import.meta.vitest) {
             expect(await kv.get("theme")).toBe("dark");
             expect(await kv.getJSON("prefs")).toEqual({ compact: true });
             expect(await kv.get("missing")).toBeNull();
+        });
+
+        test("getJSON rejects on a stored value that isn't valid JSON", async () => {
+            const kv = await createLocalKvStore({
+                hostLocalStorage: createFakeHostLocalStorage({ seed: { theme: "dark" } }),
+            });
+            expect(await kv.get("theme")).toBe("dark");
+            await expect(kv.getJSON("theme")).rejects.toThrow(SyntaxError);
         });
 
         test("reports missing keys the way the host does", async () => {
