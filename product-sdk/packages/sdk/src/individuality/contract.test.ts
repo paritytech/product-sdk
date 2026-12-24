@@ -40,6 +40,7 @@ import type {
 } from "@parity/product-sdk-host";
 import type {
     AirdropChain,
+    ArchivedPlayersChain,
     ClaimChain,
     ConsumersChain,
     CreditCandidatesChain,
@@ -68,10 +69,12 @@ import type {
     RegistrationEligibilityChain,
     ReportChain,
     RingLocation as SdkRingLocation,
+    RingMembershipChain,
     RosterChain,
     ScoreContextChain,
     SignUpChain,
     SignUpFundsChain,
+    UnregisterChain,
     AccountVrfSignature,
     VrfTranscriptItem as IndividualityVrfTranscriptItem,
     RingVRFProof as AsPersonRingVRFProof,
@@ -371,6 +374,48 @@ type ReportVotesArePersonAndNotPerson = Assert<
         : false
 >;
 
+// `Game.unregister` came with individuality-community#254, which only previewnet runs.
+type PreviewnetSatisfiesUnregisterContract = Assert<
+    PreviewnetClient extends UnregisterChain ? true : false
+>;
+type RejectsBogusUnregisterClient = Assert<
+    ClientWithoutIndividuality extends UnregisterChain ? false : true
+>;
+
+type PaseoSatisfiesArchivedPlayers = Assert<
+    PaseoClient extends ArchivedPlayersChain ? true : false
+>;
+type PreviewnetSatisfiesArchivedPlayers = Assert<
+    PreviewnetClient extends ArchivedPlayersChain ? true : false
+>;
+type DevnetSatisfiesArchivedPlayers = Assert<
+    DevnetClient extends ArchivedPlayersChain ? true : false
+>;
+type RejectsBogusArchivedPlayersClient = Assert<
+    ClientWithoutIndividuality extends ArchivedPlayersChain ? false : true
+>;
+
+// The read takes the two variants' fields by name, and a decode error is all a rename
+// would leave of them.
+type ArchivedValue = NonNullable<
+    Awaited<
+        ReturnType<
+            PreviewnetClient["individuality"]["query"]["Game"]["ArchivedPlayers"]["getValue"]
+        >
+    >
+>;
+type ArchivedVariantsAreKickableAndUnkickable = Assert<
+    [ArchivedValue["type"]] extends ["Kickable" | "Unkickable"] ? true : false
+>;
+type KickableCarriesItsBlock = Assert<
+    Extract<ArchivedValue, { type: "Kickable" }>["value"] extends {
+        first_game: number;
+        archived_since: number;
+    }
+        ? true
+        : false
+>;
+
 // The roster reads, and the candidates read that adds `Game.Game` to them.
 // `IndexToPlayer.getValues` takes each `[round, index]` tuple as a single key.
 type PaseoSatisfiesRosterContract = Assert<PaseoClient extends RosterChain ? true : false>;
@@ -621,6 +666,31 @@ type MembersTakesTwoKeys = Assert<
     MembersKey extends [unknown, unknown, ...unknown[]] ? true : false
 >;
 
+type PaseoSatisfiesRingMembership = Assert<PaseoClient extends RingMembershipChain ? true : false>;
+type PreviewnetSatisfiesRingMembership = Assert<
+    PreviewnetClient extends RingMembershipChain ? true : false
+>;
+type DevnetSatisfiesRingMembership = Assert<
+    DevnetClient extends RingMembershipChain ? true : false
+>;
+type RejectsBogusRingMembershipClient = Assert<
+    ClientWithoutIndividuality extends RingMembershipChain ? false : true
+>;
+
+// The slot an `Included` key is filed under, which the read takes as `unknown`.
+type RingPositionValue = NonNullable<
+    Awaited<ReturnType<PaseoClient["individuality"]["query"]["Members"]["Members"]["getValue"]>>
+>;
+type IncludedCarriesItsSlot = Assert<
+    Extract<RingPositionValue, { type: "Included" }>["value"] extends {
+        ring_index: number;
+        ring_page: number;
+        ring_position: number;
+    }
+        ? true
+        : false
+>;
+
 // `Game.Players`: the variant spelling the read keys by. The read goes through the
 // unsafe API, which PAPI leaves untyped, so the typed entry stands in for it: the
 // same methods, emissions and key, and a value `toPlayerRegistrationState` decodes.
@@ -662,7 +732,7 @@ type RejectsBogusEligibilityClient = Assert<
 >;
 
 // The same trap as `claim_airdrop`'s pins, and worse: `key` is an `Option`, so a
-// renamed argument encodes as `None` — the resume arm this builder never means.
+// renamed argument encodes as `None` — the resume arm `registerPersonhoodTx` never means.
 type ScoreTx = PaseoClient["individuality"]["tx"]["Score"];
 type RegisterExists = Assert<"register" extends keyof ScoreTx ? true : false>;
 type RegisterArgs = Parameters<ScoreTx["register"]>[0];
@@ -696,6 +766,9 @@ type DevnetParticipantsMatchUnsafeEntry = Assert<
 
 type PolkadotClient = Awaited<ReturnType<typeof getChainAPI<"polkadot">>>;
 type PolkadotSatisfiesConsumers = Assert<PolkadotClient extends ConsumersChain ? true : false>;
+type PolkadotSatisfiesRingMembership = Assert<
+    PolkadotClient extends RingMembershipChain ? true : false
+>;
 type PolkadotHasSuffixStorage = Assert<PolkadotClient extends NetworkSuffixChain ? true : false>;
 
 // Negative controls: a paseo client with the pallet a contract requires taken out.

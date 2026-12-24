@@ -1,11 +1,12 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 /**
- * The two game calls a signed-up player makes besides signing up: reporting on the
- * co-players of a finished game, and leaving the game for good.
+ * The game calls a signed-up player makes besides signing up: reporting on the
+ * co-players of a finished game, sitting out one game they signed up for, and leaving
+ * the game for good.
  *
- * Both return the PAPI transaction unsigned, as `claimPrizeTx` does, so submission
- * stays with `@parity/product-sdk-tx`. Both accept the score participant origin, which
+ * Each returns the PAPI transaction unsigned, as `claimPrizeTx` does, so submission
+ * stays with `@parity/product-sdk-tx`. Each accepts the score participant origin, which
  * is how a player acts without paying a fee or holding any balance:
  *
  * ```ts
@@ -84,6 +85,41 @@ export function reportTx<Tx>(chain: ReportChain<Tx>, options: ReportOptions): Tx
  */
 export function offboardTx<Tx>(chain: ReportChain<Tx>): Tx {
     return chain.individuality.tx.Game.offboard();
+}
+
+/**
+ * `Game.unregister`, apart from {@link ReportChain} because People runtimes before
+ * individuality-community#254 do not have the call. Matched by hand against the
+ * previewnet descriptors on 2026-12-22:
+ *
+ * ```
+ * Game.unregister: TxDescriptor<undefined>
+ * ```
+ */
+export interface UnregisterChain<Tx = unknown> {
+    individuality: {
+        tx: {
+            Game: {
+                unregister(): Tx;
+            };
+        };
+    };
+}
+
+/**
+ * Build `Game.unregister`, unsigned: sit out the game the player is signed up for,
+ * and stay a player.
+ *
+ * Only valid while that game takes registrations. **It costs what a missed game
+ * costs**: the game counts the player as absent, so it can suspend a member (see
+ * `nextAbsenceSuspends`). It is final for that game: the chain takes no second
+ * sign-up until the game ends. The prize draw entries stay.
+ *
+ * Unlike `Game.report`, it pays its fee. Under the score participant origin that
+ * spends the account's allowance, so its next call has to wait for it to recover.
+ */
+export function unregisterTx<Tx>(chain: UnregisterChain<Tx>): Tx {
+    return chain.individuality.tx.Game.unregister();
 }
 
 function toRawVote(vote: ReportVote): RawReportVote {
@@ -204,6 +240,26 @@ if (import.meta.vitest) {
             expect(offboardTx(chain)).toEqual(
                 Uint8Array.from(builder.buildCall("Game", "offboard").location),
             );
+        });
+    });
+
+    describe("unregisterTx", () => {
+        const runtimes = DESCRIPTOR_PEOPLE_RUNTIMES.flatMap(({ network, metadata }) => {
+            const lookup = getLookupFn(unifyMetadata(decAnyMetadata(metadata)));
+            // null on a runtime from before individuality-community#254.
+            if (getChecksumBuilder(lookup).buildCall("Game", "unregister") === null) return [];
+            return [{ network, call: getDynamicBuilder(lookup).buildCall("Game", "unregister") }];
+        });
+
+        test("some pinned runtime has the call", () => {
+            expect(runtimes).not.toHaveLength(0);
+        });
+
+        test.each(runtimes)("takes no arguments on $network", ({ call }) => {
+            const chain: UnregisterChain<Uint8Array> = {
+                individuality: { tx: { Game: { unregister: () => call.codec.enc({}) } } },
+            };
+            expect(unregisterTx(chain)).toHaveLength(0);
         });
     });
 }
