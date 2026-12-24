@@ -1,5 +1,17 @@
 # @parity/product-sdk-terminal
 
+## 0.18.2
+
+### Patch Changes
+
+- Updated dependencies [f86a094]
+- Updated dependencies [8f46fac]
+- Updated dependencies [1e4bb80]
+  - @parity/product-sdk-descriptors@0.19.0
+  - @parity/product-sdk-signer@0.18.3
+  - @parity/product-sdk-keys@0.6.0
+  - @parity/product-sdk-host@0.38.2
+
 ## 0.18.1
 
 ### Patch Changes

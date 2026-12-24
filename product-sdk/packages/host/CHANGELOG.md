@@ -1,5 +1,12 @@
 # @parity/product-sdk-host
 
+## 0.38.2
+
+### Patch Changes
+
+- Updated dependencies [f86a094]
+  - @parity/product-sdk-descriptors@0.19.0
+
 ## 0.38.1
 
 ### Patch Changes

@@ -1,5 +1,14 @@
 # @parity/product-sdk-auth
 
+## 0.8.2
+
+### Patch Changes
+
+- Updated dependencies [1e4bb80]
+  - @parity/product-sdk-keys@0.6.0
+  - @parity/product-sdk-terminal@0.18.2
+  - @parity/product-sdk-tx@0.5.18
+
 ## 0.8.1
 
 ### Patch Changes

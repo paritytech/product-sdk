@@ -1,5 +1,12 @@
 # @parity/product-sdk-tx
 
+## 0.5.18
+
+### Patch Changes
+
+- Updated dependencies [1e4bb80]
+  - @parity/product-sdk-keys@0.6.0
+
 ## 0.5.17
 
 ### Patch Changes

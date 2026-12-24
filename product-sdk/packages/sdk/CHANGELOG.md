@@ -1,5 +1,31 @@
 # @parity/product-sdk
 
+## 0.53.0
+
+### Minor Changes
+
+- f86a094: `@parity/product-sdk-descriptors/stacks` exports three more values of each environment's stack: `STACK_PARA_IDS`, the parachain id of its `AssetHub` and `People` chains; `STACK_PAYMENT_ASSETS`, the asset a wallet pays in, by chain, pallet and id; and `STACK_COINAGE`, the chain and pallet instance Coinage runs on. The build fails on a stack that lacks one of them.
+- 1e4bb80: A failed host call no longer looks like a successful one. `set`, `setJSON` and `remove` on the store `createLocalKvStore` returns, and on `app.localStorage`, reject with the host's error when the write fails, where they logged a warning and resolved. `get` and `getJSON` reject when the read fails, where they resolved to `null`, so `null` now only means the key is missing. `getJSON` also rejects on a stored value that isn't valid JSON, where it resolved to `null`. Code that awaits these calls without a `catch` sees the error. A `SessionKeyManager` from `@parity/product-sdk-keys` on such a store now rejects in `getOrCreate()` when the read fails, where it took the key as missing and stored a new one over it. In the React hooks, a failed read or write now sets `error` on both: `useLocalStorageString` gains the field, and `useLocalStorage`'s field, which the host store never set, now reports failed reads, failed writes and stored values that aren't valid JSON. A failed read shows the default value. Both setters reject when the write fails, so catch them where they are called.
+
+### Patch Changes
+
+- 33adbff: `useLocalStorage` no longer reads the key over and over when its default is written inline as an object or array, as in `useLocalStorage("list", [])`. A changed default now shows without another read, and an inline object or array default is a new value on each render, so hoist or memoize it if an effect depends on it. When overlapping writes all fail, `error` is the failure of the one called last, in `useLocalStorageString` too.
+- Updated dependencies [f86a094]
+- Updated dependencies [8f46fac]
+- Updated dependencies [1e4bb80]
+  - @parity/product-sdk-descriptors@0.19.0
+  - @parity/product-sdk-signer@0.18.3
+  - @parity/product-sdk-local-storage@0.4.0
+  - @parity/product-sdk-keys@0.6.0
+  - @parity/product-sdk-chain-client@0.14.5
+  - @parity/product-sdk-cloud-storage@0.14.5
+  - @parity/product-sdk-host@0.38.2
+  - @parity/product-sdk-individuality@0.13.4
+  - @parity/product-sdk-nfts@0.5.1
+  - @parity/product-sdk-contracts@0.12.5
+  - @parity/product-sdk-tx@0.5.18
+  - @parity/product-sdk-reputation@0.4.2
+
 ## 0.52.0
 
 ### Minor Changes
