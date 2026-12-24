@@ -22,7 +22,9 @@ type StoredValue<T> = [
  * fails, so catch it where it is called.
  *
  * @param key - Storage key
- * @param defaultValue - Default value if key doesn't exist or can't be read
+ * @param defaultValue - Shown once the read finds no key or fails. The value is
+ *   then this very object, so an object or array written inline is a new value
+ *   on each render: hoist or memoize it if an effect or memo depends on it.
  *
  * @example
  * ```tsx
@@ -50,7 +52,7 @@ export function useLocalStorage<T = string>(key: string, defaultValue?: T): Stor
  * and rejects when the write fails, so catch it where it is called.
  *
  * @param key - Storage key
- * @param defaultValue - Default value if key doesn't exist or can't be read
+ * @param defaultValue - Shown once the read finds no key or fails
  */
 export function useLocalStorageString(key: string, defaultValue?: string): StoredValue<string> {
     return useStoredValue<string>(key, defaultValue, readString, writeString);
@@ -69,6 +71,7 @@ const writeString = (app: App, key: string, value: string) => app.localStorage.s
  * - Of overlapping writes, the one called last wins, whatever order they
  *   settle in. A write that applies clears the error of the read and of the
  *   writes called before it, and one that fails behind it reports nothing.
+ *   When several fail, the error is that of the one called last.
  * - A write that settles while the hook is on another key changes neither the
  *   value nor `error`; its caller still gets the result.
  */
@@ -80,7 +83,12 @@ function useStoredValue<T>(
 ): StoredValue<T> {
     const app = useProductSDK();
 
-    const [value, setValue] = useState<T | null>(null);
+    // `missing` shows the default. Filled in below, not here, so that a default
+    // written inline, new on each render, is not a reason to read again.
+    const [stored, setStored] = useState<{ value: T | null; missing: boolean }>({
+        value: null,
+        missing: false,
+    });
     const [loading, setLoading] = useState(true);
     // `write` is the number of the write that failed, 0 for a read.
     const [failure, setFailure] = useState<{ error: Error; write: number } | null>(null);
@@ -99,16 +107,16 @@ function useStoredValue<T>(
         setLoading(true);
         setFailure(null);
         read(app, key).then(
-            (stored) => {
+            (value) => {
                 if (!mounted) return;
-                if (count.applied === appliedAtStart) setValue(stored ?? defaultValue ?? null);
+                if (count.applied === appliedAtStart) setStored({ value, missing: value == null });
                 setLoading(false);
             },
             (e: unknown) => {
                 if (!mounted) return;
                 if (count.applied === appliedAtStart) {
                     // Not the previous key's value, which may still be set.
-                    setValue(defaultValue ?? null);
+                    setStored({ value: null, missing: true });
                     setFailure({ error: toError(e), write: 0 });
                 }
                 setLoading(false);
@@ -117,7 +125,7 @@ function useStoredValue<T>(
         return () => {
             mounted = false;
         };
-    }, [app, key, defaultValue, read]);
+    }, [app, key, read]);
 
     const setStoredValue = useCallback(
         async (newValue: T) => {
@@ -129,13 +137,23 @@ function useStoredValue<T>(
                 await write(app, key, newValue);
             } catch (e) {
                 if (onKey() && number > count.applied) {
-                    setFailure({ error: toError(e), write: number });
+                    setFailure((current) =>
+                        current && current.write > number
+                            ? current
+                            : { error: toError(e), write: number },
+                    );
                 }
                 throw e;
             }
             if (onKey() && number > count.applied) {
                 count.applied = number;
-                setValue(newValue);
+                // Keep the state for the same value: a new object would render again,
+                // and an effect that saves on each render would never stop.
+                setStored((current) =>
+                    !current.missing && Object.is(current.value, newValue)
+                        ? current
+                        : { value: newValue, missing: false },
+                );
                 // A later write's failure stays.
                 setFailure((current) => (current && current.write > number ? current : null));
             }
@@ -143,6 +161,7 @@ function useStoredValue<T>(
         [app, key, write],
     );
 
+    const value = stored.missing ? (defaultValue ?? null) : stored.value;
     return [value, setStoredValue, { loading, error: failure?.error ?? null }];
 }
 
