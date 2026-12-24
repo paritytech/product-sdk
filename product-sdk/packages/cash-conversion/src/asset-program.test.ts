@@ -1,8 +1,9 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
 // The asset-fed pool tier's program over a recording Asset Hub api: the seven instructions and their
-// filters, the fee estimate's asset on every read, the margin it carries and the min_balance it
-// holds back, the dry run it asks for the real forwarded program, and the reasons it refuses.
+// filters, the fee estimate's asset on every read, the delivery fee it prices after the program's
+// own exchange, the margin it carries and the min_balance it holds back, the dry run it asks for
+// the real forwarded program, and the reasons it refuses.
 
 import { isErrorOf, unwrapErr, unwrapOk } from "@parity/result";
 import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
@@ -15,6 +16,7 @@ import {
     estimateAssetProgramFees,
     forwardedProgramStandIn,
     peopleDest,
+    pricedAfterSpend,
     withFeeMargin,
 } from "./funding-program.js";
 import { connectedTo } from "./stack.fixture.js";
@@ -42,6 +44,8 @@ const BENEFICIARY_HEX = `0x${"07".repeat(32)}`;
 const FEE_PAYER = { creator: "fake" } as unknown as CommonSignerTxCreator;
 /** USDC's min_balance on Paseo Asset Hub Next, as the scripted chain answers it. */
 const MIN_BALANCE = 70_000n;
+/** The USDC in the scripted USDC/PAS pool. */
+const ASSET_RESERVE = 20_000_000_000n;
 const PROGRAM = {
     asset: USDC,
     withdrawAsset: 5_012_345n,
@@ -176,6 +180,11 @@ function recordingApi(
         dispatchExternal?: bigint | undefined;
         /** What a dry run of the program forwards to People, when the account is given. */
         forwarded?: unknown;
+        /**
+         * The asset pool's reserves, native then asset; undefined is a pool the runtime does not
+         * know.
+         */
+        reserves?: [bigint, bigint] | undefined;
     } = {},
 ) {
     const seen: {
@@ -186,6 +195,7 @@ function recordingApi(
         feeCreator?: unknown;
         feeOptions?: unknown;
         quote?: unknown[];
+        reserves?: unknown[];
         dryRun?: unknown[];
         assetRead?: unknown;
     } = { executed: [] };
@@ -246,6 +256,10 @@ function recordingApi(
                     seen.quote = args;
                     return "dispatchExternal" in opts ? opts.dispatchExternal : 70_000n;
                 },
+                get_reserves: async (...args: unknown[]) => {
+                    seen.reserves = args;
+                    return "reserves" in opts ? opts.reserves : [10n ** 15n, ASSET_RESERVE];
+                },
             },
             DryRunApi: {
                 dry_run_call: async (...args: unknown[]) => {
@@ -278,6 +292,19 @@ describe("forwardedProgramStandIn", () => {
             "DepositAsset",
             "SetTopic",
         ]);
+    });
+});
+
+describe("pricedAfterSpend", () => {
+    it("raises the fee by the square of the asset reserve's growth, rounded up", () => {
+        // No spend leaves the price as it stands.
+        expect(pricedAfterSpend(28_857n, 20_000_000_000n, 0n)).toBe(28_857n);
+        // Doubling the reserve halves the native's and so quadruples the fee, exactly.
+        expect(pricedAfterSpend(250n, 1_000n, 1_000n)).toBe(1_000n);
+        // A move under a unit still rounds up to one.
+        expect(pricedAfterSpend(10n, 1_000_000_000_000n, 1n)).toBe(11n);
+        // A spend a quarter of the reserve: 25/16 as much.
+        expect(pricedAfterSpend(32_000n, 20_000_000_000n, 5_000_000_000n)).toBe(50_000n);
     });
 });
 
@@ -330,25 +357,37 @@ describe("estimateAssetProgramFees", () => {
         expect(seen.feeCreator).toBe(FEE_PAYER);
         expect(seen.feeOptions).toEqual({ asset: USDC });
         expect(seen.quote).toEqual([USDC, NATIVE, 1_234n, true, { at: "best" }]);
+        // The delivery fee is priced at the asset pool the program's own exchange leaves: 5.4 USDC
+        // into 20,000 raises the quoted 28,857 to 28,873, rounded up.
+        expect(seen.reserves).toEqual([NATIVE, USDC]);
         // The dispatch probe carries the measured fees, both floors at their real magnitude and the
         // weighed weight. The fee grows with the call's length.
         const dispatchProbe = seen.executed.at(-1)!;
         expect(exchanges(dispatchProbe)[0]!.want[0]!.fun.value).toBe(input.minNativeOut);
         expect(exchanges(dispatchProbe)[1]!.want[0]!.fun.value).toBe(input.minUnderlyingOut);
         expect((instruction(dispatchProbe, "PayFees") as { asset: Fungible }).asset.fun.value).toBe(
-            2_256n + 28_857n,
+            2_256n + 28_873n,
         );
         expect(dispatchProbe.max_weight).toEqual({ ref_time: 1_000_000n, proof_size: 1_000n });
         expect(fees).toEqual({
             localExternal: 2_256n,
-            deliveryExternal: 28_857n,
-            feeAllowanceExternal: withFeeMargin(2_256n + 28_857n),
+            deliveryExternal: 28_873n,
+            feeAllowanceExternal: withFeeMargin(2_256n + 28_873n),
             minBalanceExternal: MIN_BALANCE,
-            heldBackExternal: MIN_BALANCE + withFeeMargin(2_256n + 28_857n),
+            heldBackExternal: MIN_BALANCE + withFeeMargin(2_256n + 28_873n),
             dispatchNative: 1_234n,
             dispatchExternal: 8_765n,
             maxWeight: { ref_time: 1_000_000n, proof_size: 1_000n },
         });
+    });
+
+    it("prices the delivery fee at 25/16 of the quote for a deposit a quarter of the pool's size, and carries it in the allowance", async () => {
+        const { chain } = recordingApi({ localExternal: 2_000n, deliveryExternal: 32_000n });
+        const fees = unwrapOk(
+            await estimateAssetProgramFees({ chain, ...input, depositAsset: ASSET_RESERVE / 4n }),
+        );
+        expect(fees.deliveryExternal).toBe(50_000n);
+        expect(fees.feeAllowanceExternal).toBe(withFeeMargin(2_000n + 50_000n));
     });
 
     it("dry-runs the bare execute as the account for the real forwarded program, with the weighed ceiling", async () => {
@@ -388,6 +427,7 @@ describe("estimateAssetProgramFees", () => {
         const { chain, seen } = recordingApi();
         unwrapOk(await estimateAssetProgramFees({ chain, ...input, asset: USDT }));
         expect(seen.assetRead).toBe(1984);
+        expect(seen.reserves).toEqual([NATIVE, USDT]);
         expect(seen.feeOptions).toEqual({ asset: USDT });
         const withdrawn = (args: ExecuteArgs) =>
             (instruction(args, "WithdrawAsset") as Fungible[]).map((asset) => asset.id);
@@ -395,7 +435,7 @@ describe("estimateAssetProgramFees", () => {
         expect(seen.executed.map(withdrawn)).toEqual([[USDT]]);
     });
 
-    it("refuses a deposit that does not cover what is held back, an asset Asset Hub does not know, and an unpriceable dispatch", async () => {
+    it("refuses a deposit that does not cover what is held back, an asset Asset Hub does not know, a pool with no reserves, and an unpriceable dispatch", async () => {
         const short = unwrapErr(
             await estimateAssetProgramFees({
                 chain: recordingApi().chain,
@@ -413,6 +453,16 @@ describe("estimateAssetProgramFees", () => {
                 }),
             ).message,
         ).toMatch(/no such asset/);
+        for (const reserves of [undefined, [10n ** 15n, 0n] as [bigint, bigint]]) {
+            const empty = unwrapErr(
+                await estimateAssetProgramFees({
+                    chain: recordingApi({ reserves }).chain,
+                    ...input,
+                }),
+            );
+            expect(empty.message).toMatch(/pool holds no reserves/);
+            expect(isErrorOf(empty, NoPoolPriceError)).toBe(true);
+        }
         const unpriced = unwrapErr(
             await estimateAssetProgramFees({
                 chain: recordingApi({ dispatchExternal: undefined }).chain,

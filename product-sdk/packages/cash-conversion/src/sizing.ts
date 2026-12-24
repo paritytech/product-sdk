@@ -8,7 +8,9 @@
  *
  * The tiers' costs differ in composition, not just in value. On the pool tier fed with the native,
  * the deposit carries native on top of the pool's quote for the program's dispatch fee and its own
- * fees, and the conversion gate re-reads the pool each time. On the tiers paid in the deposit
+ * fees, and the conversion gate re-reads the pool each time. The ask carries the existential
+ * deposit and one more dispatch fee besides, which the gate does not count: an account the chain
+ * keeps open leaves the first behind (native-balance.ts). On the tiers paid in the deposit
  * asset, the PSM, the asset-fed pool and the direct tier, the dispatch fee and the program's fees
  * are charged in that asset, its min_balance stays on the account, and the deposit the gate waits
  * for is frozen when it is sized: the fees in it are priced through a pool, and re-pricing them
@@ -29,7 +31,8 @@ import {
 } from "./asset.js";
 import type { CashTransfer } from "./cash-transfer.js";
 import {
-    CashConversionError,
+    type CashConversionError,
+    CashConversionInputError,
     DepositBelowFeesError,
     NoPoolPriceError,
     TargetBelowFeesError,
@@ -47,6 +50,7 @@ import {
     estimateFundingProgramFees,
     withFeeMargin,
 } from "./funding-program.js";
+import type { ExistentialDepositRead } from "./native-balance.js";
 import { estimatePsmBatchFees, psmMintOut, sizePsmMint } from "./psm-batch.js";
 import { type ConversionRoute, type PsmRoute, isAssetPoolRoute } from "./route.js";
 import type { ConversionNetwork } from "./stack.js";
@@ -75,10 +79,10 @@ const beyondSpend = (fees: DepositFees): bigint =>
 
 /**
  * The deposit an account must hold so `spend` of the asset reaches the conversion: the
- * min_balance that stays on the account, and one cushion over every fee. The cushion is asked for
- * and not held back, so what the fees leave of it is converted too: a deposit of this size still
- * converts `spend` when the pool has moved against the dispatch fee by up to the cushion, and
- * converts the surplus when it has not.
+ * min_balance that stays on the account, and one cushion over every fee. The dispatch fee's share
+ * of the cushion stays on the account while the rest still covers the target (`convertibleOf`),
+ * so a deposit of this size still converts `spend` when the pool has moved against the dispatch
+ * fee by up to the cushion.
  */
 export function assetDepositNeeded(spend: bigint, fees: DepositFees): bigint {
     return spend + beyondSpend(fees);
@@ -92,8 +96,11 @@ export function psmDepositNeeded(cashOut: bigint, route: PsmRoute, fees: Deposit
     return assetDepositNeeded(sizePsmMint(cashOut, route).externalIn, fees);
 }
 
-/** The Asset Hub reads a sizing makes: the programs' own, and both pool quotes. */
-export type SizingApi = AssetHubProgramApi & AssetHubPoolQuotes;
+/**
+ * The Asset Hub reads a sizing makes: the programs' own, both pool quotes, and the existential
+ * deposit.
+ */
+export type SizingApi = AssetHubProgramApi & AssetHubPoolQuotes & ExistentialDepositRead;
 
 /**
  * The plain two-hop quote for `cashOut`: the native that buys it, and the `asset` that buys that
@@ -160,9 +167,10 @@ export interface NativeTerms {
     remoteFeeBuffer: bigint;
     /**
      * Native the deposit carries beyond the pool's quote, for the program's dispatch fee and its
-     * own fees, both as measured. They are paid in the native itself, so no pool's price moves
-     * them, and the room `slippageBps` gives on the quote is the only slack for a fee that rises.
-     * The conversion gate adds it to the pool's live quote.
+     * own fees, both as measured. The conversion gate adds it to the pool's live quote. The fees
+     * are paid in the native itself, so no pool's price moves them. One that rises is covered by
+     * the room `slippageBps` gives on the quote, and by what the account does not need of the
+     * existential deposit and the dispatch fee `askedDeposit` carries on top.
      */
     keepNativeForFees: bigint;
 }
@@ -181,7 +189,11 @@ export type ConversionTerms = NativeTerms | AssetTerms;
 
 /** The sizing of the pool tier fed with the native. */
 export interface NativeSizing extends NativeTerms {
-    /** The deposit to ask for: the pool's quote with the headroom, and the fee native. */
+    /**
+     * The deposit to ask for: the pool's quote with the headroom, the fee native, and
+     * what an account the chain keeps open needs on top, the existential deposit and one more
+     * dispatch fee. The conversion gate counts none of that last part.
+     */
     askedDeposit: bigint;
 }
 
@@ -269,9 +281,9 @@ export function sizeFunding(
          * against the deposit between sizing and converting before it stops clearing the gate.
          * The surplus is converted with the rest, so what lands is never less than the target and
          * can be up to this much more. Pool tiers only: the PSM's rate does not move. On the tier
-         * fed with the native it is the only slack over the program's fees as well, which that
-         * tier asks as measured: at zero, a deposit of the size asked stops covering the target
-         * once a fee has risen.
+         * fed with the native it is the slack over the program's fees as well, which that tier
+         * asks as measured: at zero, a fee that has risen is covered only by what the account
+         * does not need of the existential deposit and the dispatch fee the ask carries on top.
          */
         slippageBps: bigint;
     },
@@ -279,10 +291,10 @@ export function sizeFunding(
     return attempt(async () => {
         const { chain, network, route, transfer, feePayer, slippageBps } = args;
         if (args.target <= 0n) {
-            throw new CashConversionError(`a target of ${args.target} is not above zero`);
+            throw new CashConversionInputError(`a target of ${args.target} is not above zero`);
         }
         if (slippageBps < 0n) {
-            throw new CashConversionError(
+            throw new CashConversionInputError(
                 `a headroom of ${slippageBps} basis points is below zero`,
             );
         }
@@ -356,11 +368,15 @@ export function sizeFunding(
             }),
         );
         const keepNativeForFees = fees.payFeesNative + fees.dispatchNative;
+        // An account the chain keeps open leaves the existential deposit behind, and the one
+        // attempt the chain may refuse before the pipeline holds that back costs a dispatch fee.
+        const keepAliveNative =
+            (await chain.assetHub.constants.Balances.ExistentialDeposit()) + fees.dispatchNative;
         return {
             feesIn: "native",
             remoteFeeBuffer,
             keepNativeForFees,
-            askedDeposit: nativeInMax + keepNativeForFees,
+            askedDeposit: nativeInMax + keepNativeForFees + keepAliveNative,
         };
     });
 }
@@ -404,11 +420,14 @@ export function quoteDepositValue(
 ): Promise<Result<DepositValue | null, CashConversionError>> {
     return attempt(async () => {
         const { deposit, slippageBps, claimUnit } = args;
-        if (deposit < 0n) throw new CashConversionError(`a deposit of ${deposit} is below zero`);
-        if (claimUnit <= 0n)
-            throw new CashConversionError(`a claim unit of ${claimUnit} is not above zero`);
+        if (deposit < 0n) {
+            throw new CashConversionInputError(`a deposit of ${deposit} is below zero`);
+        }
+        if (claimUnit <= 0n) {
+            throw new CashConversionInputError(`a claim unit of ${claimUnit} is not above zero`);
+        }
         if (slippageBps < 0n || slippageBps >= 10_000n) {
-            throw new CashConversionError(
+            throw new CashConversionInputError(
                 `a share of ${slippageBps} basis points kept back is not between 0 and 9999`,
             );
         }

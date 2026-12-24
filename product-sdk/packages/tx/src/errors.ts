@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { SdkError } from "@parity/product-sdk-errors";
 
+import type { TxResult } from "./types.js";
+
 /**
  * Base class for all transaction errors. Use `instanceof TxError` to catch any
  * tx-related error. Implements the cross-package {@link SdkError} marker so
@@ -36,12 +38,22 @@ export class TxDispatchError extends TxError {
     readonly dispatchError: unknown;
     /** Human-readable error string (e.g., "Revive.ContractReverted"). */
     readonly formatted: string;
+    /** Hash of the transaction that failed, when {@link submitAndWatch} reports the failure. */
+    readonly txHash?: string;
+    /** Block the transaction failed in, when {@link submitAndWatch} reports the failure. */
+    readonly block?: TxResult["block"];
 
-    constructor(dispatchError: unknown, formatted: string) {
+    constructor(
+        dispatchError: unknown,
+        formatted: string,
+        included?: { txHash: string; block?: TxResult["block"] },
+    ) {
         super(`Transaction dispatch failed: ${formatted}`);
         this.name = "TxDispatchError";
         this.dispatchError = dispatchError;
         this.formatted = formatted;
+        this.txHash = included?.txHash;
+        this.block = included?.block;
     }
 }
 
@@ -345,6 +357,14 @@ if (import.meta.vitest) {
             expect(err.dispatchError).toBe(raw);
             expect(err.formatted).toBe("Balances.InsufficientBalance");
             expect(err.message).toContain("Balances.InsufficientBalance");
+        });
+
+        test("TxDispatchError names the transaction and its block only when given them", () => {
+            const included = { txHash: "0xabc", block: { hash: "0xb10c", number: 12, index: 3 } };
+            const named = new TxDispatchError({ type: "BadOrigin" }, "BadOrigin", included);
+            expect({ txHash: named.txHash, block: named.block }).toEqual(included);
+            const bare = new TxDispatchError({ type: "BadOrigin" }, "BadOrigin");
+            expect([bare.txHash, bare.block]).toEqual([undefined, undefined]);
         });
 
         test("TxValidityError", () => {

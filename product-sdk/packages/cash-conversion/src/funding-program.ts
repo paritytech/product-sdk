@@ -25,20 +25,21 @@
  * retries.
  *
  * The PSM tier cushions its fees with FEE_MARGIN_BPS instead, once and over all of them, because
- * the estimate is structurally short: the runtime quotes execution and delivery against the pool as
- * it stands, while the program's execution swap moves that pool before the delivery swap is priced.
- * Measured live against a shallow pool, the delivery quote came in 0.6% under the charge and the
- * exact allowance failed the transfer with NotHoldingFees. The program ends with RefundSurplus and
- * a DepositAsset to the account, since whatever is left in the holding when a program ends is
- * trapped, and the dry run refuses a program that would trap. Paying the fees in the external
- * rather than in the minted CASH keeps the mint at exactly the target.
+ * the estimate is structurally short: the runtime prices delivery in the asset at what the native
+ * sells for through the pool, while the program buys the native, so the quote is under the charge
+ * by twice the pool's fee, 0.6%, and an exact allowance fails the transfer with NotHoldingFees.
+ * The program ends with RefundSurplus and a DepositAsset to the account, since whatever is left in
+ * the holding when a program ends is trapped, and the dry run refuses a program that would trap.
+ * Paying the fees in the external rather than in the minted CASH keeps the mint at exactly the
+ * target.
  *
  * The asset-fed pool tier has a third shape (`buildAssetFundingProgram`): the account holds an
  * asset with a native pool and no PSM to mint from, so the program exchanges it twice inside the
  * holding, asset to native and native to CASH, one hop each because the runtime's exchanger takes
  * a single pair, and then sends the CASH as the pool tier does. Its fees follow the PSM shape:
  * paid in the asset, cushioned once with FEE_MARGIN_BPS, the unspent part refunded to an account
- * kept alive by its min_balance.
+ * kept alive by its min_balance. Its delivery fee is paid through the asset's pool after the first
+ * exchange has moved it, so it is priced at the price that exchange leaves.
  *
  * The direct tier has a fourth shape (`buildDirectFundingProgram`): the account holds the
  * underlying itself, so the program moves it to People with no exchange and no mint. Its fees
@@ -53,6 +54,7 @@
  * account, People runs the program Asset Hub forwards. A program that would fail on either chain,
  * trap assets, or land short of the target is reported instead of submitted.
  */
+import type { SubmittableTransaction } from "@parity/product-sdk-tx";
 import type { Result } from "@parity/result";
 import type { CommonSignerTxCreator } from "@polkadot-api/signers-common";
 import {
@@ -109,11 +111,12 @@ export type Versioned = { type: string; value: unknown };
 type RuntimeResult<T> = { success: true; value: T } | { success: false; value: unknown };
 
 /**
- * A transaction the runtime can price, with the call it carries. The fee is priced for a
+ * A transaction the runtime can price and take, with the call it carries. The fee is priced for a
  * transaction creator, as papi builds signed transactions: the account's own, or a fake one of
- * its key type, since the fee does not depend on the balance.
+ * its key type, since the fee does not depend on the balance. A submit signs with the account's
+ * own, through `submitAndWatch` of `@parity/product-sdk-tx`.
  */
-export interface ProgramTx {
+export interface ProgramTx extends Pick<SubmittableTransaction, "createSubmitAndWatch"> {
     decodedCall: Call;
     getEstimatedFees(
         creator: CommonSignerTxCreator,
@@ -147,6 +150,10 @@ export interface AssetHubProgramApi extends AssetHubAssetReads, AssetHubFeeQuote
         Utility: { batch_all(args: { calls: Call[] }): ProgramTx };
     };
     apis: AssetHubFeeQuotes["apis"] & {
+        AssetConversionApi: {
+            /** What the pool of the two assets holds of each, in the order given. */
+            get_reserves(first: Location, second: Location): Promise<readonly bigint[] | undefined>;
+        };
         XcmPaymentApi: {
             query_xcm_weight(message: VersionedXcm): Promise<RuntimeResult<Weight>>;
             query_weight_to_asset_fee(
@@ -207,21 +214,31 @@ export function withFeeMargin(fee: bigint): bigint {
  * What a deposit leaves to convert once the dispatch fee is charged and `heldBack` stays out of
  * the conversion: an asset's min_balance, which keeps the account alive, with the allowance for
  * the program's own fees. Throws `DepositBelowFeesError`, named by `what`, when that is nothing.
+ *
+ * With `needed`, the dispatch fee's margin stays out as well while the rest still covers it. The
+ * fee is priced at one block and charged at a later one, so a charge a little above the price is
+ * paid from the margin and not from what keeps the account alive. A tighter deposit gives up as
+ * much of the margin as `needed` takes, and never the priced fee.
  */
 export function convertibleOf(args: {
     what: string;
     deposit: bigint;
     dispatchFee: bigint;
     heldBack: bigint;
+    /** What the target takes of the asset, where the fee's margin is to stay on the account. */
+    needed?: bigint;
 }): bigint {
-    const convertible = args.deposit - args.dispatchFee - args.heldBack;
-    if (convertible <= 0n) {
+    const afterFee = args.deposit - args.dispatchFee - args.heldBack;
+    if (afterFee <= 0n) {
         const dispatch = args.dispatchFee === 0n ? "" : `the dispatch fee ${args.dispatchFee} and `;
         throw new DepositBelowFeesError(
             `${args.what}: ${args.deposit} does not cover ${dispatch}the ${args.heldBack} held back for fees`,
         );
     }
-    return convertible;
+    if (args.needed === undefined) return afterFee;
+    const afterMargin = args.deposit - withFeeMargin(args.dispatchFee) - args.heldBack;
+    if (afterMargin >= args.needed) return afterMargin;
+    return afterFee < args.needed ? afterFee : args.needed;
 }
 
 type Fungible = { id: Location; fun: { type: "Fungible"; value: bigint } };
@@ -941,7 +958,10 @@ export function estimateFundingProgramFees(args: {
 export interface AssetLegFees {
     /** Local XCM execution fee, in the asset. */
     localExternal: bigint;
-    /** Delivery fee for the forwarded program, in the asset. */
+    /**
+     * Delivery fee for the forwarded program, in the asset. Only the asset-fed pool tier prices it
+     * after its own exchange; the other tiers take the runtime's figure.
+     */
     deliveryExternal: bigint;
     /** The allowance the program carries: the XCM's own fees with the cushion on top. */
     feeAllowanceExternal: bigint;
@@ -1008,10 +1028,20 @@ export async function minBalanceOf(
 }
 
 /**
+ * What `fee`, a native cost priced in an asset at a pool holding `reserve` of it, costs once
+ * `spend` more of the asset is in the pool: ((reserve + spend) / reserve)² as much, rounded up.
+ * `reserve` must be positive.
+ */
+export function pricedAfterSpend(fee: bigint, reserve: bigint, spend: bigint): bigint {
+    const after = reserve + spend;
+    return (fee * after * after + reserve * reserve - 1n) / (reserve * reserve);
+}
+
+/**
  * Every cost of the asset-fed pool tier's program, measured against the program itself: all in the
  * asset, the dispatch in the native as well. Fails when the runtime declines a read, with
- * `NoPoolPriceError` when no pool prices the dispatch fee in the asset, and with
- * `DepositBelowFeesError` when the deposit does not cover what is held back.
+ * `NoPoolPriceError` when no pool prices the dispatch fee in the asset or the asset's pool holds
+ * no reserves, and with `DepositBelowFeesError` when the deposit does not cover what is held back.
  */
 export function estimateAssetProgramFees(args: {
     chain: { assetHub: AssetHubProgramApi };
@@ -1021,7 +1051,8 @@ export function estimateAssetProgramFees(args: {
     beneficiaryHex: string;
     /**
      * The asset the program is carved from, at its real magnitude: the dispatch fee has a per-byte
-     * component and compact-encoded amounts change length with magnitude.
+     * component and compact-encoded amounts change length with magnitude. The delivery fee is
+     * priced for all of it going into the asset's pool, so a rough figure will not do.
      */
     depositAsset: bigint;
     /**
@@ -1110,13 +1141,18 @@ export function estimateAssetProgramFees(args: {
                 args.beneficiaryHex,
                 args.transfer,
             );
-        const deliveryExternal = await priceDelivery(
-            assetHub,
-            args.network,
-            forwarded,
-            args.asset,
-            what,
-        );
+        // The runtime prices delivery at the pool as it stands. The program pays it after the
+        // dispatch fee, the local fee and the exchange have put nearly the whole deposit into the
+        // same pool.
+        const [deliveryNow, reserves] = await Promise.all([
+            priceDelivery(assetHub, args.network, forwarded, args.asset, what),
+            assetHub.apis.AssetConversionApi.get_reserves(NATIVE, args.asset),
+        ]);
+        const assetReserve = reserves?.[1] ?? 0n;
+        if (assetReserve === 0n) {
+            throw new NoPoolPriceError(`${what}: the asset's pool holds no reserves`);
+        }
+        const deliveryExternal = pricedAfterSpend(deliveryNow, assetReserve, args.depositAsset);
 
         // Price the dispatch against the program carrying the final amounts and the declared
         // weight, so the charge it predicts is the charge the submitted call pays. The dispatch fee

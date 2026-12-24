@@ -150,7 +150,9 @@ function chains(opts: { forwards?: VersionedXcm; lands?: bigint } = {}) {
             System: {
                 Account: {
                     getValue: read("System.Account", assetHub.query.System.Account.args, {
-                        data: { free: 50_000_000_000n },
+                        consumers: 0,
+                        providers: 1,
+                        data: { free: 50_000_000_000n, reserved: 0n, frozen: 0n },
                     }),
                 },
             },
@@ -179,6 +181,7 @@ function chains(opts: { forwards?: VersionedXcm; lands?: bigint } = {}) {
                 },
             },
         },
+        constants: { Balances: { ExistentialDeposit: async () => 100_000_000n } },
         tx: {
             PolkadotXcm: { execute: tx("PolkadotXcm", "execute", assetHub.tx.PolkadotXcm.execute) },
             Psm: { mint: tx("Psm", "mint", assetHub.tx.Psm.mint) },
@@ -213,6 +216,11 @@ function chains(opts: { forwards?: VersionedXcm; lands?: bigint } = {}) {
                     "quote_price_exact_tokens_for_tokens",
                     assetHub.apis.AssetConversionApi.quote_price_exact_tokens_for_tokens.args,
                     5_100_000n,
+                ),
+                get_reserves: read(
+                    "get_reserves",
+                    assetHub.apis.AssetConversionApi.get_reserves.args,
+                    [200_000_000_000_000n, 20_000_000_000n],
                 ),
             },
             DryRunApi: {
@@ -369,6 +377,7 @@ describe.each(TRANSFERS)("what Asset Hub reads of a %s", (transfer) => {
                 minBalanceRead,
                 "PolkadotXcm.execute",
                 ...PRICING,
+                "get_reserves",
                 "dry_run_call",
                 "ChargeAssetTxPayment",
                 "quote_price_tokens_for_exact_tokens",
