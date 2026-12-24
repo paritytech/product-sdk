@@ -51,15 +51,15 @@ describe.each([
     async function mount() {
         const { app, reads, writes } = pendingStore();
         let result!: ReturnType<typeof useHook>;
-        function Probe({ storageKey }: { storageKey: string }) {
-            result = useHook(storageKey, "default");
+        function Probe({ storageKey, fallback }: { storageKey: string; fallback: string }) {
+            result = useHook(storageKey, fallback);
             return null;
         }
-        const tree = (storageKey: string) =>
+        const tree = (storageKey: string, fallback = "default") =>
             createElement(
                 ProductSDKContext.Provider,
                 { value: app },
-                createElement(Probe, { storageKey }),
+                createElement(Probe, { storageKey, fallback }),
             );
         await act(async () => {
             mounted = create(tree("a"));
@@ -69,7 +69,8 @@ describe.each([
             writes,
             shown: () => ({ value: result[0], ...result[2] }),
             setter: () => result[1],
-            setKey: (storageKey: string) => act(async () => mounted?.update(tree(storageKey))),
+            setKey: (storageKey: string, fallback?: string) =>
+                act(async () => mounted?.update(tree(storageKey, fallback))),
             /** Call the setter, and return how its promise settles. */
             write: async (value: string) => {
                 const settled = vi.fn();
@@ -173,6 +174,29 @@ describe.each([
         expect(hook.shown()).toEqual({ value: "first", loading: false, error: writeError });
     });
 
+    test("when overlapping writes all fail, the error is the last one's", async () => {
+        const hook = await mount();
+        await hook.reads[0].resolve("stored");
+        await hook.write("first");
+        await hook.write("second");
+        const secondError = new Error("second write failed");
+        await hook.writes[1].reject(secondError);
+        await hook.writes[0].reject(writeError);
+        expect(hook.shown()).toEqual({ value: "stored", loading: false, error: secondError });
+    });
+
+    test("a changed default shows without another read, and only while the key is missing", async () => {
+        const hook = await mount();
+        await hook.reads[0].resolve(null);
+        await hook.setKey("a", "other");
+        expect(hook.shown()).toEqual({ value: "other", loading: false, error: null });
+        await hook.write("new");
+        await hook.writes[0].resolve();
+        await hook.setKey("a", "third");
+        expect(hook.shown()).toEqual({ value: "new", loading: false, error: null });
+        expect(hook.reads).toHaveLength(1);
+    });
+
     test("a write that settles after the key changed leaves the new key alone", async () => {
         const hook = await mount();
         await hook.reads[0].resolve("stored");
@@ -247,4 +271,24 @@ describe.each([
         await hook.writes[0].resolve();
         expect(hook.shown()).toEqual({ value: "new", loading: false, error: null });
     });
+});
+
+test.each([
+    ["missing", null],
+    ["stored", ["saved"]],
+])("an inline default reads a %s key once", async (_when, stored) => {
+    const { app, reads } = pendingStore();
+    let value: unknown;
+    function Probe() {
+        [value] = useLocalStorage<string[]>("list", []);
+        return null;
+    }
+    await act(async () => {
+        mounted = create(
+            createElement(ProductSDKContext.Provider, { value: app }, createElement(Probe)),
+        );
+    });
+    await reads[0].resolve(stored);
+    expect(reads).toHaveLength(1);
+    expect(value).toEqual(stored ?? []);
 });
