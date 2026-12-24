@@ -138,15 +138,17 @@ function resolveSelectedAccount(
  *   *after* the `subscribe` notification, so subscribers always observe
  *   `state.status === "connected"` before `onConnect`'s side effects run.
  *   It re-fires after auto-reconnect (the SDK reconnects automatically
- *   when the provider drops), and re-fires after a fresh `connect()`.
+ *   when the provider drops), after a fresh `connect()`, and when the host
+ *   signs in a user or switches to another one.
  *
  * - **Internal `onAccountsChange` wiring** is worth a behavioral note:
  *   when the provider reports an updated account list, the manager
  *   preserves the current selection if its address is still present, or
  *   sets `selectedAccount` to `null` if it isn't — it does **not** fall
  *   back to `accounts[0]`. The fallback-to-first only applies on
- *   connect-success, and when accounts arrive while the manager has none
- *   (a sign-in), where there is no prior selection to preserve.
+ *   connect-success, when accounts arrive while the manager has none
+ *   (a sign-in), and when the host switches to another user, where there is
+ *   no prior selection to preserve.
  *
  * - **A host sign-out** is not a dropped connection. The accounts are
  *   cleared (`accounts: []`, `selectedAccount: null`), a running `onConnect`
@@ -154,6 +156,14 @@ function resolveSelectedAccount(
  *   signed out. When the user signs in again, the provider reports the
  *   accounts: an account list that arrives while the manager has none is
  *   selected as on connect, and `onConnect` fires for it.
+ *
+ * - **A host session switch** replaces the user with no sign-out between. The
+ *   state stays `"connected"`. When the host reports a list that shares no
+ *   account with the current one, the manager selects its first account,
+ *   aborts the previous user's `ctx.signal`, and fires `onConnect` again. The
+ *   account's name can be `null` there and follow in a later state update. If
+ *   the new user has no account, the accounts and the selection are cleared
+ *   and a running `onConnect` is aborted.
  *
  * ## `disconnect()` vs `destroy()`
  *

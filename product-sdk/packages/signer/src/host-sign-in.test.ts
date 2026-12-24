@@ -12,7 +12,8 @@ type HostStatus = "Connected" | "Disconnected";
  * An accounts provider over a host session the test signs in and out of. Like
  * the host, each status subscription is sent the current status first, as a
  * message that arrives after the subscribe call returns; and a product account
- * request while signed out is refused with `NotConnected`.
+ * request while signed out is refused with `NotConnected`. A first status of
+ * `Connected` makes the provider fetch the account once more after `connect()`.
  */
 function hostSession(initial: HostStatus = "Connected") {
     let status = initial;
@@ -24,18 +25,23 @@ function hostSession(initial: HostStatus = "Connected") {
     let accountFill = 0xa2;
     let nameRequests = 0;
     let nameDelayMs = 0;
-    let nameFails = false;
+    let nameError: string | null = null;
 
     const provider = {
         getUserId: () => {
             nameRequests++;
             const fill = accountFill;
             const delay = nameDelayMs;
-            const fails = nameFails;
+            const error = nameError;
             return {
                 match: async (onOk: (v: unknown) => unknown, onErr: (e: unknown) => unknown) => {
                     if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
-                    if (fails) return onErr({ tag: "PermissionDenied" });
+                    if (error) {
+                        return onErr({
+                            tag: "Domain",
+                            value: { tag: "V1", value: { tag: error } },
+                        });
+                    }
                     return onOk({ primaryUsername: `user-${fill.toString(16)}` });
                 },
             };
@@ -103,8 +109,16 @@ function hostSession(initial: HostStatus = "Connected") {
             nameDelayMs = ms;
         },
         /** Refuse each name request, as a user who declines the prompt. */
+        declineName: () => {
+            nameError = "PermissionDenied";
+        },
+        /** Fail each name request, as a host that hasn't found the name yet. */
         failName: () => {
-            nameFails = true;
+            nameError = "Unknown";
+        },
+        /** Answer each name request again. */
+        allowName: () => {
+            nameError = null;
         },
         /** Answer each product account request after this long. */
         delayAccount: (ms: number) => {
@@ -185,7 +199,7 @@ describe("HostProvider sign-in status", () => {
         expect(statuses).toEqual(["disconnected", "connected"]);
         expect(accounts.map((a) => a.length)).toEqual([0, 1]);
         // The second Connected could be a new session, so it fetches again.
-        expect(session.accountRequests).toBe(3);
+        expect(session.accountRequests).toBe(4);
         expect(session.subscriptions).toBe(1);
     });
 
@@ -220,7 +234,7 @@ describe("HostProvider sign-in status", () => {
         session.signIn();
         await vi.advanceTimersByTimeAsync(60_000);
         expect(accounts).toEqual([[]]);
-        expect(session.accountRequests).toBe(1 + 3);
+        expect(session.accountRequests).toBe(2 + 3);
         expect(session.subscriptions).toBe(1);
     });
 
@@ -234,7 +248,7 @@ describe("HostProvider sign-in status", () => {
         session.signOut();
         await vi.advanceTimersByTimeAsync(60_000);
         // The fetch answered with the account, but after the sign-out.
-        expect(session.accountRequests).toBe(2);
+        expect(session.accountRequests).toBe(3);
         expect(accounts).toEqual([[], []]);
     });
     test("a session replaced by another user's fetches the new user's account", async () => {
@@ -406,6 +420,76 @@ describe("HostProvider sign-in status", () => {
         expect(names).toEqual([null, "user-a2"]);
     });
 
+    test("a session replaced while connect() waits on the name switches on the first status", async () => {
+        const session = hostSession();
+        const provider = hostProvider(session, { requestName: true });
+        const accounts: SignerAccount[][] = [];
+        provider.onAccountsChange((a) => accounts.push(a));
+        session.delayName(1_000);
+        const connecting = provider.connect();
+        await vi.advanceTimersByTimeAsync(10);
+        // Nothing is subscribed yet, so no one hears of the switch.
+        expect(session.subscriptions).toBe(0);
+        session.switchUser(0xc3);
+        await vi.advanceTimersByTimeAsync(5_000);
+        const result = await connecting;
+        expect(result.ok && result.value[0]?.publicKey[0]).toBe(0xa2);
+        expect(accounts.map((a) => [a[0]?.publicKey[0], a[0]?.name])).toEqual([
+            [0xc3, null],
+            [0xc3, "user-c3"],
+        ]);
+    });
+
+    test("a name the host finds only after the request failed arrives on the next Connected", async () => {
+        const session = hostSession();
+        const provider = hostProvider(session, { requestName: true });
+        const names: (string | null | undefined)[] = [];
+        provider.onAccountsChange((a) => names.push(a[0]?.name));
+        await provider.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        session.failName();
+        session.switchUser(0xc3);
+        await vi.advanceTimersByTimeAsync(0);
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(names).toEqual([null]);
+
+        session.allowName();
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(names).toEqual([null, "user-c3"]);
+
+        const requests = session.nameRequests;
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(session.nameRequests).toBe(requests);
+    });
+
+    test("a user who declines to share their name is not asked again, but the next user is", async () => {
+        const session = hostSession();
+        const provider = hostProvider(session, { requestName: true });
+        const names: (string | null | undefined)[] = [];
+        provider.onAccountsChange((a) => names.push(a[0]?.name));
+        session.declineName();
+        await provider.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(session.nameRequests).toBe(1);
+
+        session.switchUser(0xc3);
+        await vi.advanceTimersByTimeAsync(0);
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(session.nameRequests).toBe(2);
+
+        session.allowName();
+        session.switchUser(0xd4);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(session.nameRequests).toBe(3);
+        expect(names).toEqual([null, null, "user-d4"]);
+    });
+
     test("a new session whose name fetch fails reports the account once", async () => {
         const session = hostSession();
         const provider = hostProvider(session, { requestName: true });
@@ -419,13 +503,13 @@ describe("HostProvider sign-in status", () => {
         expect(accounts.map((a) => a[0]?.name)).toEqual([null]);
     });
 
-    test("a new session without the name asks for the account once", async () => {
+    test("a new session without the name never asks for the name", async () => {
         const session = hostSession();
         const { accounts } = await connected(session);
         session.switchUser(0xc3);
         await vi.advanceTimersByTimeAsync(0);
         expect(accounts).toHaveLength(1);
-        expect(session.accountRequests).toBe(2);
+        expect(session.accountRequests).toBe(3);
         expect(session.nameRequests).toBe(0);
     });
 
@@ -445,7 +529,7 @@ describe("HostProvider sign-in status", () => {
         const { statuses, accounts } = await connected(session);
         session.signIn();
         await vi.advanceTimersByTimeAsync(0);
-        expect(session.accountRequests).toBe(2);
+        expect(session.accountRequests).toBe(3);
         expect(statuses).toEqual([]);
         expect(accounts).toEqual([]);
     });
@@ -488,7 +572,7 @@ describe("SignerManager over a host the user signs out of", () => {
             error: null,
         });
         expect(states).toEqual(["connecting:0", "connected:1", "connected:0"]);
-        expect(session.accountRequests).toBe(1);
+        expect(session.accountRequests).toBe(2);
         expect(session.subscriptions).toBe(1);
         signer.destroy();
     });
@@ -512,7 +596,7 @@ describe("SignerManager over a host the user signs out of", () => {
         expect(signer.getState().status).toBe("connected");
         expect(signer.getState().accounts).toHaveLength(1);
         expect(signer.getState().selectedAccount).not.toBeNull();
-        expect(session.accountRequests).toBe(2);
+        expect(session.accountRequests).toBe(3);
         expect(session.subscriptions).toBe(1);
         expect(onConnect).toHaveBeenCalledTimes(2);
         signer.destroy();

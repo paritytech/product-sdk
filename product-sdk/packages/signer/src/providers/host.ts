@@ -289,10 +289,8 @@ export class HostProvider implements SignerProvider {
     private signInFetch: AbortController | null = null;
     /** The accounts last reported, from `connect()` or a listener. */
     private accounts: SignerAccount[] = [];
-    /** Whether the host has sent its first status, which repeats what `connect()` saw. */
-    private statusSeen = false;
-    /** Whether a new session's account went out without the name it is still owed. */
-    private nameOwed = false;
+    /** Whether the user behind `accounts` declined to share their name, so it isn't asked for again. */
+    private nameDeclined = false;
 
     constructor(options?: HostProviderOptions) {
         this.ss58Prefix = options?.ss58Prefix ?? 42;
@@ -336,8 +334,7 @@ export class HostProvider implements SignerProvider {
         this.accountsProvider = null;
         this.signedIn = undefined;
         this.accounts = [];
-        this.statusSeen = false;
-        this.nameOwed = false;
+        this.nameDeclined = false;
         this.signInFetch?.abort();
         this.signInFetch = null;
         this.statusListeners.clear();
@@ -701,15 +698,17 @@ export class HostProvider implements SignerProvider {
 
     /**
      * Fetch the accounts `connect()` resolves with (step 3), and whether an empty
-     * list is because the user is signed out.
+     * list is because the user is signed out, or the user declined to share
+     * their name.
      */
     private async fetchAccounts(
         provider: AccountsProvider,
         isFinalAttempt: boolean,
         requestName = true,
-    ): Promise<Result<{ accounts: SignerAccount[]; signedOut: boolean }, SignerError>> {
+    ): Promise<Result<FetchedAccounts, SignerError>> {
         let signerAccounts: SignerAccount[];
         let signedOut = false;
+        let nameDeclined = false;
         if (this.productAccount) {
             const accountResult = await this.fetchProductSignerAccount(
                 provider,
@@ -729,7 +728,8 @@ export class HostProvider implements SignerProvider {
                     return err(accountResult.error);
                 }
             } else {
-                signerAccounts = [accountResult.value];
+                signerAccounts = [accountResult.value.account];
+                nameDeclined = accountResult.value.nameDeclined;
             }
         } else if (this.dappName) {
             // Local hosts and already-qualified dotNS names are complete identifiers.
@@ -755,7 +755,8 @@ export class HostProvider implements SignerProvider {
                 );
                 signerAccounts = [];
             } else {
-                signerAccounts = [accountResult.value];
+                signerAccounts = [accountResult.value.account];
+                nameDeclined = accountResult.value.nameDeclined;
             }
         } else {
             // No `productAccount`, no `dappName` — caller asked the SDK to
@@ -768,7 +769,7 @@ export class HostProvider implements SignerProvider {
             signerAccounts = [];
         }
 
-        return ok({ accounts: signerAccounts, signedOut });
+        return ok({ accounts: signerAccounts, signedOut, nameDeclined });
     }
 
     private async tryConnect(
@@ -844,8 +845,7 @@ export class HostProvider implements SignerProvider {
         this.signedIn =
             signerAccounts.length > 0 ? true : fetched.value.signedOut ? false : undefined;
         this.accounts = signerAccounts;
-        this.statusSeen = false;
-        this.nameOwed = false;
+        this.nameDeclined = fetched.value.nameDeclined;
         const sub = provider.subscribeAccountConnectionStatus((status) => {
             this.handleSignInStatus(provider, String(status).toLowerCase() === "connected");
         });
@@ -892,7 +892,8 @@ export class HostProvider implements SignerProvider {
 
     /**
      * Act on the host's sign-in status. The host sends its current status to each
-     * new subscription first, so only a change from what is known counts.
+     * new subscription first, so a sign-in or sign-out counts only as a change
+     * from what is known.
      *
      * A sign-out clears the accounts, and a sign-in fetches them again here, on
      * this provider. Neither is a lost connection: a caller that connected again
@@ -902,17 +903,17 @@ export class HostProvider implements SignerProvider {
      * The host also sends `Connected` again, with no sign-out between, when it
      * replaces the session with another user's or updates the session's info.
      * Both fetch the account again, without the name, and the listeners hear
-     * of it only when its address changed.
+     * of it only when its address changed or a missing name arrived. The first
+     * `Connected` counts too: the session may have been replaced while
+     * `connect()` waited on the name, before anything was subscribed.
      */
     private handleSignInStatus(provider: AccountsProvider, signedIn: boolean): void {
         const known = this.signedIn;
-        const first = !this.statusSeen;
-        this.statusSeen = true;
         this.signedIn = signedIn;
         log.debug("host sign-in status", { signedIn });
         if (known === undefined) return;
         if (known === signedIn) {
-            if (signedIn && !first) {
+            if (signedIn) {
                 log.debug("host session replaced or updated; fetching accounts");
                 this.signInFetch?.abort();
                 void this.fetchAccountsAfterSignIn(provider, true);
@@ -931,7 +932,7 @@ export class HostProvider implements SignerProvider {
         } else {
             log.info("signed out of the host; clearing accounts");
             this.accounts = [];
-            this.nameOwed = false;
+            this.nameDeclined = false;
             for (const listener of this.accountListeners) listener([]);
         }
     }
@@ -943,15 +944,17 @@ export class HostProvider implements SignerProvider {
      * `disconnect()` came first.
      *
      * For a `Connected` while signed in (`session`), including one that finds no
-     * account yet, the fetch skips the name, which can prompt the user, and the listeners hear of nothing unless the addresses changed.
-     * Then they get the new accounts at once, and again with the name once it
-     * arrives, so `onConnect` gets the new account without its name. A
-     * `Connected` while the name is fetched fetches it again. A session with no
-     * account clears the previous user's, and so does one the host still
-     * refuses as signed out after the retries: the account of a session whose
-     * info changed is then dropped until the next `Connected`, which is the safe
-     * side for a session that may be another user's. A fetch that fails outright
-     * keeps the accounts.
+     * account yet, the fetch skips the name, which can prompt the user. If the
+     * addresses changed, the listeners get the new accounts at once, and again
+     * with the name once it arrives, so `onConnect` gets the new account without
+     * its name. While the account has no name, each `Connected` asks for it
+     * again, as the host may only have found it since, until the user declines.
+     *
+     * A session with no account clears the previous user's, and so does one the
+     * host still refuses as signed out after the retries: the account of a
+     * session whose info changed is then dropped until the next `Connected`,
+     * which is the safe side for a session that may be another user's. A fetch
+     * that fails outright keeps the accounts.
      */
     private async fetchAccountsAfterSignIn(
         provider: AccountsProvider,
@@ -977,14 +980,12 @@ export class HostProvider implements SignerProvider {
         }
         const accounts = result.value.accounts;
         const same = session && sameAddresses(accounts, this.accounts);
-        // A Connected that cut short the name fetch still owes the name.
-        if (session ? same && !this.nameOwed : accounts.length === 0) {
+        if (session ? same && !this.missesName() : accounts.length === 0) {
             this.signInFetch = null;
             return;
         }
         if (!same) {
-            // Owed to accounts that are no longer reported.
-            this.nameOwed = false;
+            this.nameDeclined = result.value.nameDeclined;
             if (session) {
                 log.info("host session replaced; switching accounts", {
                     accounts: accounts.length,
@@ -993,19 +994,14 @@ export class HostProvider implements SignerProvider {
             this.reportAccounts(accounts);
         }
         // The name can wait on a prompt, so the new user's account goes out first.
-        if (session && accounts.length > 0 && this.requestsName()) {
-            this.nameOwed = true;
+        if (session && this.missesName()) {
             const named = await this.fetchAccounts(provider, true);
             if (controller.signal.aborted) return;
-            this.nameOwed = false;
-            const current = this.accounts;
-            if (
-                named.ok &&
-                sameAddresses(named.value.accounts, current) &&
-                // A failed name lookup never erases a name already shown.
-                named.value.accounts.some((a, i) => a.name != null && a.name !== current[i]?.name)
-            ) {
-                this.reportAccounts(named.value.accounts);
+            if (named.ok && sameAddresses(named.value.accounts, this.accounts)) {
+                this.nameDeclined = named.value.nameDeclined;
+                if (named.value.accounts.some((a) => a.name != null)) {
+                    this.reportAccounts(named.value.accounts);
+                }
             }
         }
         this.signInFetch = null;
@@ -1014,6 +1010,15 @@ export class HostProvider implements SignerProvider {
     private reportAccounts(accounts: SignerAccount[]): void {
         this.accounts = accounts;
         for (const listener of this.accountListeners) listener(accounts);
+    }
+
+    /** Whether the reported account lacks a name worth asking the host for. */
+    private missesName(): boolean {
+        return (
+            this.requestsName() &&
+            !this.nameDeclined &&
+            this.accounts.some((account) => account.name == null)
+        );
     }
 
     /** Whether the account fetch asks the host for the user's name. */
@@ -1028,7 +1033,7 @@ export class HostProvider implements SignerProvider {
         dotNsIdentifier: string,
         derivationIndex: number,
         requestName: boolean,
-    ): Promise<Result<SignerAccount, SignerError>> {
+    ): Promise<Result<{ account: SignerAccount; nameDeclined: boolean }, SignerError>> {
         // The name fetch is on by default; `requestName: false` opts out.
         // `getUserId` triggers a host identity-permission prompt, so apps
         // that don't render the user's name can skip it. When enabled it
@@ -1038,12 +1043,14 @@ export class HostProvider implements SignerProvider {
         // name then falls back to whatever `getProductAccount` returned
         // (typically also null, since product accounts are nameless on the
         // host side).
+        let nameDeclined = false;
         const fetchUsername = async (): Promise<string | null> => {
             if (!requestName) return null;
             try {
                 return await provider.getUserId().match(
                     (result) => result.primaryUsername,
                     (error) => {
+                        nameDeclined = hasHostErrorTag(error, NAME_DECLINED_TAGS);
                         log.debug("getUserId failed; product account name stays null", {
                             error: formatError(error),
                         });
@@ -1063,8 +1070,17 @@ export class HostProvider implements SignerProvider {
         ]);
         if (!accountResult.ok) return accountResult;
         const account = accountResult.value;
-        return ok({ ...account, name: account.name ?? primaryUsername });
+        return ok({ account: { ...account, name: account.name ?? primaryUsername }, nameDeclined });
     }
+}
+
+/** What one account fetch found. */
+interface FetchedAccounts {
+    accounts: SignerAccount[];
+    /** The list is empty because the user is signed out. */
+    signedOut: boolean;
+    /** The user declined to share their name. */
+    nameDeclined: boolean;
 }
 
 /** Whether two account lists have the same addresses, in order. */
@@ -1121,6 +1137,9 @@ function isSignedOutError(error: SignerError): boolean {
 
 /** The host's tag for a user who is not signed in. */
 const SIGNED_OUT_TAGS: ReadonlySet<string> = new Set(["NotConnected"]);
+
+/** The host's tag for a user who declined to share their name. */
+const NAME_DECLINED_TAGS: ReadonlySet<string> = new Set(["PermissionDenied"]);
 
 /**
  * Should a failed product-account fetch degrade `connect()` to read-only
