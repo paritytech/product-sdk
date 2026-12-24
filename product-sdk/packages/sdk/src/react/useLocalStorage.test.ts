@@ -1,6 +1,6 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: Apache-2.0
-import { createElement } from "react";
+import { createElement, useEffect } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
@@ -271,6 +271,36 @@ describe.each([
         await hook.writes[0].resolve();
         expect(hook.shown()).toEqual({ value: "new", loading: false, error: null });
     });
+});
+
+test.each([
+    ["useLocalStorage", useLocalStorage<string>],
+    ["useLocalStorageString", useLocalStorageString],
+])("%s: an effect that saves the same value on every render stops", async (_name, useHook) => {
+    const write = vi.fn(async () => {});
+    const read = async () => "stored";
+    const localStorage = { get: read, getJSON: read, set: write, setJSON: write };
+    let value: unknown;
+    function Probe() {
+        const [stored, setStored] = useHook("a");
+        value = stored;
+        useEffect(() => {
+            // The limit ends the test when the loop is back.
+            if (write.mock.calls.length < 20) void setStored("saved");
+        });
+        return null;
+    }
+    await act(async () => {
+        mounted = create(
+            createElement(
+                ProductSDKContext.Provider,
+                { value: { localStorage } as unknown as App },
+                createElement(Probe),
+            ),
+        );
+    });
+    expect(value).toBe("saved");
+    expect(write.mock.calls.length).toBeLessThan(20);
 });
 
 test.each([

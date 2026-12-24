@@ -147,7 +147,13 @@ function useStoredValue<T>(
             }
             if (onKey() && number > count.applied) {
                 count.applied = number;
-                setStored({ value: newValue, missing: false });
+                // Keep the state for the same value: a new object would render again,
+                // and an effect that saves on each render would never stop.
+                setStored((current) =>
+                    !current.missing && Object.is(current.value, newValue)
+                        ? current
+                        : { value: newValue, missing: false },
+                );
                 // A later write's failure stays.
                 setFailure((current) => (current && current.write > number ? current : null));
             }
