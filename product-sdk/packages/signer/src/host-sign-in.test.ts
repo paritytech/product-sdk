@@ -26,11 +26,13 @@ function hostSession(initial: HostStatus = "Connected") {
     let nameRequests = 0;
     let nameDelayMs = 0;
     let nameError: string | null = null;
+    let nextNameFill: number | null = null;
 
     const provider = {
         getUserId: () => {
             nameRequests++;
-            const fill = accountFill;
+            const fill = nextNameFill ?? accountFill;
+            nextNameFill = null;
             const delay = nameDelayMs;
             const error = nameError;
             return {
@@ -107,6 +109,10 @@ function hostSession(initial: HostStatus = "Connected") {
         /** Answer each name request after this long, as a prompt the user leaves open. */
         delayName: (ms: number) => {
             nameDelayMs = ms;
+        },
+        /** Answer the next name request with this user, who left before the account request. */
+        nameNextRequestFor: (fill: number) => {
+            nextNameFill = fill;
         },
         /** Refuse each name request, as a user who declines the prompt. */
         declineName: () => {
@@ -577,43 +583,47 @@ describe("HostProvider sign-in status", () => {
         expect(result?.ok && result.value[0]?.name).toBe("user-a2");
     });
 
-    test.each([
-        ["a sign-out", (session: ReturnType<typeof hostSession>) => session.signOut(), 0],
-        ["a disconnect", (_: unknown, provider: HostProvider) => provider.disconnect(), 0],
-        // Only the new user is asked.
-        ["a new session", (session: ReturnType<typeof hostSession>) => session.switchUser(0xc3), 1],
-    ])("%s while a sign-in's account is fetched asks no name for it", async (_, end, asked) => {
+    test("a name request whose account is still on its way is not joined", async () => {
         const session = hostSession();
         const provider = hostProvider(session, { requestName: true });
+        const accounts: SignerAccount[][] = [];
         await provider.connect();
         await vi.advanceTimersByTimeAsync(0);
         session.signOut();
+        provider.onAccountsChange((a) => accounts.push(a));
         session.delayAccount(20);
-        const requests = session.nameRequests;
+        session.delayName(1_000);
         session.signIn();
         await vi.advanceTimersByTimeAsync(5);
-        end(session, provider);
+        // The request above is for the user before this one.
+        session.switchUser(0xc3);
         await vi.advanceTimersByTimeAsync(5_000);
-        expect(session.nameRequests).toBe(requests + asked);
+        expect(accounts.map((a) => [a[0]?.publicKey[0], a[0]?.name])).toEqual([
+            [0xc3, null],
+            [0xc3, "user-c3"],
+        ]);
     });
 
-    test("a disconnect while connect() fetches the account asks for no name", async () => {
+    test("a name request answered with another user's account on its way is dropped", async () => {
         const session = hostSession();
         const provider = hostProvider(session, { requestName: true });
+        const accounts: SignerAccount[][] = [];
+        await provider.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        session.signOut();
+        provider.onAccountsChange((a) => accounts.push(a));
         session.delayAccount(20);
-        void provider.connect();
+        session.delayName(1_000);
+        // The host answers the name for one user and the account for the next.
+        session.nameNextRequestFor(0xc3);
+        session.signIn();
         await vi.advanceTimersByTimeAsync(5);
-        provider.disconnect();
+        session.signIn();
         await vi.advanceTimersByTimeAsync(5_000);
-        expect(session.nameRequests).toBe(0);
-    });
-
-    test("connect() asks no name of a user it finds no account for", async () => {
-        const session = hostSession("Disconnected");
-        const provider = hostProvider(session, { requestName: true });
-        const result = await provider.connect();
-        expect(result.ok && result.value).toEqual([]);
-        expect(session.nameRequests).toBe(0);
+        expect(accounts.map((a) => [a[0]?.publicKey[0], a[0]?.name])).toEqual([
+            [0xa2, null],
+            [0xa2, "user-a2"],
+        ]);
     });
 
     test("a user who declines to share their name is not asked again, but the next user is", async () => {
