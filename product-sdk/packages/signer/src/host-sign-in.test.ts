@@ -26,11 +26,13 @@ function hostSession(initial: HostStatus = "Connected") {
     let nameRequests = 0;
     let nameDelayMs = 0;
     let nameError: string | null = null;
+    let nextNameFill: number | null = null;
 
     const provider = {
         getUserId: () => {
             nameRequests++;
-            const fill = accountFill;
+            const fill = nextNameFill ?? accountFill;
+            nextNameFill = null;
             const delay = nameDelayMs;
             const error = nameError;
             return {
@@ -107,6 +109,10 @@ function hostSession(initial: HostStatus = "Connected") {
         /** Answer each name request after this long, as a prompt the user leaves open. */
         delayName: (ms: number) => {
             nameDelayMs = ms;
+        },
+        /** Answer the next name request with this user, who left before the account request. */
+        nameNextRequestFor: (fill: number) => {
+            nextNameFill = fill;
         },
         /** Refuse each name request, as a user who declines the prompt. */
         declineName: () => {
@@ -463,6 +469,161 @@ describe("HostProvider sign-in status", () => {
         session.signIn();
         await vi.advanceTimersByTimeAsync(0);
         expect(session.nameRequests).toBe(requests);
+    });
+
+    test("a Connected while the name request is open does not ask a second time", async () => {
+        const session = hostSession();
+        const provider = hostProvider(session, { requestName: true });
+        const names: (string | null | undefined)[] = [];
+        provider.onAccountsChange((a) => names.push(a[0]?.name));
+        await provider.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        session.delayName(1_000);
+        session.switchUser(0xc3);
+        await vi.advanceTimersByTimeAsync(0);
+        const requests = session.nameRequests;
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(10);
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(session.nameRequests).toBe(requests);
+        expect(names).toEqual([null, "user-c3"]);
+    });
+
+    test("a Connected while a sign-in's name request is open does not ask a second time", async () => {
+        const session = hostSession();
+        const provider = hostProvider(session, { requestName: true });
+        const names: (string | null | undefined)[] = [];
+        await provider.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        session.signOut();
+        provider.onAccountsChange((a) => names.push(a[0]?.name));
+        session.delayName(1_000);
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(10);
+        const requests = session.nameRequests;
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(session.nameRequests).toBe(requests);
+        expect(names).toEqual([null, "user-a2"]);
+    });
+
+    test("a new user's name is asked for while the last user's request is open", async () => {
+        const session = hostSession();
+        const provider = hostProvider(session, { requestName: true });
+        const accounts: SignerAccount[][] = [];
+        provider.onAccountsChange((a) => accounts.push(a));
+        await provider.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        session.delayName(1_000);
+        session.switchUser(0xc3);
+        await vi.advanceTimersByTimeAsync(10);
+        session.switchUser(0xd4);
+        // The last user's answer arrives first, and must not end the new request.
+        await vi.advanceTimersByTimeAsync(995);
+        const requests = session.nameRequests;
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(session.nameRequests).toBe(requests);
+        expect(accounts.map((a) => [a[0]?.publicKey[0], a[0]?.name])).toEqual([
+            [0xc3, null],
+            [0xd4, null],
+            [0xd4, "user-d4"],
+        ]);
+    });
+
+    test("declining the open request counts for the Connected that joined it", async () => {
+        const session = hostSession();
+        const provider = hostProvider(session, { requestName: true });
+        await provider.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        session.delayName(1_000);
+        session.declineName();
+        session.switchUser(0xc3);
+        await vi.advanceTimersByTimeAsync(0);
+        const requests = session.nameRequests;
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(5_000);
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(session.nameRequests).toBe(requests);
+    });
+
+    test("a Connected that joined a request that fails asks once more", async () => {
+        const session = hostSession();
+        const provider = hostProvider(session, { requestName: true });
+        const names: (string | null | undefined)[] = [];
+        provider.onAccountsChange((a) => names.push(a[0]?.name));
+        await provider.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        session.delayName(1_000);
+        session.failName();
+        session.switchUser(0xc3);
+        await vi.advanceTimersByTimeAsync(0);
+        const requests = session.nameRequests;
+        // The host has the name by now, but the open request was sent before.
+        session.allowName();
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(session.nameRequests).toBe(requests + 1);
+        expect(names).toEqual([null, "user-c3"]);
+    });
+
+    test("connecting again after a disconnect does not wait on the old name request", async () => {
+        const session = hostSession();
+        const provider = hostProvider(session, { requestName: true });
+        session.delayName(60_000);
+        void provider.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        provider.disconnect();
+        session.delayName(0);
+        const connecting = provider.connect();
+        await vi.advanceTimersByTimeAsync(10);
+        const result = await Promise.race([connecting, Promise.resolve(null)]);
+        expect(result?.ok && result.value[0]?.name).toBe("user-a2");
+    });
+
+    test("a name request whose account is still on its way is not joined", async () => {
+        const session = hostSession();
+        const provider = hostProvider(session, { requestName: true });
+        const accounts: SignerAccount[][] = [];
+        await provider.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        session.signOut();
+        provider.onAccountsChange((a) => accounts.push(a));
+        session.delayAccount(20);
+        session.delayName(1_000);
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(5);
+        // The request above is for the user before this one.
+        session.switchUser(0xc3);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(accounts.map((a) => [a[0]?.publicKey[0], a[0]?.name])).toEqual([
+            [0xc3, null],
+            [0xc3, "user-c3"],
+        ]);
+    });
+
+    test("a name request answered with another user's account on its way is dropped", async () => {
+        const session = hostSession();
+        const provider = hostProvider(session, { requestName: true });
+        const accounts: SignerAccount[][] = [];
+        await provider.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        session.signOut();
+        provider.onAccountsChange((a) => accounts.push(a));
+        session.delayAccount(20);
+        session.delayName(1_000);
+        // The host answers the name for one user and the account for the next.
+        session.nameNextRequestFor(0xc3);
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(5);
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(accounts.map((a) => [a[0]?.publicKey[0], a[0]?.name])).toEqual([
+            [0xa2, null],
+            [0xa2, "user-a2"],
+        ]);
     });
 
     test("a user who declines to share their name is not asked again, but the next user is", async () => {
