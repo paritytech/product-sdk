@@ -465,6 +465,157 @@ describe("HostProvider sign-in status", () => {
         expect(session.nameRequests).toBe(requests);
     });
 
+    test("a Connected while the name request is open does not ask a second time", async () => {
+        const session = hostSession();
+        const provider = hostProvider(session, { requestName: true });
+        const names: (string | null | undefined)[] = [];
+        provider.onAccountsChange((a) => names.push(a[0]?.name));
+        await provider.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        session.delayName(1_000);
+        session.switchUser(0xc3);
+        await vi.advanceTimersByTimeAsync(0);
+        const requests = session.nameRequests;
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(10);
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(session.nameRequests).toBe(requests);
+        expect(names).toEqual([null, "user-c3"]);
+    });
+
+    test("a Connected while a sign-in's name request is open does not ask a second time", async () => {
+        const session = hostSession();
+        const provider = hostProvider(session, { requestName: true });
+        const names: (string | null | undefined)[] = [];
+        await provider.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        session.signOut();
+        provider.onAccountsChange((a) => names.push(a[0]?.name));
+        session.delayName(1_000);
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(10);
+        const requests = session.nameRequests;
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(session.nameRequests).toBe(requests);
+        expect(names).toEqual([null, "user-a2"]);
+    });
+
+    test("a new user's name is asked for while the last user's request is open", async () => {
+        const session = hostSession();
+        const provider = hostProvider(session, { requestName: true });
+        const accounts: SignerAccount[][] = [];
+        provider.onAccountsChange((a) => accounts.push(a));
+        await provider.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        session.delayName(1_000);
+        session.switchUser(0xc3);
+        await vi.advanceTimersByTimeAsync(10);
+        session.switchUser(0xd4);
+        // The last user's answer arrives first, and must not end the new request.
+        await vi.advanceTimersByTimeAsync(995);
+        const requests = session.nameRequests;
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(session.nameRequests).toBe(requests);
+        expect(accounts.map((a) => [a[0]?.publicKey[0], a[0]?.name])).toEqual([
+            [0xc3, null],
+            [0xd4, null],
+            [0xd4, "user-d4"],
+        ]);
+    });
+
+    test("declining the open request counts for the Connected that joined it", async () => {
+        const session = hostSession();
+        const provider = hostProvider(session, { requestName: true });
+        await provider.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        session.delayName(1_000);
+        session.declineName();
+        session.switchUser(0xc3);
+        await vi.advanceTimersByTimeAsync(0);
+        const requests = session.nameRequests;
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(5_000);
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(session.nameRequests).toBe(requests);
+    });
+
+    test("a Connected that joined a request that fails asks once more", async () => {
+        const session = hostSession();
+        const provider = hostProvider(session, { requestName: true });
+        const names: (string | null | undefined)[] = [];
+        provider.onAccountsChange((a) => names.push(a[0]?.name));
+        await provider.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        session.delayName(1_000);
+        session.failName();
+        session.switchUser(0xc3);
+        await vi.advanceTimersByTimeAsync(0);
+        const requests = session.nameRequests;
+        // The host has the name by now, but the open request was sent before.
+        session.allowName();
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(session.nameRequests).toBe(requests + 1);
+        expect(names).toEqual([null, "user-c3"]);
+    });
+
+    test("connecting again after a disconnect does not wait on the old name request", async () => {
+        const session = hostSession();
+        const provider = hostProvider(session, { requestName: true });
+        session.delayName(60_000);
+        void provider.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        provider.disconnect();
+        session.delayName(0);
+        const connecting = provider.connect();
+        await vi.advanceTimersByTimeAsync(10);
+        const result = await Promise.race([connecting, Promise.resolve(null)]);
+        expect(result?.ok && result.value[0]?.name).toBe("user-a2");
+    });
+
+    test.each([
+        ["a sign-out", (session: ReturnType<typeof hostSession>) => session.signOut(), 0],
+        ["a disconnect", (_: unknown, provider: HostProvider) => provider.disconnect(), 0],
+        // Only the new user is asked.
+        ["a new session", (session: ReturnType<typeof hostSession>) => session.switchUser(0xc3), 1],
+    ])("%s while a sign-in's account is fetched asks no name for it", async (_, end, asked) => {
+        const session = hostSession();
+        const provider = hostProvider(session, { requestName: true });
+        await provider.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        session.signOut();
+        session.delayAccount(20);
+        const requests = session.nameRequests;
+        session.signIn();
+        await vi.advanceTimersByTimeAsync(5);
+        end(session, provider);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(session.nameRequests).toBe(requests + asked);
+    });
+
+    test("a disconnect while connect() fetches the account asks for no name", async () => {
+        const session = hostSession();
+        const provider = hostProvider(session, { requestName: true });
+        session.delayAccount(20);
+        void provider.connect();
+        await vi.advanceTimersByTimeAsync(5);
+        provider.disconnect();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(session.nameRequests).toBe(0);
+    });
+
+    test("connect() asks no name of a user it finds no account for", async () => {
+        const session = hostSession("Disconnected");
+        const provider = hostProvider(session, { requestName: true });
+        const result = await provider.connect();
+        expect(result.ok && result.value).toEqual([]);
+        expect(session.nameRequests).toBe(0);
+    });
+
     test("a user who declines to share their name is not asked again, but the next user is", async () => {
         const session = hostSession();
         const provider = hostProvider(session, { requestName: true });
