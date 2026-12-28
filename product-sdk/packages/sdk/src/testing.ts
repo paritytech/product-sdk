@@ -144,6 +144,12 @@ function makeFakeLocalStorage(): LocalStorageApi {
         async remove(key) {
             await host.clear(key);
         },
+        subscribe(key, onValue) {
+            const subscription = host.subscribe?.(key, (bytes) =>
+                onValue((bytes && new TextDecoder().decode(bytes)) || null),
+            );
+            return () => subscription?.unsubscribe();
+        },
     };
     return createLocalStorageApi(kv);
 }

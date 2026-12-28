@@ -5,6 +5,7 @@ import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import type { App } from "../core/types.js";
+import { createFakeApp } from "../testing.js";
 import { ProductSDKContext } from "./context.js";
 import { useLocalStorage, useLocalStorageString } from "./useLocalStorage.js";
 
@@ -29,7 +30,24 @@ function pendingStore() {
     const read = pend(reads);
     const write = pend(writes);
     const localStorage = { get: read, getJSON: read, set: write, setJSON: write };
-    return { app: { localStorage } as unknown as App, reads, writes };
+    return { app: { localStorage } as unknown as App, localStorage, reads, writes };
+}
+
+/** A {@link pendingStore} that can be subscribed to, with updates the test sends. */
+function watchedStore() {
+    const { localStorage, reads, writes } = pendingStore();
+    const watchers = new Map<string, (text: string | null) => void>();
+    const subscribe = (key: string, onValue: (text: string | null) => void) => {
+        watchers.set(key, onValue);
+        return () => void watchers.delete(key);
+    };
+    return {
+        app: { localStorage: { ...localStorage, subscribe } } as unknown as App,
+        reads,
+        writes,
+        watched: () => [...watchers.keys()],
+        update: (text: string | null, key = "a") => act(async () => watchers.get(key)?.(text)),
+    };
 }
 
 let mounted: ReactTestRenderer | undefined;
@@ -321,4 +339,191 @@ test.each([
     await reads[0].resolve(stored);
     expect(reads).toHaveLength(1);
     expect(value).toEqual(stored ?? []);
+});
+
+describe("in a storage that can be subscribed to", () => {
+    type Item = { n: number };
+
+    async function mount(fallback?: Item) {
+        const { app, ...store } = watchedStore();
+        let result!: ReturnType<typeof useLocalStorage<Item>>;
+        const values: (Item | null)[] = [];
+        function Probe({ storageKey }: { storageKey: string }) {
+            result = useLocalStorage<Item>(storageKey, fallback);
+            if (values.at(-1) !== result[0]) values.push(result[0]);
+            return null;
+        }
+        const tree = (storageKey: string) =>
+            createElement(
+                ProductSDKContext.Provider,
+                { value: app },
+                createElement(Probe, { storageKey }),
+            );
+        await act(async () => {
+            mounted = create(tree("a"));
+        });
+        return {
+            ...store,
+            /** Each value shown, in turn. */
+            values,
+            shown: () => ({ value: result[0], ...result[2] }),
+            setKey: (storageKey: string) => act(async () => mounted?.update(tree(storageKey))),
+            write: (value: Item) => act(async () => void result[1](value).catch(() => {})),
+        };
+    }
+    const settled = { loading: false, error: null };
+
+    test("a wallet switch shows the new wallet's value, or the default when it has none", async () => {
+        const fallback = { n: 0 };
+        const hook = await mount(fallback);
+        await hook.reads[0].resolve({ n: 1 });
+        await hook.update('{"n":1}');
+        await hook.update('{"n":2}');
+        expect(hook.shown()).toEqual({ value: { n: 2 }, ...settled });
+        await hook.update(null);
+        expect(hook.shown().value).toBe(fallback);
+        expect(hook.reads).toHaveLength(1);
+    });
+
+    test("an update that repeats what shows keeps the same object", async () => {
+        const hook = await mount();
+        const stored = { n: 1 };
+        await hook.reads[0].resolve(stored);
+        await hook.update('{"n":1}');
+        expect(hook.shown().value).toBe(stored);
+        // The host may send a write's own update before its answer, or after it.
+        const [first, second] = [{ n: 2 }, { n: 3 }];
+        await hook.write(first);
+        await hook.update('{"n":2}');
+        await hook.writes[0].resolve();
+        expect(hook.shown().value).toBe(first);
+        await hook.write(second);
+        await hook.writes[1].resolve();
+        await hook.update('{"n":3}');
+        expect(hook.shown().value).toBe(second);
+        expect(hook.reads).toHaveLength(1);
+    });
+
+    test("a read that settles after an update changes nothing", async () => {
+        const hook = await mount();
+        await hook.update('{"n":2}');
+        expect(hook.shown()).toEqual({ value: { n: 2 }, ...settled });
+        await hook.reads[0].reject(new Error("read failed"));
+        expect(hook.shown()).toEqual({ value: { n: 2 }, ...settled });
+
+        await hook.setKey("b");
+        await hook.update('{"n":4}', "b");
+        await hook.reads[1].resolve({ n: 3 });
+        expect(hook.shown()).toEqual({ value: { n: 4 }, ...settled });
+    });
+
+    test("a wallet switch during a write shows the new wallet's value once the write settles", async () => {
+        const hook = await mount();
+        await hook.reads[0].resolve({ n: 1 });
+        await hook.write({ n: 2 });
+        await hook.update('{"n":2}');
+        await hook.update('{"n":9}');
+        await hook.writes[0].resolve();
+        await hook.reads[1].resolve({ n: 9 });
+        expect(hook.shown()).toEqual({ value: { n: 9 }, ...settled });
+
+        // The same when the write fails, which stays reported.
+        const failed = new Error("write failed");
+        await hook.write({ n: 3 });
+        await hook.update('{"n":7}');
+        await hook.writes[1].reject(failed);
+        await hook.reads[2].resolve({ n: 7 });
+        expect(hook.shown()).toEqual({ value: { n: 7 }, loading: false, error: failed });
+    });
+
+    test("an earlier write's late update never replaces a later write", async () => {
+        const hook = await mount();
+        await hook.reads[0].resolve({ n: 0 });
+        await hook.write({ n: 1 });
+        await hook.writes[0].resolve();
+        await hook.write({ n: 2 });
+        await hook.update('{"n":1}');
+        await hook.writes[1].resolve();
+        await hook.reads[1].resolve({ n: 2 });
+        await hook.update('{"n":2}');
+        expect(hook.values).toEqual([null, { n: 0 }, { n: 1 }, { n: 2 }]);
+    });
+
+    test("a read after a write is dropped when another write or update came since", async () => {
+        const hook = await mount();
+        await hook.reads[0].resolve({ n: 0 });
+        await hook.write({ n: 1 });
+        await hook.update('{"n":5}');
+        await hook.writes[0].resolve();
+        await hook.update('{"n":6}');
+        await hook.reads[1].resolve({ n: 5 });
+        expect(hook.shown().value).toEqual({ n: 6 });
+
+        await hook.write({ n: 2 });
+        await hook.update('{"n":5}');
+        await hook.writes[1].resolve();
+        await hook.write({ n: 3 });
+        await hook.writes[2].resolve();
+        await hook.reads[2].resolve({ n: 2 });
+        expect(hook.shown().value).toEqual({ n: 3 });
+    });
+
+    test("an update that isn't JSON sets the error, and the next one clears it", async () => {
+        const fallback = { n: 0 };
+        const hook = await mount(fallback);
+        await hook.reads[0].resolve({ n: 1 });
+        await hook.update("dark");
+        expect(hook.shown().value).toBe(fallback);
+        expect(hook.shown().error).toBeInstanceOf(SyntaxError);
+        await hook.update('{"n":2}');
+        expect(hook.shown()).toEqual({ value: { n: 2 }, ...settled });
+    });
+
+    test("follows only the current key, until it unmounts", async () => {
+        const hook = await mount();
+        expect(hook.watched()).toEqual(["a"]);
+        await hook.setKey("b");
+        expect(hook.watched()).toEqual(["b"]);
+        await act(async () => mounted?.unmount());
+        expect(hook.watched()).toEqual([]);
+    });
+
+    test("an empty string stays after its own update, and the next wallet's missing key shows the default", async () => {
+        const { app, reads, writes, update } = watchedStore();
+        let result!: ReturnType<typeof useLocalStorageString>;
+        function Probe() {
+            result = useLocalStorageString("a", "default");
+            return null;
+        }
+        await act(async () => {
+            mounted = create(
+                createElement(ProductSDKContext.Provider, { value: app }, createElement(Probe)),
+            );
+        });
+        await reads[0].resolve("stored");
+        await act(async () => void result[1](""));
+        await writes[0].resolve();
+        await update(null);
+        expect(result[0]).toBe("");
+        await update(null);
+        expect(result[0]).toBe("default");
+    });
+
+    test("shows what the app writes elsewhere, through the SDK's own storage", async () => {
+        const app = createFakeApp();
+        let value: unknown;
+        function Probe() {
+            [value] = useLocalStorage<Item>("a");
+            return null;
+        }
+        await act(async () => {
+            mounted = create(
+                createElement(ProductSDKContext.Provider, { value: app }, createElement(Probe)),
+            );
+        });
+        await act(async () => app.localStorage.setJSON("a", { n: 1 }));
+        expect(value).toEqual({ n: 1 });
+        await act(async () => app.localStorage.remove("a"));
+        expect(value).toBeNull();
+    });
 });
