@@ -204,6 +204,8 @@ export type {
     NftPurseChequeRecipient,
     NftPurseClearedItem,
     NftPurseClearingReference,
+    NftPurseFailedItem,
+    NftPurseFailureReason,
     NftPurseId,
     NftPurseIdempotencyKey,
     NftPurseInfoPage,

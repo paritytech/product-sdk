@@ -256,10 +256,8 @@ if (import.meta.vitest) {
     });
 
     test("isInsideContainer detects an injected host transport", async () => {
-        const win = {};
-        Object.defineProperty(win, "top", { get: () => win });
-        (win as Record<string, unknown>).__HOST_API_TRANSPORT__ = { postMessage: () => {} };
-        vi.stubGlobal("window", win);
+        // On the global object, so also where there is no `window`, as in a worker script.
+        vi.stubGlobal("__HOST_API_TRANSPORT__", { postMessage: () => {} });
         expect(await isInsideContainer()).toBe(true);
     });
 
