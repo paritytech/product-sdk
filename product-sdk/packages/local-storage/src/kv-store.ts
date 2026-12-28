@@ -15,7 +15,7 @@ function createHostBackend(
     hostLocalStorage: HostLocalStorage,
     applyPrefix: (key: string) => string,
 ): LocalKvStore {
-    return {
+    const store: LocalKvStore = {
         async get(key) {
             const value = await hostLocalStorage.readString(applyPrefix(key));
             // The host decodes a missing key as "".
@@ -39,6 +39,16 @@ function createHostBackend(
             await hostLocalStorage.writeJSON(applyPrefix(key), value);
         },
     };
+    if (hostLocalStorage.subscribe) {
+        store.subscribe = (key, onValue) => {
+            const subscription = hostLocalStorage.subscribe?.(applyPrefix(key), (bytes) =>
+                // As `get` does, an empty string reads as a missing key.
+                onValue((bytes && new TextDecoder().decode(bytes)) || null),
+            );
+            return () => subscription?.unsubscribe();
+        };
+    }
+    return store;
 }
 
 /**
@@ -70,6 +80,7 @@ export async function createLocalKvStore(options?: LocalKvStoreOptions): Promise
 
 if (import.meta.vitest) {
     const { test, expect, describe, vi } = import.meta.vitest;
+    const { createFakeHostLocalStorage } = await import("./testing.js");
 
     function mockHostStorage(): HostLocalStorage & { data: Map<string, unknown> } {
         const data = new Map<string, unknown>();
@@ -141,6 +152,22 @@ if (import.meta.vitest) {
             const kv = createHostBackend(host, prefixer("app"));
             await kv.set("key", "val");
             expect(host.data.get("app:key")).toBe("val");
+        });
+
+        test("subscribe passes the prefixed key's text on, and a store without it has none", async () => {
+            const host = createFakeHostLocalStorage({ seed: { "app:key": "a" } });
+            const values: (string | null)[] = [];
+            const kv = createHostBackend(host, prefixer("app"));
+            const stop = kv.subscribe?.("key", (value) => values.push(value));
+            await Promise.resolve();
+            await kv.set("key", "b");
+            await kv.set("key", "");
+            await kv.set("key", "c");
+            await kv.remove("key");
+            stop?.();
+            await kv.set("key", "d");
+            expect(values).toEqual(["a", "b", null, "c", null]);
+            expect(createHostBackend(mockHostStorage(), prefixer()).subscribe).toBeUndefined();
         });
 
         test("get returns null for missing key (empty string from host)", async () => {

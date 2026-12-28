@@ -20,6 +20,13 @@ export interface LocalKvStore {
     getJSON<T>(key: string): Promise<T | null>;
     /** Stores `value` as JSON under `key`. Rejects when the host write fails. */
     setJSON(key: string, value: unknown): Promise<void>;
+    /**
+     * Calls `onValue` with the text under `key`, or `null` if there is none, then again after each
+     * change. On a host that keeps storage per wallet (truapi 0.35 and later), a sign-in, sign-out
+     * or wallet switch counts as one. Returns a function that stops it. If the host ends the
+     * subscription, no more changes arrive. Absent on a store that cannot tell.
+     */
+    subscribe?(key: string, onValue: (value: string | null) => void): () => void;
 }
 
 /** Optional configuration for {@link createLocalKvStore}: a key prefix to namespace entries, or an explicit host-storage handle that overrides auto-detection. */

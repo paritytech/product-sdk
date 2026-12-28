@@ -58,6 +58,13 @@ export interface HostLocalStorage {
     writeBytes(key: string, value: Uint8Array): Promise<void>;
     /** Remove a key. */
     clear(key: string): Promise<void>;
+    /**
+     * Call `onValue` with the key's raw bytes, `undefined` when it is absent, then
+     * again after each change. On a host that keeps storage per wallet
+     * (truapi 0.35 and later), a sign-in, sign-out or wallet switch counts as one.
+     * Absent on a storage that cannot tell.
+     */
+    subscribe?(key: string, onValue: (value: Uint8Array | undefined) => void): HostSubscription;
 }
 
 /**
