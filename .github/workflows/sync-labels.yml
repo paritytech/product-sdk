@@ -1,0 +1,75 @@
+name: Sync labels
+
+# .github/labels.yml is the only place labels are defined. A pull request that
+# changes it gets a dry run in its summary, so a reviewer sees which labels it
+# creates, renames, merges and deletes. The push to main applies it.
+
+on:
+    pull_request:
+        paths:
+            - ".github/labels.yml"
+            - ".github/scripts/sync-labels.py"
+            - ".github/workflows/sync-labels.yml"
+    push:
+        branches: [main]
+        paths:
+            - ".github/labels.yml"
+            - ".github/scripts/sync-labels.py"
+            - ".github/workflows/sync-labels.yml"
+    workflow_dispatch:
+        inputs:
+            apply:
+                description: "Apply the changes rather than only listing them"
+                type: boolean
+                default: false
+
+permissions: {}
+
+concurrency:
+    group: sync-labels-${{ github.ref }}
+    cancel-in-progress: false
+
+jobs:
+    # Read only, so a pull request's dry run can change nothing whatever the
+    # script on its branch says.
+    plan:
+        name: Plan label changes
+        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.apply)
+        runs-on: parity-default
+        timeout-minutes: 5
+        permissions:
+            contents: read
+            # Without both, the issues API leaves pull requests out of a label's
+            # count, and the plan can differ from what is applied.
+            issues: read
+            pull-requests: read
+        steps:
+            - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+              with:
+                  persist-credentials: false
+
+            - name: List what would change
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: python3 .github/scripts/sync-labels.py
+
+    apply:
+        name: Apply label changes
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.apply))
+        runs-on: parity-default
+        timeout-minutes: 15
+        permissions:
+            contents: read
+            # Labels are in the issues API, and merging one label into another
+            # relabels pull requests too.
+            issues: write
+            pull-requests: write
+        steps:
+            - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+              with:
+                  persist-credentials: false
+
+            - name: Apply labels.yml
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: python3 .github/scripts/sync-labels.py --apply

@@ -143,7 +143,7 @@ Packages to be bumped at minor:
 
 `product-sdk-dev-publish.yml` publishes a PR's unmerged packages as `<next version>-dev.<pr>.<iteration>` under the `dev` npm tag, so `npm install` never picks them up. It builds the PR merged into `main` with every changeset in `.changeset/` applied. A cut starts when:
 
-- the PR gets a `dev-publish-<iteration>` label, `dev-publish-0` for the first cut;
+- the PR gets a `ci:dev-publish-<iteration>` label, `ci:dev-publish-0` for the first cut. Labels exist for iterations 0 to 4; start a later one from the Actions tab;
 - someone runs "product-sdk: Dev publish" from the Actions tab with the PR number and an iteration;
 - a PR that closes a `runtime-break` issue (its title starts with `runtime-break`, or it has that label) is opened, reopened or pushed to. These cuts are versioned `<next version>-push.<pr>.<run number>`.
 
@@ -157,7 +157,7 @@ When a cut publishes a package that polkadot-pop-e2e's chain-tests install, it t
 
 On the Version Packages PR it runs on every push, on the PR's last commit, and the `product-sdk: Release PR gate` check fails when the gate does. A new push cancels the gate still running on the previous one.
 
-Any other PR gets the gate when it gets the `release-gate` label, or when someone runs "product-sdk: Release gate on a PR" from the Actions tab with the PR number. These runs build the PR merged into `main`, and only report. PRs from forks are not gated.
+Any other PR gets the gate when it gets the `ci:release-gate` label, or when someone runs "product-sdk: Release gate on a PR" from the Actions tab with the PR number. These runs build the PR merged into `main`, and only report. PRs from forks are not gated.
 
 ## How a release goes out
 
