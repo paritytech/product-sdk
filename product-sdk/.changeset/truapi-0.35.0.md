@@ -11,7 +11,7 @@
 
 - **Product storage is kept per wallet**, with separate values for the signed-out state. A sign-in, sign-out or wallet switch changes what a key returns, so read values again after one. This also covers what the SDK stores there, such as the selected account and `SessionKeyManager`'s keys. The host gives values stored before the update to one owner, usually the first wallet restored or signed in.
 - **Breaking:** each `failed` item of an NFT purse operation's `Incomplete` status is now `{ key, reason }` instead of a key. `reason` is `MovedByOtherParty`, `TimedOut`, `Unfunded`, `MovesExhausted` or `Other`. The host package exports `NftPurseFailedItem` and `NftPurseFailureReason`.
-- On a light-client host, a statement submit now succeeds once the statement is handed to the network. A store can still drop it, for instance when the account is full, and the product is not told.
+- On a light-client host, a statement submit succeeds once the statement is handed to the network. A store can still drop it, for instance when the account is full, and the product is not told.
 - A cheque made by a host on one side of this update cannot be deposited by a host on the other.
 - `isInsideContainer` finds `__HOST_API_TRANSPORT__` on the global object, so it also works in a worker script. A test that fakes `window` as a separate object has to define the transport on the global object.
 - The terminal keeps storage per wallet too, and still reads values that earlier releases stored. An earlier release does not read values this one writes.
