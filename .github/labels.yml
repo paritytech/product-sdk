@@ -1,5 +1,5 @@
 # Every label in this repository, as data. labels.md explains the system; this
-# file is what scripts/sync-labels.py applies.
+# file is what .github/scripts/sync-labels.py applies.
 #
 # A pull request that changes this file gets a dry run listing what would be
 # created, renamed, recolored, merged and deleted. The push to main applies it.
@@ -189,9 +189,9 @@ retired:
   - name: "breaking-change"
     reason: "A ! in the pull request title says it"
   - name: "refactor"
-    reason: "The pull request title says it"
+    reason: "The pull request title says it, or the Task issue type"
   - name: "test"
-    reason: "The pull request title says it"
+    reason: "The pull request title says it, or the Task issue type"
   - name: "question"
     reason: "needs:info or needs:decision"
   - name: "duplicate"
