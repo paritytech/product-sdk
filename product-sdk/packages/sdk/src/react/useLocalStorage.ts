@@ -137,6 +137,7 @@ function useStoredValue<T>(
         // Updates shown, so a read that settles behind one changes nothing.
         let updates = 0;
         count.written = undefined;
+        count.missed = undefined;
         setLoading(true);
         setFailure(null);
         const readFailed = (e: unknown) => {
@@ -146,18 +147,29 @@ function useStoredValue<T>(
         };
         const update = (value: T | null, text: string | null) => {
             updates++;
-            setLoading(false);
-            // Our own write, shown already as the caller passed it.
+            count.missed = undefined;
             const written = count.written;
             count.written = undefined;
-            if (written && written.text === text) return;
-            setStored((current) => {
-                const same = current.missing
-                    ? value == null
-                    : value != null && format.text(current.value) === text;
-                return same ? current : { value, missing: value == null };
-            });
-            setFailure((current) => (current?.write === 0 ? null : current));
+            // Our own write shows already, as the caller passed it.
+            if (!written || written.text !== text) {
+                setStored((current) => {
+                    const same = current.missing
+                        ? value == null
+                        : value != null && format.text(current.value) === text;
+                    return same ? current : { value, missing: value == null };
+                });
+                setFailure((current) => (current?.write === 0 ? null : current));
+            }
+            // Last: where React doesn't batch, each of these renders on its own,
+            // and none may show the old value as loaded.
+            setLoading(false);
+        };
+        const updateFailed = (e: unknown) => {
+            updates++;
+            count.missed = undefined;
+            count.written = undefined;
+            readFailed(e);
+            setLoading(false);
         };
         const stop = app.localStorage.subscribe?.(key, (text) => {
             if (!mounted) return;
@@ -169,23 +181,23 @@ function useStoredValue<T>(
             try {
                 value = format.parse(text);
             } catch (e) {
-                updates++;
-                setLoading(false);
-                count.written = undefined;
-                readFailed(e);
+                updateFailed(e);
                 return;
             }
-            update(value, text);
+            // Not `text` itself, which may be spaced as `setJSON` never would.
+            update(value, text === null ? null : format.text(value));
         });
         count.readAgain = () => {
             const [called, shown] = [count.called, updates];
+            const current = () => mounted && count.called === called && updates === shown;
             format.read(app, key).then(
                 (value) => {
-                    if (!mounted || count.called !== called || updates !== shown) return;
-                    update(value, format.text(value));
+                    if (current()) update(value, format.text(value));
                 },
-                // What shows stays: it was read or written before.
-                () => {},
+                // What shows may be the previous wallet's.
+                (e: unknown) => {
+                    if (current()) updateFailed(e);
+                },
             );
         };
         format.read(app, key).then(
@@ -212,11 +224,15 @@ function useStoredValue<T>(
         async (newValue: T) => {
             const count = keyWrites(writes.current, key);
             const number = ++count.called;
-            if (count.pending++ === 0) count.missed = undefined;
+            count.pending++;
             const settled = () => {
                 if (--count.pending > 0 || !count.missed || !onKey()) return;
-                if (count.missed.text === count.written?.text) count.written = undefined;
-                else count.readAgain?.();
+                if (count.missed.text === count.written?.text) {
+                    count.missed = undefined;
+                    count.written = undefined;
+                } else {
+                    count.readAgain?.();
+                }
             };
             const onKey = () => currentKey.current === key;
             if (onKey()) setFailure(null);
@@ -266,7 +282,7 @@ interface KeyWrites {
     pending: number;
     /** What the last applied write stored, while it still shows. */
     written?: { text: string | null };
-    /** The last update that came while a write was pending. */
+    /** The last update that came while a write was pending, until a newer one or a read shows. */
     missed?: { text: string | null };
     readAgain?: () => void;
 }

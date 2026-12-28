@@ -112,8 +112,8 @@ export interface LocalStorageApi {
     /**
      * Calls `onValue` with the text under `key`, or `null` if there is none, then again after each
      * change. On a host that keeps storage per wallet (truapi 0.35 and later), a sign-in, sign-out
-     * or wallet switch counts as one. Returns a function that stops it. Absent on a store that
-     * cannot tell.
+     * or wallet switch counts as one. Returns a function that stops it. If the host ends the
+     * subscription, no more changes arrive. Absent on a store that cannot tell.
      */
     subscribe?(key: string, onValue: (value: string | null) => void): () => void;
 }

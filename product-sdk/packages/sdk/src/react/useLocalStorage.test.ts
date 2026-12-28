@@ -46,7 +46,12 @@ function watchedStore() {
         reads,
         writes,
         watched: () => [...watchers.keys()],
-        update: (text: string | null, key = "a") => act(async () => watchers.get(key)?.(text)),
+        update: (text: string | null, key = "a") =>
+            act(async () => {
+                // As a host message does, it arrives where this React root doesn't batch.
+                await Promise.resolve();
+                watchers.get(key)?.(text);
+            }),
     };
 }
 
@@ -348,9 +353,11 @@ describe("in a storage that can be subscribed to", () => {
         const { app, ...store } = watchedStore();
         let result!: ReturnType<typeof useLocalStorage<Item>>;
         const values: (Item | null)[] = [];
+        const loaded: (Item | null)[] = [];
         function Probe({ storageKey }: { storageKey: string }) {
             result = useLocalStorage<Item>(storageKey, fallback);
             if (values.at(-1) !== result[0]) values.push(result[0]);
+            if (!result[2].loading) loaded.push(result[0]);
             return null;
         }
         const tree = (storageKey: string) =>
@@ -366,6 +373,8 @@ describe("in a storage that can be subscribed to", () => {
             ...store,
             /** Each value shown, in turn. */
             values,
+            /** The value of each render that wasn't loading. */
+            loaded,
             shown: () => ({ value: result[0], ...result[2] }),
             setKey: (storageKey: string) => act(async () => mounted?.update(tree(storageKey))),
             write: (value: Item) => act(async () => void result[1](value).catch(() => {})),
@@ -466,6 +475,57 @@ describe("in a storage that can be subscribed to", () => {
         await hook.writes[2].resolve();
         await hook.reads[2].resolve({ n: 2 });
         expect(hook.shown().value).toEqual({ n: 3 });
+    });
+
+    test("never shows the old value as loaded when an update comes before the read", async () => {
+        const fallback = { n: 0 };
+        const hook = await mount(fallback);
+        await hook.update('{"n":2}');
+        expect(hook.loaded[0]).toEqual({ n: 2 });
+        const failing = await mount(fallback);
+        await failing.update("dark");
+        expect(failing.loaded[0]).toBe(fallback);
+    });
+
+    test("a missed wallet switch is read again after a later write fails too", async () => {
+        const hook = await mount();
+        await hook.reads[0].resolve({ n: 0 });
+        await hook.write({ n: 1 });
+        await hook.update('{"n":5}');
+        await hook.writes[0].resolve();
+        await hook.write({ n: 3 });
+        await hook.reads[1].resolve({ n: 5 });
+        await hook.writes[1].reject(new Error("write failed"));
+        await hook.reads[2].resolve({ n: 5 });
+        expect(hook.shown().value).toEqual({ n: 5 });
+        // Caught up, so the next write needs no read.
+        await hook.write({ n: 6 });
+        await hook.writes[2].resolve();
+        expect(hook.reads).toHaveLength(3);
+    });
+
+    test("a failed read after a missed wallet switch shows the default and the error", async () => {
+        const fallback = { n: 0 };
+        const failed = new Error("read failed");
+        const hook = await mount(fallback);
+        await hook.reads[0].resolve({ n: 7 });
+        await hook.write({ n: 1 });
+        await hook.update('{"n":5}');
+        await hook.writes[0].resolve();
+        await hook.reads[1].reject(failed);
+        expect(hook.shown()).toEqual({ value: fallback, loading: false, error: failed });
+        await hook.write({ n: 2 });
+        await hook.writes[1].resolve();
+        expect(hook.reads).toHaveLength(2);
+        expect(hook.shown()).toEqual({ value: { n: 2 }, ...settled });
+    });
+
+    test("an update spaced differently keeps the same object", async () => {
+        const hook = await mount();
+        const stored = { n: 1 };
+        await hook.reads[0].resolve(stored);
+        await hook.update('{ "n": 1 }');
+        expect(hook.shown().value).toBe(stored);
     });
 
     test("an update that isn't JSON sets the error, and the next one clears it", async () => {
