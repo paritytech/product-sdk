@@ -155,6 +155,9 @@ export function createFileProductStorage(storageDir: string): ProductStorage {
         );
         if (owner === undefined || !parsed.rest.startsWith(`${owner}:`)) return undefined;
         const local = parsed.rest.slice(owner.length + 1);
+        // `keys` lists this one, so the core moves it. Were it read here, the core
+        // would take it for a scoped value already there, and only clear the old.
+        if (local === "") return undefined;
         return ownerPrefix(UNSCOPED_KEY_FORMAT, parsed.productId) + local;
     };
 

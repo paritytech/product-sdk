@@ -535,6 +535,8 @@ if (import.meta.vitest) {
             const owned = join(storageDir, "product", `owner-${hash(prefix)}`);
             await mkdir(owned, { recursive: true });
             await writeFile(join(owned, `item-${hash(`${prefix}theme`)}.bin`), "dark");
+            // The one old key the core is told of, so it moves this value itself.
+            await writeFile(join(owned, `item-${hash(prefix)}.bin`), "root");
 
             const run = async <T>(use: (client: TrUApiClient) => Promise<T>) => {
                 const adapter = await createTerminalAdapter({
@@ -558,8 +560,11 @@ if (import.meta.vitest) {
                     )._unsafeUnwrap();
                     return old;
                 });
-                const second = await run((client) => read(client, "theme"));
-                expect([first, second]).toEqual(["0x6461726b", "0x01"]);
+                const second = await run(async (client) => [
+                    await read(client, "theme"),
+                    await read(client, ""),
+                ]);
+                expect([first, ...second]).toEqual(["0x6461726b", "0x01", "0x726f6f74"]);
             } finally {
                 await rm(storageDir, { recursive: true, force: true });
             }
