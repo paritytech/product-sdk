@@ -395,6 +395,7 @@ export async function createTerminalAdapter(
 
 if (import.meta.vitest) {
     const { describe, test, expect } = import.meta.vitest;
+    const { createHash } = await import("node:crypto");
     const { mkdtemp, readdir, rm, writeFile } = await import("node:fs/promises");
     const { tmpdir } = await import("node:os");
     const { TerminalNetworks } = await import("./networks.js");
@@ -524,6 +525,46 @@ if (import.meta.vitest) {
     });
 
     describe("createTerminalAdapter", () => {
+        // Runs the core's own keys and move through the file storage.
+        test("a product reads what a terminal before truapi 0.35 stored, and keeps it after a restart", async () => {
+            const storageDir = await mkdtemp(join(tmpdir(), "terminal-adapter-"));
+            const appId = "terminal-test.paseo";
+            const prefix = `truapi:product-storage:v1:${appId.length}:${appId}:`;
+            const hash = (key: string) =>
+                createHash("sha256").update(key).digest("hex").slice(0, 32);
+            const owned = join(storageDir, "product", `owner-${hash(prefix)}`);
+            await mkdir(owned, { recursive: true });
+            await writeFile(join(owned, `item-${hash(`${prefix}theme`)}.bin`), "dark");
+
+            const run = async <T>(use: (client: TrUApiClient) => Promise<T>) => {
+                const adapter = await createTerminalAdapter({
+                    appId,
+                    network: offline,
+                    storageDir,
+                });
+                try {
+                    return await use(await adapter.client());
+                } finally {
+                    await adapter.destroy();
+                }
+            };
+            const read = async (client: TrUApiClient, key: string) =>
+                (await client.localStorage.read({ key }))._unsafeUnwrap().value;
+            try {
+                const first = await run(async (client) => {
+                    const old = await read(client, "theme");
+                    (
+                        await client.localStorage.write({ key: "theme", value: "0x01" })
+                    )._unsafeUnwrap();
+                    return old;
+                });
+                const second = await run((client) => read(client, "theme"));
+                expect([first, second]).toEqual(["0x6461726b", "0x01"]);
+            } finally {
+                await rm(storageDir, { recursive: true, force: true });
+            }
+        }, 30_000);
+
         // Offline, the core shows the pairing link, then fails pairing when it
         // cannot reach the statement store, naming the endpoint.
         test("starts without a session, shows a pairing link, keeps the device identity and reports an unreachable chain", async () => {
