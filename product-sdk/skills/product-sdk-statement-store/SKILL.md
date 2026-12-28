@@ -83,7 +83,7 @@ await client.connect({ mode: "local", signer: { publicKey, sign } });
 
 ### Publish
 
-Returns a `Result<void, StatementStoreError>` — `ok` on accept, `err` carrying the reason (`StatementConnectionError`, `StatementDataTooLargeError`, or `StatementSubmitError`).
+Returns a `Result<void, StatementStoreError>` — `ok` on accept, `err` carrying the reason (`StatementConnectionError`, `StatementDataTooLargeError`, or `StatementSubmitError`). On a light-client host, `ok` means the statement was handed to the network, and a store can still drop it.
 
 ```ts
 const result = await client.publish<MyData>(data, {

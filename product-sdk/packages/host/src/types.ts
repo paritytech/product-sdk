@@ -39,6 +39,9 @@ export type Topic = HexString;
  * {@link getHostLocalStorage} adapts that into this richer surface. `readString`
  * resolves to `""` for a missing key and `readJSON`/`readBytes` to
  * `null`/`undefined`.
+ *
+ * The host keeps separate values for each wallet and for the signed-out state,
+ * so a sign-in, sign-out or wallet switch changes what a key reads.
  */
 export interface HostLocalStorage {
     /** Read a UTF-8 string value; `""` when the key is absent. */

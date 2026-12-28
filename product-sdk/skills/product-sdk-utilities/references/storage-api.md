@@ -29,6 +29,8 @@ interface LocalKvStore {
 
 Every method rejects with the host's error when the host call fails. `get` and `getJSON` resolve to `null` only for a missing key, so a failed read is never mistaken for one. `getJSON` also rejects when the stored value isn't valid JSON.
 
+The host keeps separate values for each wallet and for the signed-out state (hosts on truapi 0.35 and later). A sign-in, sign-out or wallet switch changes what a key returns, so read values again after one.
+
 ## LocalKvStoreOptions
 
 ```ts
