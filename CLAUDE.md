@@ -48,6 +48,7 @@ Every PR that changes a published artifact needs a changeset. See [`product-sdk/
 - **Catching a branch up to `main`**: prefer `git pull origin main` over `git rebase main`. Rebase forces a force-push that desyncs anyone else who has the branch checked out, which is a real coordination cost on a shared repo.
 - **CI is authoritative.** Some tests fail on darwin due to ESM-resolution quirks in transitive deps that don't reproduce on Linux. If CI is green and a local test fails, treat it as an environmental issue, not a blocker.
 - **Run `pnpm check` before pushing.** Only run `pnpm format` if `pnpm check` actually flags something — don't preemptively reformat after an unrelated change.
+- **Labels are code.** Never create, rename or delete one with `gh label` or the web UI: edit [`.github/labels.yml`](./.github/labels.yml), and merging the PR applies it. When filing an issue, set its type (Bug, Feature, Task) and add an `area:` label. [`.github/labels.md`](./.github/labels.md) says what each label means.
 - **Don't commit without being asked** — same default as Claude Code's general rule.
 
 ## Codebase gotchas
@@ -76,6 +77,7 @@ Every PR that changes a published artifact needs a changeset. See [`product-sdk/
 | Release pipeline | `.github/workflows/product-sdk-version-packages.yml`, `.github/workflows/product-sdk-release.yml`, `product-sdk/RELEASES.md#how-a-release-goes-out` |
 | GitHub release notes | `.github/workflows/product-sdk-github-release.yml`, `.github/scripts/product-sdk-release-notes.mjs`, `product-sdk/RELEASES.md#the-github-release` |
 | Dev cuts and the release gate | `.github/workflows/product-sdk-dev-publish.yml`, `.github/workflows/product-sdk-prerelease.yml`, `.github/workflows/product-sdk-pr-gate.yml`, `.github/workflows/product-sdk-release-gate.yml`, `product-sdk/RELEASES.md#dev-cuts-of-a-pr`, `product-sdk/RELEASES.md#release-gate-on-a-pr` |
+| Labels on issues and PRs | `.github/labels.yml`, `.github/labels.md`, `.github/scripts/sync-labels.mjs`, `.github/workflows/sync-labels.yml` |
 | Descriptor drift refresh PRs | `.github/workflows/product-sdk-descriptors-drift.yml`, `.github/scripts/descriptors-probe.sh`, `.github/scripts/descriptors-refresh.sh`, `.github/scripts/descriptors-open-pr.sh`, `product-sdk/packages/descriptors/README.md` |
 
 ## Don't touch without good reason

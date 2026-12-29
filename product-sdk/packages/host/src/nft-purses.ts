@@ -81,7 +81,8 @@ export type FinishedNftPurseStatus = Extract<NftPurseStatus, { tag: "Cleared" | 
 
 /**
  * Returns true when an operation is finished. `Cleared` means every NFT moved
- * in a finalized block. `Incomplete` means some moves failed.
+ * in a finalized block. `Incomplete` means some moves failed, and its `failed`
+ * items say why: `MovedByOtherParty` is the other side of a cheque taking the NFT.
  */
 export function isNftPurseOperationFinished(
     status: NftPurseStatus,
@@ -467,7 +468,10 @@ if (import.meta.vitest) {
             { tag: "InProgress" },
             { tag: "Clearing", value: { cleared: [] } },
             { tag: "Cleared", value: { cleared: [], reference } },
-            { tag: "Incomplete", value: { cleared: [], failed: [itemKey], reference } },
+            {
+                tag: "Incomplete",
+                value: { cleared: [], failed: [{ key: itemKey, reason: "TimedOut" }], reference },
+            },
         ];
         expect(statuses.map(isNftPurseOperationFinished)).toEqual([false, false, true, true]);
     });
