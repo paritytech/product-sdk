@@ -28,11 +28,11 @@ const WRITE_PAUSE_MS = 1000;
 const RATE_LIMIT_RETRIES = 5;
 
 /**
- * Reads the part of YAML that labels.yml uses, so the script needs no
- * dependency: top-level lists of flat entries, whose values are bare words,
+ * Reads the part of YAML that labels.yml and areas.yml use, so the scripts need
+ * no dependency: top-level lists of flat entries, whose values are bare words,
  * double-quoted strings or `[a, b]` lists. Any other line is an error.
  */
-export function parse(text) {
+export function parse(text, file = "labels.yml") {
     const data = {};
     let section;
     let entry;
@@ -41,16 +41,16 @@ export function parse(text) {
         if (/^\s*(#.*)?$/.test(line)) continue;
         const heading = line.match(/^(\w+):$/);
         const field = line.match(
-            /^( {2}- | {4})(\w+): ("(?:[^"\\]|\\.)*"|\[[\w ,.:-]*\]|\w[\w ,.-]*)$/,
+            /^( {2}- | {4})(\w+): ("(?:[^"\\]|\\.)*"|\[[\w ,.:/*-]*\]|\w[\w ,.-]*)$/,
         );
         if (heading) {
-            if (heading[1] in data) throw new Error(`labels.yml:${index + 1}: ${heading[1]} is set twice`);
+            if (heading[1] in data) throw new Error(`${file}:${index + 1}: ${heading[1]} is set twice`);
             section = data[heading[1]] = [];
             entry = undefined;
         } else if (field && section && (field[1] === "  - " || entry)) {
             if (field[1] === "  - ") section.push((entry = {}));
             const [, , key, raw] = field;
-            if (key in entry) throw new Error(`labels.yml:${index + 1}: ${key} is set twice`);
+            if (key in entry) throw new Error(`${file}:${index + 1}: ${key} is set twice`);
             entry[key] = raw.startsWith("[")
                 ? raw
                       .slice(1, -1)
@@ -59,7 +59,7 @@ export function parse(text) {
                       .filter(Boolean)
                 : scalar(raw.trim());
         } else {
-            throw new Error(`labels.yml:${index + 1}: can't read "${line}"`);
+            throw new Error(`${file}:${index + 1}: can't read "${line}"`);
         }
     }
     return data;
@@ -173,7 +173,20 @@ export async function apply(step, api) {
     }
 }
 
-function githubApi(repo) {
+/** The repository to work on, as OWNER/NAME. */
+export function repository(flag) {
+    const repo = flag ?? process.env.GITHUB_REPOSITORY ?? "paritytech/product-sdk";
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error(`--repo must be OWNER/NAME, got "${repo}"`);
+    return repo;
+}
+
+/** The value of a `--pr` flag. */
+export function prNumber(flag) {
+    if (!/^[1-9]\d*$/.test(flag ?? "")) throw new Error(`--pr must be a PR number, got "${flag}"`);
+    return Number(flag);
+}
+
+export function githubApi(repo) {
     const gh = (args, input) =>
         execFileSync("gh", ["api", ...args], {
             encoding: "utf8",
@@ -183,6 +196,8 @@ function githubApi(repo) {
         });
     return {
         list: async (path) => JSON.parse(gh(["--paginate", "--slurp", `repos/${repo}/${path}`])).flat(),
+        graphql: async (query, variables) =>
+            JSON.parse(gh(["graphql", "--input", "-"], JSON.stringify({ query, variables }))).data,
         write: async (method, path, body) => {
             const args = ["-X", method, `repos/${repo}/${path}`];
             if (body) args.push("--input", "-");
@@ -207,8 +222,7 @@ async function main(args) {
         args,
         options: { apply: { type: "boolean", default: false }, repo: { type: "string" } },
     });
-    const repo = values.repo ?? process.env.GITHUB_REPOSITORY ?? "paritytech/product-sdk";
-    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error(`--repo must be OWNER/NAME, got "${repo}"`);
+    const repo = repository(values.repo);
 
     const data = parse(readFileSync(CONFIG, "utf8"));
     const errors = validate(data);

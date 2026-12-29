@@ -1,0 +1,43 @@
+name: Issue areas
+
+# When a pull request merges, labels the issues it closes with the areas it
+# changed, from .github/areas.yml. Only closing references count, such as
+# `Closes #12`, so an issue that is only mentioned gets nothing.
+#
+# A pull request from a fork gets a read-only token, so it is skipped.
+
+on:
+    pull_request:
+        branches: [main]
+        types: [closed]
+
+permissions: {}
+
+jobs:
+    areas:
+        name: Label the closed issues
+        if: >-
+            github.event.pull_request.merged &&
+            github.event.pull_request.head.repo.full_name == github.repository
+        runs-on: parity-default
+        timeout-minutes: 5
+        permissions:
+            contents: read
+            issues: write
+            pull-requests: read
+        steps:
+            - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+              with:
+                  ref: ${{ github.event.pull_request.merge_commit_sha }}
+                  persist-credentials: false
+                  sparse-checkout: .github
+
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+              with:
+                  node-version: "22"
+
+            - name: Add the areas
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  PR_NUMBER: ${{ github.event.pull_request.number }}
+              run: node .github/scripts/issue-areas.mjs --pr "$PR_NUMBER" --apply

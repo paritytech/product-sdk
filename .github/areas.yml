@@ -1,0 +1,45 @@
+# Which area each part of the repo belongs to. When a pull request merges,
+# issue-areas.yml labels the issues it closes with the areas it changed.
+# Every folder in product-sdk/packages needs an area here, and CI checks it.
+#
+# packages  Folders in product-sdk/packages.
+# paths     Paths from the repo root. One ending in / covers everything under
+#           it, and * matches within one path segment.
+#
+# The format is the one labels.yml describes.
+
+areas:
+  - name: "area:host"
+    packages: [host]
+  - name: "area:signing"
+    packages: [signer, tx, keys, crypto, address]
+  - name: "area:chain"
+    packages: [chain-client, descriptors]
+  - name: "area:contracts"
+    packages: [contracts]
+  - name: "area:statement-store"
+    packages: [statement-store]
+  - name: "area:storage"
+    packages: [cloud-storage, local-storage]
+  - name: "area:individuality"
+    packages: [individuality, reputation]
+  - name: "area:nfts"
+    packages: [nfts]
+  - name: "area:payments"
+    packages: [cash-conversion, merchant]
+  - name: "area:terminal"
+    packages: [terminal, auth]
+  - name: "area:cards"
+    packages: [renderer, react-renderer]
+
+# Most features also touch the umbrella, an example and a skill, so these apply
+# only when nothing above does.
+fallback:
+  - name: "area:sdk"
+    packages: [sdk, errors, result, logger, utils]
+  - name: "area:e2e"
+    paths: [product-sdk/examples/, product-sdk/e2e-support/]
+  - name: "area:docs"
+    paths: [docs/, product-sdk/skills/, *.md, product-sdk/*.md]
+  - name: "area:ci"
+    paths: [.github/]

@@ -8,7 +8,9 @@ on:
     pull_request:
         paths:
             - ".github/labels.yml"
+            - ".github/areas.yml"
             - ".github/scripts/sync-labels.mjs"
+            - ".github/scripts/issue-areas.mjs"
             - ".github/workflows/sync-labels.yml"
     push:
         branches: [main]
@@ -56,6 +58,9 @@ jobs:
               env:
                   GH_TOKEN: ${{ github.token }}
               run: node .github/scripts/sync-labels.mjs
+
+            - name: Check areas.yml
+              run: node .github/scripts/issue-areas.mjs --check
 
     apply:
         name: Apply label changes

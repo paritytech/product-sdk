@@ -21,7 +21,8 @@
 # deleted. Only the names under `retired` are deleted.
 
 labels:
-  # area: which part of the SDK an issue is about.
+  # area: which part of the SDK an issue is about. issue-areas.yml adds the ones
+  # areas.yml gives a merged pull request to the issues it closes.
   - name: "area:host"
     color: "1d76db"
     description: "The host package: transport, permissions, preimages, purses, truapi"
@@ -123,6 +124,60 @@ labels:
     target: both
     addedBy: humans
 
+  # status: who acts next on the pull request. pr-triage.yml sets all but blocked.
+  - name: "status:waiting-on-review"
+    color: "fbca04"
+    description: "Ready for a reviewer"
+    target: prs
+    addedBy: pr-triage
+  - name: "status:waiting-on-author"
+    color: "fef2c0"
+    description: "The author has changes to make before the next review"
+    target: prs
+    addedBy: pr-triage
+  - name: "status:ready-to-merge"
+    color: "0e8a16"
+    description: "Approved, so it can merge once its checks pass"
+    target: prs
+    addedBy: pr-triage
+  - name: "status:blocked"
+    color: "b60205"
+    description: "Can't move until something else lands; say what in a comment"
+    target: prs
+    addedBy: humans
+
+  # size: how much there is to review. pr-triage.yml sets it.
+  - name: "size:XS"
+    color: "ededed"
+    description: "Fewer than 50 lines to review"
+    target: prs
+    addedBy: pr-triage
+  - name: "size:S"
+    color: "d4d4d4"
+    description: "50 to 199 lines to review"
+    target: prs
+    addedBy: pr-triage
+  - name: "size:M"
+    color: "bdbdbd"
+    description: "200 to 499 lines to review"
+    target: prs
+    addedBy: pr-triage
+  - name: "size:L"
+    color: "9e9e9e"
+    description: "500 to 999 lines to review"
+    target: prs
+    addedBy: pr-triage
+  - name: "size:XL"
+    color: "757575"
+    description: "1000 to 1999 lines to review; consider splitting it"
+    target: prs
+    addedBy: pr-triage
+  - name: "size:XXL"
+    color: "424242"
+    description: "2000 lines or more to review; split it, or say in the description why it can't be"
+    target: prs
+    addedBy: pr-triage
+
   # ci: starts a run on the pull request. product-sdk-pr-gate.yml and
   # product-sdk-dev-publish.yml match these names.
   - name: "ci:release-gate"
@@ -165,9 +220,9 @@ labels:
   # Automation matches these by name, so they stay outside the families.
   - name: "dependencies"
     color: "0366d6"
-    description: "Updates a dependency"
+    description: "Updates a dependency or the chain descriptors"
     target: prs
-    addedBy: dependabot
+    addedBy: dependabot, truapi-bump, descriptors-drift
   # trinity-user-agents opens these issues and finds the ones to close by this name.
   - name: "truapi-release"
     color: "e6007a"
