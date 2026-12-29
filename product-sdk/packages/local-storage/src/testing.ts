@@ -57,6 +57,7 @@ export function createFakeHostLocalStorage(
     options?: CreateFakeHostLocalStorageOptions,
 ): FakeHostLocalStorage {
     const store = new Map<string, Uint8Array>();
+    const watchers = new Map<string, Set<(value: Uint8Array | undefined) => void>>();
     const calls: HostLocalStorageCall[] = [];
 
     if (options?.seed) {
@@ -69,10 +70,21 @@ export function createFakeHostLocalStorage(
         calls.push(value === undefined ? { method, key } : { method, key, value });
     };
 
+    // As the host does, tells nobody of a write that leaves the bytes as they were.
+    const put = (key: string, value: Uint8Array | undefined) => {
+        const old = store.get(key);
+        if (value) store.set(key, value);
+        else store.delete(key);
+        if (old?.length === value?.length && (old?.every((b, i) => b === value?.[i]) ?? true)) {
+            return;
+        }
+        for (const onValue of watchers.get(key) ?? []) onValue(value);
+    };
+
     return {
         calls,
         reset() {
-            store.clear();
+            for (const key of [...store.keys()]) put(key, undefined);
             calls.length = 0;
         },
         async readString(key) {
@@ -82,7 +94,7 @@ export function createFakeHostLocalStorage(
         },
         async writeString(key, value) {
             record("writeString", key, value);
-            store.set(key, encoder.encode(value));
+            put(key, encoder.encode(value));
         },
         async readJSON(key) {
             record("readJSON", key);
@@ -92,7 +104,7 @@ export function createFakeHostLocalStorage(
         },
         async writeJSON(key, value) {
             record("writeJSON", key, value);
-            store.set(key, encoder.encode(JSON.stringify(value)));
+            put(key, encoder.encode(JSON.stringify(value)));
         },
         async readBytes(key) {
             record("readBytes", key);
@@ -100,22 +112,37 @@ export function createFakeHostLocalStorage(
         },
         async writeBytes(key, value) {
             record("writeBytes", key, value);
-            store.set(key, value);
+            put(key, value);
         },
         async clear(key) {
             record("clear", key);
-            store.delete(key);
+            put(key, undefined);
+        },
+        subscribe(key, onValue) {
+            record("subscribe", key);
+            let stopped = false;
+            // Like the host's, the current value arrives after `subscribe` returns.
+            queueMicrotask(() => {
+                if (stopped) return;
+                onValue(store.get(key));
+                const keyWatchers = watchers.get(key) ?? new Set();
+                watchers.set(key, keyWatchers.add(onValue));
+            });
+            return {
+                unsubscribe() {
+                    stopped = true;
+                    watchers.get(key)?.delete(onValue);
+                },
+                onInterrupt: () => () => {},
+            };
         },
     } satisfies FakeHostLocalStorage;
 }
 
 if (import.meta.vitest) {
     // Round-trip guard: drive the fake through the *real* createLocalKvStore.
-    const { describe, test, expect, beforeEach } = import.meta.vitest;
+    const { describe, test, expect } = import.meta.vitest;
     const { createLocalKvStore } = await import("./kv-store.js");
-    const { configure } = await import("@parity/product-sdk-logger");
-
-    beforeEach(() => configure({ handler: () => {} }));
 
     describe("createFakeHostLocalStorage", () => {
         test("round-trips string and JSON values through the real store", async () => {
@@ -129,6 +156,14 @@ if (import.meta.vitest) {
             expect(await kv.get("theme")).toBe("dark");
             expect(await kv.getJSON("prefs")).toEqual({ compact: true });
             expect(await kv.get("missing")).toBeNull();
+        });
+
+        test("getJSON rejects on a stored value that isn't valid JSON", async () => {
+            const kv = await createLocalKvStore({
+                hostLocalStorage: createFakeHostLocalStorage({ seed: { theme: "dark" } }),
+            });
+            expect(await kv.get("theme")).toBe("dark");
+            await expect(kv.getJSON("theme")).rejects.toThrow(SyntaxError);
         });
 
         test("reports missing keys the way the host does", async () => {

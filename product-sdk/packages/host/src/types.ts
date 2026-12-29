@@ -39,6 +39,9 @@ export type Topic = HexString;
  * {@link getHostLocalStorage} adapts that into this richer surface. `readString`
  * resolves to `""` for a missing key and `readJSON`/`readBytes` to
  * `null`/`undefined`.
+ *
+ * The host keeps separate values for each wallet and for the signed-out state,
+ * so a sign-in, sign-out or wallet switch changes what a key reads.
  */
 export interface HostLocalStorage {
     /** Read a UTF-8 string value; `""` when the key is absent. */
@@ -55,6 +58,13 @@ export interface HostLocalStorage {
     writeBytes(key: string, value: Uint8Array): Promise<void>;
     /** Remove a key. */
     clear(key: string): Promise<void>;
+    /**
+     * Call `onValue` with the key's raw bytes, `undefined` when it is absent, then
+     * again after each change. On a host that keeps storage per wallet
+     * (truapi 0.35 and later), a sign-in, sign-out or wallet switch counts as one.
+     * Absent on a storage that cannot tell.
+     */
+    subscribe?(key: string, onValue: (value: Uint8Array | undefined) => void): HostSubscription;
 }
 
 /**

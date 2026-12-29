@@ -118,6 +118,7 @@ configure({ level: "debug", namespaces: ["my-feature"] });
 ### Storage
 
 - **Calling `createLocalKvStore` synchronously** - It returns a Promise, always `await`
+- **Treating a rejection as rare** - Every store method rejects when the host call fails. Catch it where a failed write or read matters; `null` from `get`/`getJSON` only means the key is missing
 
 ### Logger
 

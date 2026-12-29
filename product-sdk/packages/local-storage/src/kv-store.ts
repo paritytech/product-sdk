@@ -2,66 +2,53 @@
 // SPDX-License-Identifier: Apache-2.0
 import { getHostLocalStorage } from "@parity/product-sdk-host";
 import type { HostLocalStorage } from "@parity/product-sdk-host";
-import { createLogger } from "@parity/product-sdk-logger";
 
 import type { LocalKvStore, LocalKvStoreOptions } from "./types.js";
-
-const log = createLogger("storage");
 
 function prefixer(prefix?: string): (key: string) => string {
     return prefix ? (key) => `${prefix}:${key}` : (key) => key;
 }
 
+// A failed host call rejects with the host's error. Only a missing key reads as
+// null, so a caller can tell it apart from a read that failed.
 function createHostBackend(
     hostLocalStorage: HostLocalStorage,
     applyPrefix: (key: string) => string,
 ): LocalKvStore {
-    return {
+    const store: LocalKvStore = {
         async get(key) {
-            try {
-                const value = await hostLocalStorage.readString(applyPrefix(key));
-                // product-sdk decodes missing keys as "" — normalize to null
-                return value || null;
-            } catch (e) {
-                log.warn("Host readString failed", { key, error: e });
-                return null;
-            }
+            const value = await hostLocalStorage.readString(applyPrefix(key));
+            // The host decodes a missing key as "".
+            return value || null;
         },
 
         async set(key, value) {
-            try {
-                await hostLocalStorage.writeString(applyPrefix(key), value);
-            } catch (e) {
-                log.warn("Host writeString failed", { key, error: e });
-            }
+            await hostLocalStorage.writeString(applyPrefix(key), value);
         },
 
         async remove(key) {
-            try {
-                await hostLocalStorage.clear(applyPrefix(key));
-            } catch (e) {
-                log.warn("Host clear failed", { key, error: e });
-            }
+            await hostLocalStorage.clear(applyPrefix(key));
         },
 
         async getJSON<T>(key: string): Promise<T | null> {
-            try {
-                const value = await hostLocalStorage.readJSON(applyPrefix(key));
-                return (value ?? null) as T | null;
-            } catch (e) {
-                log.warn("Host readJSON failed", { key, error: e });
-                return null;
-            }
+            const value = await hostLocalStorage.readJSON(applyPrefix(key));
+            return (value ?? null) as T | null;
         },
 
         async setJSON(key, value) {
-            try {
-                await hostLocalStorage.writeJSON(applyPrefix(key), value);
-            } catch (e) {
-                log.warn("Host writeJSON failed", { key, error: e });
-            }
+            await hostLocalStorage.writeJSON(applyPrefix(key), value);
         },
     };
+    if (hostLocalStorage.subscribe) {
+        store.subscribe = (key, onValue) => {
+            const subscription = hostLocalStorage.subscribe?.(applyPrefix(key), (bytes) =>
+                // As `get` does, an empty string reads as a missing key.
+                onValue((bytes && new TextDecoder().decode(bytes)) || null),
+            );
+            return () => subscription?.unsubscribe();
+        };
+    }
+    return store;
 }
 
 /**
@@ -92,11 +79,8 @@ export async function createLocalKvStore(options?: LocalKvStoreOptions): Promise
 }
 
 if (import.meta.vitest) {
-    const { test, expect, describe, beforeEach, vi } = import.meta.vitest;
-    const { configure } = await import("@parity/product-sdk-logger");
-
-    // Silence logger during tests
-    beforeEach(() => configure({ handler: () => {} }));
+    const { test, expect, describe, vi } = import.meta.vitest;
+    const { createFakeHostLocalStorage } = await import("./testing.js");
 
     function mockHostStorage(): HostLocalStorage & { data: Map<string, unknown> } {
         const data = new Map<string, unknown>();
@@ -145,22 +129,22 @@ if (import.meta.vitest) {
             expect(await kv.getJSON("obj")).toEqual({ x: 42 });
         });
 
-        test("get returns null when host throws", async () => {
+        test("get rejects with the host error when the read fails", async () => {
             const host = mockHostStorage();
             host.readString = async () => {
                 throw new Error("host error");
             };
             const kv = createHostBackend(host, (k) => k);
-            expect(await kv.get("key")).toBeNull();
+            await expect(kv.get("key")).rejects.toThrow("host error");
         });
 
-        test("getJSON returns null when host throws", async () => {
+        test("getJSON rejects with the host error when the read fails", async () => {
             const host = mockHostStorage();
             host.readJSON = async () => {
                 throw new Error("host error");
             };
             const kv = createHostBackend(host, (k) => k);
-            expect(await kv.getJSON("key")).toBeNull();
+            await expect(kv.getJSON("key")).rejects.toThrow("host error");
         });
 
         test("prefix applied to host keys", async () => {
@@ -168,6 +152,22 @@ if (import.meta.vitest) {
             const kv = createHostBackend(host, prefixer("app"));
             await kv.set("key", "val");
             expect(host.data.get("app:key")).toBe("val");
+        });
+
+        test("subscribe passes the prefixed key's text on, and a store without it has none", async () => {
+            const host = createFakeHostLocalStorage({ seed: { "app:key": "a" } });
+            const values: (string | null)[] = [];
+            const kv = createHostBackend(host, prefixer("app"));
+            const stop = kv.subscribe?.("key", (value) => values.push(value));
+            await Promise.resolve();
+            await kv.set("key", "b");
+            await kv.set("key", "");
+            await kv.set("key", "c");
+            await kv.remove("key");
+            stop?.();
+            await kv.set("key", "d");
+            expect(values).toEqual(["a", "b", null, "c", null]);
+            expect(createHostBackend(mockHostStorage(), prefixer()).subscribe).toBeUndefined();
         });
 
         test("get returns null for missing key (empty string from host)", async () => {
@@ -183,31 +183,31 @@ if (import.meta.vitest) {
             expect(await kv.getJSON("missing")).toBeNull();
         });
 
-        test("set silently catches host write errors", async () => {
+        test("set rejects with the host error when the write fails", async () => {
             const host = mockHostStorage();
             host.writeString = async () => {
                 throw new Error("quota");
             };
             const kv = createHostBackend(host, (k) => k);
-            await expect(kv.set("key", "val")).resolves.toBeUndefined();
+            await expect(kv.set("key", "val")).rejects.toThrow("quota");
         });
 
-        test("setJSON silently catches host write errors", async () => {
+        test("setJSON rejects with the host error when the write fails", async () => {
             const host = mockHostStorage();
             host.writeJSON = async () => {
                 throw new Error("quota");
             };
             const kv = createHostBackend(host, (k) => k);
-            await expect(kv.setJSON("key", { a: 1 })).resolves.toBeUndefined();
+            await expect(kv.setJSON("key", { a: 1 })).rejects.toThrow("quota");
         });
 
-        test("remove silently catches host clear errors", async () => {
+        test("remove rejects with the host error when the clear fails", async () => {
             const host = mockHostStorage();
             host.clear = async () => {
                 throw new Error("fail");
             };
             const kv = createHostBackend(host, (k) => k);
-            await expect(kv.remove("key")).resolves.toBeUndefined();
+            await expect(kv.remove("key")).rejects.toThrow("fail");
         });
     });
 

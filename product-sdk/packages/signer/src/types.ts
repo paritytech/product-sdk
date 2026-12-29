@@ -105,13 +105,15 @@ export interface SignerManagerOptions {
     /**
      * Callback fired exactly when the manager transitions to `connected`
      * with a selected account — not on subsequent state mutations while
-     * still connected. Fires again after auto-reconnect, so a fresh host
-     * session re-runs the callback.
+     * still connected. Fires again after auto-reconnect, and when the host
+     * signs in a user or switches to another one, so a fresh host session
+     * re-runs the callback. After a switch, `account.name` can be `null` and
+     * follow in a later state update.
      *
      * Common use: request product resource allocations once per session.
      * The `ctx` exposes a pre-bound `requestResourceAllocation` helper
-     * plus an `AbortSignal` that fires if the user disconnects or
-     * destroys the manager mid-flight.
+     * plus an `AbortSignal` that fires if the manager disconnects or is
+     * destroyed, or the user signs out or is switched, mid-flight.
      *
      * `requestResourceAllocation` throws on failure (it adapts the
      * `Result`-returning `@parity/product-sdk-host` export of the same name,
@@ -144,9 +146,10 @@ export interface SignerManagerOptions {
 /** Context passed to the `onConnect` callback. */
 export interface ConnectContext {
     /**
-     * Aborted when the manager disconnects or is destroyed while the
-     * callback is still running. Pass through to `fetch` / cancellation
-     * primitives so mid-flight work stops promptly.
+     * Aborted when the manager disconnects or is destroyed, or the host signs
+     * the user out or switches to another one, while the callback is still
+     * running. Pass through to `fetch` / cancellation primitives so mid-flight
+     * work stops promptly.
      */
     signal: AbortSignal;
     /**

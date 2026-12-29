@@ -312,7 +312,7 @@ export function createFakeTruApiClient(options?: CreateFakeTruApiClientOptions):
                 okAsync({ proof: { tag: "Sr25519", value: { signature, signer: publicKey } } }),
             createProofAuthorized: () =>
                 okAsync({ proof: { tag: "Sr25519", value: { signature, signer: publicKey } } }),
-            submit: () => okAsync(undefined),
+            submit: () => okAsync("Stored"),
         },
         // `info` is not modeled; it still throws.
         system: notModeled("system", {

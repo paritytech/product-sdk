@@ -63,7 +63,7 @@ jobs:
                     echo "ref=refs/pull/$INPUT_PR/merge" >> "$GITHUB_OUTPUT"
                     exit 0
                   fi
-                  if [ "$ACTION" = labeled ] && [ "$LABEL" != release-gate ]; then
+                  if [ "$ACTION" = labeled ] && [ "$LABEL" != ci:release-gate ]; then
                     exit 0
                   fi
                   # The Version Packages PR is gated on its own commit, the one

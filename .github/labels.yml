@@ -1,0 +1,217 @@
+# Every label in this repository, as data. labels.md explains the system; this
+# file is what .github/scripts/sync-labels.mjs applies.
+#
+# A pull request that changes this file gets a dry run listing what would be
+# created, renamed, recolored, merged and deleted. The push to main applies it.
+#
+# Fields:
+#   name         The label as it appears on GitHub, as family:value.
+#   color        Six hex digits, no leading #.
+#   description  Shown in the label picker, at most 100 characters.
+#   target       prs, issues or both: where the label belongs.
+#   addedBy      humans, or the automation that applies it.
+#   previously   Labels this one replaces. The first that exists is renamed in
+#                place, so everything carrying it keeps it. Any other is merged:
+#                its issues and pull requests get this label, then it is deleted.
+#
+# Write values as below: the script reads only plain words, double-quoted strings
+# and [a, b] lists, and fails on anything else.
+#
+# A label that exists on GitHub and appears nowhere here is reported, not
+# deleted. Only the names under `retired` are deleted.
+
+labels:
+  # area: which part of the SDK an issue is about.
+  - name: "area:host"
+    color: "1d76db"
+    description: "The host package: transport, permissions, preimages, purses, truapi"
+    target: issues
+    addedBy: humans
+  - name: "area:signing"
+    color: "1d76db"
+    description: "signer, tx, keys, crypto and address"
+    target: issues
+    addedBy: humans
+  - name: "area:chain"
+    color: "1d76db"
+    description: "chain-client and descriptors"
+    target: issues
+    addedBy: humans
+  - name: "area:contracts"
+    color: "1d76db"
+    description: "The contracts package"
+    target: issues
+    addedBy: humans
+  - name: "area:statement-store"
+    color: "1d76db"
+    description: "The statement-store package"
+    target: issues
+    addedBy: humans
+  - name: "area:storage"
+    color: "1d76db"
+    description: "cloud-storage and local-storage"
+    target: issues
+    addedBy: humans
+  - name: "area:individuality"
+    color: "1d76db"
+    description: "individuality and reputation: personhood, usernames, game, scores"
+    target: issues
+    addedBy: humans
+  - name: "area:nfts"
+    color: "1d76db"
+    description: "The nfts package: collections, claims and artwork"
+    target: issues
+    addedBy: humans
+  - name: "area:payments"
+    color: "1d76db"
+    description: "Moving money: cash-conversion and merchant payments"
+    target: issues
+    addedBy: humans
+  - name: "area:terminal"
+    color: "1d76db"
+    description: "terminal and auth, for CLI apps"
+    target: issues
+    addedBy: humans
+  - name: "area:cards"
+    color: "1d76db"
+    description: "Pocket cards: renderer and react-renderer"
+    target: issues
+    addedBy: humans
+  - name: "area:sdk"
+    color: "1d76db"
+    description: "The umbrella package and what every package shares: errors, result, logger, utils"
+    target: issues
+    addedBy: humans
+  - name: "area:e2e"
+    color: "1d76db"
+    description: "The example apps and their e2e specs"
+    target: issues
+    addedBy: humans
+  - name: "area:docs"
+    color: "1d76db"
+    description: "The docs site, skills, and guides outside a package"
+    target: issues
+    addedBy: humans
+    previously: [docs, documentation]
+  - name: "area:ci"
+    color: "1d76db"
+    description: "Workflows, release tooling and other automation under .github"
+    target: issues
+    addedBy: humans
+    previously: [ci]
+
+  # needs: what is blocking the work.
+  - name: "needs:decision"
+    color: "b60205"
+    description: "Blocked on a human decision, not on work"
+    target: both
+    addedBy: humans
+  - name: "needs:spec"
+    color: "d93f0b"
+    description: "Accepted, but nothing is built until a design is agreed"
+    target: both
+    addedBy: humans
+  - name: "needs:info"
+    color: "fbca04"
+    description: "Waiting on repro steps, versions or logs from the reporter"
+    target: both
+    addedBy: humans
+    previously: [needs-info]
+  - name: "needs:upstream"
+    color: "f9d0c4"
+    description: "Waiting on a change outside this repo, such as truapi, a host or a runtime"
+    target: both
+    addedBy: humans
+
+  # ci: starts a run on the pull request. product-sdk-pr-gate.yml and
+  # product-sdk-dev-publish.yml match these names.
+  - name: "ci:release-gate"
+    color: "c5def5"
+    description: "Run polkadot-pop-e2e's release gate on this PR's packages"
+    target: prs
+    addedBy: humans
+    previously: [release-gate]
+  - name: "ci:dev-publish-0"
+    color: "c5def5"
+    description: "Publish this PR's packages to npm as <next>-dev.<pr>.0 under the dev tag"
+    target: prs
+    addedBy: humans
+    previously: [dev-publish-0]
+  - name: "ci:dev-publish-1"
+    color: "c5def5"
+    description: "Publish this PR's packages to npm as <next>-dev.<pr>.1 under the dev tag"
+    target: prs
+    addedBy: humans
+    previously: [dev-publish-1]
+  - name: "ci:dev-publish-2"
+    color: "c5def5"
+    description: "Publish this PR's packages to npm as <next>-dev.<pr>.2 under the dev tag"
+    target: prs
+    addedBy: humans
+    previously: [dev-publish-2]
+  - name: "ci:dev-publish-3"
+    color: "c5def5"
+    description: "Publish this PR's packages to npm as <next>-dev.<pr>.3 under the dev tag"
+    target: prs
+    addedBy: humans
+    previously: [dev-publish-3]
+  - name: "ci:dev-publish-4"
+    color: "c5def5"
+    description: "Publish this PR's packages to npm as <next>-dev.<pr>.4 under the dev tag"
+    target: prs
+    addedBy: humans
+    previously: [dev-publish-4]
+
+  # Automation matches these by name, so they stay outside the families.
+  - name: "dependencies"
+    color: "0366d6"
+    description: "Updates a dependency"
+    target: prs
+    addedBy: dependabot
+  # trinity-user-agents opens these issues and finds the ones to close by this name.
+  - name: "truapi-release"
+    color: "e6007a"
+    description: "Automated notification of a new TrUAPI release"
+    target: issues
+    addedBy: trinity-user-agents
+  # product-sdk-dev-publish.yml cuts a dev version of a PR that closes one.
+  - name: "runtime-break"
+    color: "b60205"
+    description: "A runtime change breaks the SDK; a PR that closes this gets a dev cut on every push"
+    target: issues
+    addedBy: humans
+
+# Deleted when this file is applied.
+retired:
+  - name: "bug"
+    reason: "The Bug issue type"
+  - name: "feature"
+    reason: "The Feature issue type"
+  - name: "enhancement"
+    reason: "The Feature issue type"
+  - name: "breaking-change"
+    reason: "A ! in the pull request title says it"
+  - name: "refactor"
+    reason: "The pull request title says it, or the Task issue type"
+  - name: "test"
+    reason: "The pull request title says it, or the Task issue type"
+  - name: "question"
+    reason: "needs:info or needs:decision"
+  - name: "duplicate"
+    reason: "Close the issue as a duplicate instead"
+  - name: "invalid"
+    reason: "Close the issue as not planned instead"
+  - name: "wontfix"
+    reason: "Close the issue as not planned instead"
+  - name: "help wanted"
+    reason: "Unused"
+  - name: "good-first-issue"
+    reason: "Unused"
+  - name: "javascript"
+    reason: "Every package here is TypeScript"
+  - name: "github_actions"
+    reason: "The pull request title says it"
+  - name: "claude-triaged"
+    reason: "Left by a one-off triage run"
+  - name: "descriptors-drift"
+    reason: "The drift workflow opens pull requests now, not issues"

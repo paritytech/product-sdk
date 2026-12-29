@@ -5,9 +5,14 @@ import type { HexString, TrUApiClient } from "@parity/truapi";
 
 import { formatHostError } from "./errors.js";
 import { createHostPapiProvider } from "./papi-provider.js";
-import { getClient, isCorrectEnvironment, subscribeWithInterrupt } from "./transport.js";
+import {
+    getClient,
+    isCorrectEnvironment,
+    subscribeAcrossResets,
+    subscribeWithInterrupt,
+} from "./transport.js";
 import { fromHex, toHex, unwrapHostResult } from "./truapi.js";
-import type { HostLocalStorage, HostStatementStore } from "./types.js";
+import type { HostLocalStorage, HostStatementStore, HostSubscription } from "./types.js";
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -118,7 +123,27 @@ function adaptLocalStorage(client: TrUApiClient): HostLocalStorage {
         await unwrapHostResult(ls.clear({ key }), "host localStorage clear failed");
     }
 
-    return { readString, writeString, readJSON, writeJSON, readBytes, writeBytes, clear };
+    // Reopening loses nothing: the stream starts with the current value.
+    function subscribe(
+        key: string,
+        onValue: (value: Uint8Array | undefined) => void,
+    ): HostSubscription {
+        return subscribeAcrossResets(
+            () => ls.subscribe({ request: { key } }),
+            ({ value }) => onValue(value === undefined ? undefined : fromHex(value)),
+        );
+    }
+
+    return {
+        readString,
+        writeString,
+        readJSON,
+        writeJSON,
+        readBytes,
+        writeBytes,
+        clear,
+        subscribe,
+    };
 }
 
 /**
@@ -256,10 +281,8 @@ if (import.meta.vitest) {
     });
 
     test("isInsideContainer detects an injected host transport", async () => {
-        const win = {};
-        Object.defineProperty(win, "top", { get: () => win });
-        (win as Record<string, unknown>).__HOST_API_TRANSPORT__ = { postMessage: () => {} };
-        vi.stubGlobal("window", win);
+        // On the global object, so also where there is no `window`, as in a worker script.
+        vi.stubGlobal("__HOST_API_TRANSPORT__", { postMessage: () => {} });
         expect(await isInsideContainer()).toBe(true);
     });
 
@@ -307,6 +330,26 @@ if (import.meta.vitest) {
 
         await ls.clear("s");
         expect(await ls.readString("s")).toBe("");
+
+        // A string that isn't JSON rejects, rather than reading as missing.
+        await ls.writeString("plain", "dark");
+        await expect(ls.readJSON("plain")).rejects.toThrow(SyntaxError);
+    });
+
+    test("subscribe gives the key's current bytes, then each change, until it is stopped", async () => {
+        const { createFakeTruApiClient } = await import("./testing.js");
+        const ls = adaptLocalStorage(createFakeTruApiClient());
+        await ls.writeString("k", "a");
+        const seen: (string | undefined)[] = [];
+        const subscription = ls.subscribe?.("k", (bytes) =>
+            seen.push(bytes && textDecoder.decode(bytes)),
+        );
+        await Promise.resolve();
+        await ls.writeString("k", "b");
+        await ls.clear("k");
+        subscription?.unsubscribe();
+        await ls.writeString("k", "c");
+        expect(seen).toEqual(["a", "b", undefined]);
     });
 
     // --- chain-support gating (resolveHostProvider over truApi.system/chain) ---
