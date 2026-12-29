@@ -61,7 +61,7 @@ jobs:
         name: Apply label changes
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.apply))
         runs-on: parity-default
-        timeout-minutes: 15
+        timeout-minutes: 30
         permissions:
             contents: read
             # Labels are in the issues API, and merging one label into another

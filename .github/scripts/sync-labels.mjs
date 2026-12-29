@@ -14,12 +14,15 @@
 // Each step can be repeated, so a run that was cut short can be run again.
 
 import { execFileSync } from "node:child_process";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, realpathSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 
 const CONFIG = new URL("../labels.yml", import.meta.url);
 const TARGETS = ["prs", "issues", "both"];
+const LABEL_FIELDS = ["name", "color", "description", "target", "addedBy", "previously"];
+const RETIRED_FIELDS = ["name", "reason"];
 // GitHub's secondary rate limit allows about 80 writes a minute.
 const WRITE_PAUSE_MS = 1000;
 const RATE_LIMIT_RETRIES = 5;
@@ -38,9 +41,10 @@ export function parse(text) {
         if (/^\s*(#.*)?$/.test(line)) continue;
         const heading = line.match(/^(\w+):$/);
         const field = line.match(
-            /^( {2}- | {4})(\w+): ("(?:[^"\\]|\\.)*"|\[[\w ,.-]*\]|\w[\w ,.-]*)$/,
+            /^( {2}- | {4})(\w+): ("(?:[^"\\]|\\.)*"|\[[\w ,.:-]*\]|\w[\w ,.-]*)$/,
         );
         if (heading) {
+            if (heading[1] in data) throw new Error(`labels.yml:${index + 1}: ${heading[1]} is set twice`);
             section = data[heading[1]] = [];
             entry = undefined;
         } else if (field && section && (field[1] === "  - " || entry)) {
@@ -62,8 +66,15 @@ export function parse(text) {
 }
 
 /** Everything wrong with the parsed file, as messages. */
-export function validate({ labels = [], retired = [] }) {
-    const errors = [];
+export function validate({ labels = [], retired = [], ...unknown }) {
+    const errors = Object.keys(unknown).map((section) => `there is no "${section}" section`);
+    const checkFields = (entry, fields) => {
+        for (const [key, value] of Object.entries(entry)) {
+            if (!fields.includes(key)) errors.push(`"${entry.name}" has an unknown field, ${key}`);
+            else if (Array.isArray(value) !== (key === "previously"))
+                errors.push(`"${entry.name}" needs ${key} to be ${key === "previously" ? "a list" : "text"}`);
+        }
+    };
     const seen = new Map();
     const claim = (name, where) => {
         const key = String(name).toLowerCase();
@@ -74,15 +85,18 @@ export function validate({ labels = [], retired = [] }) {
     if (labels.length === 0) errors.push("no labels are defined");
     for (const label of labels) {
         const { name, color, description, target, addedBy, previously = [] } = label;
+        checkFields(label, LABEL_FIELDS);
         claim(name, "a label");
         if (!/^[0-9a-f]{6}$/.test(color)) errors.push(`"${name}" needs a six digit lowercase hex color`);
         if (!description) errors.push(`"${name}" needs a description`);
         else if (description.length > 100) errors.push(`"${name}" has a description over GitHub's 100 characters`);
         if (!TARGETS.includes(target)) errors.push(`"${name}" needs a target of prs, issues or both`);
         if (!addedBy) errors.push(`"${name}" needs an addedBy`);
-        for (const old of previously) claim(old, `a previous name of "${name}"`);
+        for (const old of [previously].flat()) claim(old, `a previous name of "${name}"`);
     }
-    for (const { name, reason } of retired) {
+    for (const entry of retired) {
+        const { name, reason } = entry;
+        checkFields(entry, RETIRED_FIELDS);
         claim(name, "a retired label");
         if (!reason) errors.push(`"${name}" is retired without a reason`);
     }
@@ -189,9 +203,12 @@ function githubApi(repo) {
 }
 
 async function main(args) {
-    const repoFlag = args.indexOf("--repo");
-    const repo =
-        repoFlag >= 0 ? args[repoFlag + 1] : (process.env.GITHUB_REPOSITORY ?? "paritytech/product-sdk");
+    const { values } = parseArgs({
+        args,
+        options: { apply: { type: "boolean", default: false }, repo: { type: "string" } },
+    });
+    const repo = values.repo ?? process.env.GITHUB_REPOSITORY ?? "paritytech/product-sdk";
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error(`--repo must be OWNER/NAME, got "${repo}"`);
 
     const data = parse(readFileSync(CONFIG, "utf8"));
     const errors = validate(data);
@@ -212,11 +229,12 @@ async function main(args) {
     console.log(report);
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${report}\n`);
 
-    if (!args.includes("--apply")) return;
+    if (!values.apply) return;
     for (const step of changes) {
         await apply(step, api);
         console.log(`done: ${describe(step)}`);
     }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) await main(process.argv.slice(2));
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))
+    await main(process.argv.slice(2));
