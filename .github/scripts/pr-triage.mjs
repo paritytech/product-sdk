@@ -41,7 +41,7 @@ export function sizeOf(files) {
     return SIZES.find(([, limit]) => lines < limit)[0];
 }
 
-/** `reviewDecision` is null when the base branch requires no review, as in a stacked PR. */
+/** `reviewDecision` can be null, for one when the base branch requires no review. */
 export function statusOf({ isDraft, reviewDecision, latestOpinionatedReviews }) {
     if (isDraft) return undefined;
     const states = latestOpinionatedReviews.nodes.map((review) => review.state);

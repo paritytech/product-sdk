@@ -62,7 +62,7 @@ Set from the reviews on every push, approval, change request and dismissal. A dr
 | `status:ready-to-merge` | Approved. Its checks may still be running, and a later push keeps the approval |
 | `status:blocked` | Can't move until something else lands. Say what in a comment |
 
-You set and remove `status:blocked` by hand, and the status isn't changed while it's on.
+You set and remove `status:blocked` by hand, and the status isn't changed while it's on. Removing it sets the status again.
 
 ## size
 
@@ -79,7 +79,7 @@ Set from the lines added and removed, and updated on every push. Lockfiles, chan
 
 `size:XL` and `size:XXL` are a prompt to split the PR. If it can't be split, say why in the description.
 
-A PR from a fork gets no `status:` or `size:`, and adds no area, because its workflows can't write labels.
+A PR from a fork gets no `status:` or `size:`, and adds no area, because its workflows can't write labels. A PR with merge conflicts keeps the labels it has until they're resolved, because GitHub doesn't run its workflows.
 
 ## ci
 

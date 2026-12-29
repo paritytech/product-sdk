@@ -7,7 +7,7 @@ name: PR triage
 
 on:
     pull_request:
-        types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
+        types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, edited, unlabeled]
     pull_request_review:
         types: [submitted, dismissed]
 
@@ -17,11 +17,14 @@ jobs:
     triage:
         name: Size and status
         # A comment review doesn't change who acts next, and skipping it keeps a
-        # status a reviewer set by hand.
+        # status a reviewer set by hand. An edit matters only when it changes the
+        # base, and a removed label only when the status was held by it.
         if: >-
             github.event.pull_request.head.repo.full_name == github.repository &&
             github.event.pull_request.state == 'open' &&
-            (github.event_name != 'pull_request_review' || github.event.review.state != 'commented')
+            (github.event_name != 'pull_request_review' || github.event.review.state != 'commented') &&
+            (github.event.action != 'edited' || github.event.changes.base) &&
+            (github.event.action != 'unlabeled' || github.event.label.name == 'status:blocked')
         runs-on: parity-default
         timeout-minutes: 5
         # On the job, so a run skipped above can't cancel one that isn't.
