@@ -1,5 +1,5 @@
 # Every label in this repository, as data. labels.md explains the system; this
-# file is what .github/scripts/sync-labels.py applies.
+# file is what .github/scripts/sync-labels.mjs applies.
 #
 # A pull request that changes this file gets a dry run listing what would be
 # created, renamed, recolored, merged and deleted. The push to main applies it.
@@ -13,6 +13,9 @@
 #   previously   Labels this one replaces. The first that exists is renamed in
 #                place, so everything carrying it keeps it. Any other is merged:
 #                its issues and pull requests get this label, then it is deleted.
+#
+# Write values as below: the script reads only plain words, double-quoted strings
+# and [a, b] lists, and fails on anything else.
 #
 # A label that exists on GitHub and appears nowhere here is reported, not
 # deleted. Only the names under `retired` are deleted.

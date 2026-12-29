@@ -77,7 +77,7 @@ Every PR that changes a published artifact needs a changeset. See [`product-sdk/
 | Release pipeline | `.github/workflows/product-sdk-version-packages.yml`, `.github/workflows/product-sdk-release.yml`, `product-sdk/RELEASES.md#how-a-release-goes-out` |
 | GitHub release notes | `.github/workflows/product-sdk-github-release.yml`, `.github/scripts/product-sdk-release-notes.mjs`, `product-sdk/RELEASES.md#the-github-release` |
 | Dev cuts and the release gate | `.github/workflows/product-sdk-dev-publish.yml`, `.github/workflows/product-sdk-prerelease.yml`, `.github/workflows/product-sdk-pr-gate.yml`, `.github/workflows/product-sdk-release-gate.yml`, `product-sdk/RELEASES.md#dev-cuts-of-a-pr`, `product-sdk/RELEASES.md#release-gate-on-a-pr` |
-| Labels on issues and PRs | `.github/labels.yml`, `.github/labels.md`, `.github/scripts/sync-labels.py`, `.github/workflows/sync-labels.yml` |
+| Labels on issues and PRs | `.github/labels.yml`, `.github/labels.md`, `.github/scripts/sync-labels.mjs`, `.github/workflows/sync-labels.yml` |
 | Descriptor drift refresh PRs | `.github/workflows/product-sdk-descriptors-drift.yml`, `.github/scripts/descriptors-probe.sh`, `.github/scripts/descriptors-refresh.sh`, `.github/scripts/descriptors-open-pr.sh`, `product-sdk/packages/descriptors/README.md` |
 
 ## Don't touch without good reason

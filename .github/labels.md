@@ -70,4 +70,4 @@ Edit `labels.yml` in a PR. The PR's "Sync labels" run lists what will change, an
 - **Delete:** move it under `retired` with a reason.
 - **Used by automation:** change the workflow, script or doc that names the label in the same PR.
 
-To see the plan locally, run `python3 .github/scripts/sync-labels.py`. It needs PyYAML and only reads. Never pass `--apply`.
+To see the plan locally, run `node .github/scripts/sync-labels.mjs`. It only reads. Never pass `--apply`.

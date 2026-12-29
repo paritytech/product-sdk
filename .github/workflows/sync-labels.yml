@@ -8,13 +8,13 @@ on:
     pull_request:
         paths:
             - ".github/labels.yml"
-            - ".github/scripts/sync-labels.py"
+            - ".github/scripts/sync-labels.mjs"
             - ".github/workflows/sync-labels.yml"
     push:
         branches: [main]
         paths:
             - ".github/labels.yml"
-            - ".github/scripts/sync-labels.py"
+            - ".github/scripts/sync-labels.mjs"
             - ".github/workflows/sync-labels.yml"
     workflow_dispatch:
         inputs:
@@ -48,10 +48,14 @@ jobs:
               with:
                   persist-credentials: false
 
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+              with:
+                  node-version: "22"
+
             - name: List what would change
               env:
                   GH_TOKEN: ${{ github.token }}
-              run: python3 .github/scripts/sync-labels.py
+              run: node .github/scripts/sync-labels.mjs
 
     apply:
         name: Apply label changes
@@ -69,7 +73,11 @@ jobs:
               with:
                   persist-credentials: false
 
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+              with:
+                  node-version: "22"
+
             - name: Apply labels.yml
               env:
                   GH_TOKEN: ${{ github.token }}
-              run: python3 .github/scripts/sync-labels.py --apply
+              run: node .github/scripts/sync-labels.mjs --apply
