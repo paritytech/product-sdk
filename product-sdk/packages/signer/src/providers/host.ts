@@ -291,6 +291,8 @@ export class HostProvider implements SignerProvider {
     private accounts: SignerAccount[] = [];
     /** Whether the user behind `accounts` declined to share their name, so it isn't asked for again. */
     private nameDeclined = false;
+    /** The last name request, until the host answers it. */
+    private nameRequest: NameRequest | null = null;
 
     constructor(options?: HostProviderOptions) {
         this.ss58Prefix = options?.ss58Prefix ?? 42;
@@ -911,6 +913,9 @@ export class HostProvider implements SignerProvider {
         const known = this.signedIn;
         this.signedIn = signedIn;
         log.debug("host sign-in status", { signedIn });
+        // Sent before this status, with its account still to come: the two may be
+        // of different users, so no one can tell whose name it will be.
+        if (this.nameRequest?.address === undefined) this.nameRequest = null;
         if (known === undefined) return;
         if (known === signedIn) {
             if (signedIn) {
@@ -949,6 +954,8 @@ export class HostProvider implements SignerProvider {
      * with the name once it arrives, so `onConnect` gets the new account without
      * its name. While the account has no name, each `Connected` asks for it
      * again, as the host may only have found it since, until the user declines.
+     * If a request for that account is still open, it waits for the answer first,
+     * as asking again would prompt the user twice.
      *
      * A session with no account clears the previous user's, and so does one the
      * host still refuses as signed out after the retries: the account of a
@@ -994,6 +1001,15 @@ export class HostProvider implements SignerProvider {
             this.reportAccounts(accounts);
         }
         // The name can wait on a prompt, so the new user's account goes out first.
+        const open = this.nameRequest;
+        if (session && this.missesName() && open && open.address === accounts[0]?.address) {
+            const { name, declined } = await open.answer;
+            if (controller.signal.aborted) return;
+            this.nameDeclined = declined;
+            if (name != null) this.reportAccounts(this.accounts.map((a) => ({ ...a, name })));
+        }
+        // Also when the open request failed: it was sent before this `Connected`,
+        // so the host may have found the name since.
         if (session && this.missesName()) {
             const named = await this.fetchAccounts(provider, true);
             if (controller.signal.aborted) return;
@@ -1043,34 +1059,69 @@ export class HostProvider implements SignerProvider {
         // name then falls back to whatever `getProductAccount` returned
         // (typically also null, since product accounts are nameless on the
         // host side).
-        let nameDeclined = false;
-        const fetchUsername = async (): Promise<string | null> => {
-            if (!requestName) return null;
-            try {
-                return await provider.getUserId().match(
-                    (result) => result.primaryUsername,
-                    (error) => {
-                        nameDeclined = hasHostErrorTag(error, NAME_DECLINED_TAGS);
-                        log.debug("getUserId failed; product account name stays null", {
-                            error: formatError(error),
-                        });
-                        return null as string | null;
-                    },
-                );
-            } catch (cause) {
-                log.debug("getUserId threw; product account name stays null", {
-                    error: cause instanceof Error ? cause.message : String(cause),
-                });
-                return null;
-            }
-        };
-        const [accountResult, primaryUsername] = await Promise.all([
-            this.getProductAccount(dotNsIdentifier, derivationIndex),
-            fetchUsername(),
+        const accountRequest = this.getProductAccount(dotNsIdentifier, derivationIndex);
+        const nameRequest = requestName ? this.sendNameRequest(provider) : null;
+        const [accountResult, answer] = await Promise.all([
+            accountRequest.then((result) => {
+                if (nameRequest && result.ok) nameRequest.address = result.value.address;
+                return result;
+            }),
+            nameRequest?.answer,
         ]);
         if (!accountResult.ok) return accountResult;
         const account = accountResult.value;
-        return ok({ account: { ...account, name: account.name ?? primaryUsername }, nameDeclined });
+        return ok({
+            account: { ...account, name: account.name ?? answer?.name ?? null },
+            nameDeclined: answer?.declined ?? false,
+        });
+    }
+
+    /** Ask the host for the user's name, and keep the request until it is answered. */
+    private sendNameRequest(provider: AccountsProvider): NameRequest {
+        const request: NameRequest = {
+            address: undefined,
+            answer: requestPrimaryUsername(provider),
+        };
+        this.nameRequest = request;
+        void request.answer.then(() => {
+            if (this.nameRequest === request) this.nameRequest = null;
+        });
+        return request;
+    }
+}
+
+/** A request for the user's name, which can wait on a prompt. */
+interface NameRequest {
+    /** The account whose fetch was sent along with it, once that arrives. */
+    address: string | undefined;
+    /** Never rejects. */
+    answer: Promise<NameAnswer>;
+}
+
+/** The host's answer to a name request. */
+interface NameAnswer {
+    name: string | null;
+    /** The user declined to share their name. */
+    declined: boolean;
+}
+
+/** Ask the host for the user's name. A failure resolves to a `null` name. */
+async function requestPrimaryUsername(provider: AccountsProvider): Promise<NameAnswer> {
+    try {
+        return await provider.getUserId().match<NameAnswer>(
+            (result) => ({ name: result.primaryUsername, declined: false }),
+            (error) => {
+                log.debug("getUserId failed; product account name stays null", {
+                    error: formatError(error),
+                });
+                return { name: null, declined: hasHostErrorTag(error, NAME_DECLINED_TAGS) };
+            },
+        );
+    } catch (cause) {
+        log.debug("getUserId threw; product account name stays null", {
+            error: cause instanceof Error ? cause.message : String(cause),
+        });
+        return { name: null, declined: false };
     }
 }
 
