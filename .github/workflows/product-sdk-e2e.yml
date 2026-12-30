@@ -50,12 +50,6 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      # Temporary: the signing key the runner image has for the Kubernetes apt
-      # source expired, which fails the `apt-get update` that `--with-deps` runs.
-      # Nothing here installs from it. Remove once the runner image is fixed.
-      - name: Remove the Kubernetes apt source
-        run: sudo grep -rlF pkgs.k8s.io /etc/apt/sources.list.d | xargs -r sudo rm -fv
-
       - name: Install Playwright Browsers
         run: pnpm --filter "@parity/product-sdk-host-demo" exec playwright install --with-deps chromium
 
