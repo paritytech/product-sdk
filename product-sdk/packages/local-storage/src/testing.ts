@@ -57,6 +57,7 @@ export function createFakeHostLocalStorage(
     options?: CreateFakeHostLocalStorageOptions,
 ): FakeHostLocalStorage {
     const store = new Map<string, Uint8Array>();
+    const watchers = new Map<string, Set<(value: Uint8Array | undefined) => void>>();
     const calls: HostLocalStorageCall[] = [];
 
     if (options?.seed) {
@@ -69,10 +70,21 @@ export function createFakeHostLocalStorage(
         calls.push(value === undefined ? { method, key } : { method, key, value });
     };
 
+    // As the host does, tells nobody of a write that leaves the bytes as they were.
+    const put = (key: string, value: Uint8Array | undefined) => {
+        const old = store.get(key);
+        if (value) store.set(key, value);
+        else store.delete(key);
+        if (old?.length === value?.length && (old?.every((b, i) => b === value?.[i]) ?? true)) {
+            return;
+        }
+        for (const onValue of watchers.get(key) ?? []) onValue(value);
+    };
+
     return {
         calls,
         reset() {
-            store.clear();
+            for (const key of [...store.keys()]) put(key, undefined);
             calls.length = 0;
         },
         async readString(key) {
@@ -82,7 +94,7 @@ export function createFakeHostLocalStorage(
         },
         async writeString(key, value) {
             record("writeString", key, value);
-            store.set(key, encoder.encode(value));
+            put(key, encoder.encode(value));
         },
         async readJSON(key) {
             record("readJSON", key);
@@ -92,7 +104,7 @@ export function createFakeHostLocalStorage(
         },
         async writeJSON(key, value) {
             record("writeJSON", key, value);
-            store.set(key, encoder.encode(JSON.stringify(value)));
+            put(key, encoder.encode(JSON.stringify(value)));
         },
         async readBytes(key) {
             record("readBytes", key);
@@ -100,11 +112,29 @@ export function createFakeHostLocalStorage(
         },
         async writeBytes(key, value) {
             record("writeBytes", key, value);
-            store.set(key, value);
+            put(key, value);
         },
         async clear(key) {
             record("clear", key);
-            store.delete(key);
+            put(key, undefined);
+        },
+        subscribe(key, onValue) {
+            record("subscribe", key);
+            let stopped = false;
+            // Like the host's, the current value arrives after `subscribe` returns.
+            queueMicrotask(() => {
+                if (stopped) return;
+                onValue(store.get(key));
+                const keyWatchers = watchers.get(key) ?? new Set();
+                watchers.set(key, keyWatchers.add(onValue));
+            });
+            return {
+                unsubscribe() {
+                    stopped = true;
+                    watchers.get(key)?.delete(onValue);
+                },
+                onInterrupt: () => () => {},
+            };
         },
     } satisfies FakeHostLocalStorage;
 }

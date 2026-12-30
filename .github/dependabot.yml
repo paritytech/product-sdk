@@ -25,6 +25,9 @@ updates:
       directory: "/docs"
       schedule:
           interval: "weekly"
+      # Without this, Dependabot adds a language label that labels.yml retires.
+      labels:
+          - "dependencies"
       versioning-strategy: "increase-if-necessary"
       cooldown:
           default-days: 7
@@ -38,6 +41,9 @@ updates:
       directory: "/product-sdk"
       schedule:
           interval: "weekly"
+      # Without this, Dependabot adds a language label that labels.yml retires.
+      labels:
+          - "dependencies"
       versioning-strategy: "increase-if-necessary"
       cooldown:
           default-days: 7

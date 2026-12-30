@@ -1,0 +1,51 @@
+name: PR triage
+
+# Sets the `size:` and `status:` labels on a pull request. .github/labels.md has
+# the rules, and .github/scripts/pr-triage.mjs applies them.
+#
+# A pull request from a fork gets a read-only token, so it is skipped.
+
+on:
+    pull_request:
+        types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, edited, unlabeled]
+    pull_request_review:
+        types: [submitted, dismissed]
+
+permissions: {}
+
+jobs:
+    triage:
+        name: Size and status
+        # A comment review doesn't change who acts next, and skipping it keeps a
+        # status a reviewer set by hand. An edit matters only when it changes the
+        # base, and a removed label only when the status was held by it.
+        if: >-
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            github.event.pull_request.state == 'open' &&
+            (github.event_name != 'pull_request_review' || github.event.review.state != 'commented') &&
+            (github.event.action != 'edited' || github.event.changes.base) &&
+            (github.event.action != 'unlabeled' || github.event.label.name == 'status:blocked')
+        runs-on: parity-default
+        timeout-minutes: 5
+        # On the job, so a run skipped above can't cancel one that isn't.
+        concurrency:
+            group: pr-triage-${{ github.event.pull_request.number }}
+            cancel-in-progress: true
+        permissions:
+            contents: read
+            pull-requests: write
+        steps:
+            - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+              with:
+                  persist-credentials: false
+                  sparse-checkout: .github
+
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+              with:
+                  node-version: "22"
+
+            - name: Set the labels
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  PR_NUMBER: ${{ github.event.pull_request.number }}
+              run: node .github/scripts/pr-triage.mjs --pr "$PR_NUMBER" --apply

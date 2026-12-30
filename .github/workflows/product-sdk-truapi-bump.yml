@@ -199,7 +199,8 @@ jobs:
                   } > "$RUNNER_TEMP/pr-body.md"
                   url=$(gh pr create --base main --head "$BRANCH" \
                     --title "chore(deps): bump @parity/truapi to $TRUAPI" \
-                    --body-file "$RUNNER_TEMP/pr-body.md")
+                    --body-file "$RUNNER_TEMP/pr-body.md" \
+                    --label dependencies)
                   echo "Opened $url"
                   gh pr list --state open --json number,headRefName \
                     --jq ".[] | select(.headRefName | startswith(\"auto/truapi-\")) | select(.headRefName != \"$BRANCH\") | .number" |

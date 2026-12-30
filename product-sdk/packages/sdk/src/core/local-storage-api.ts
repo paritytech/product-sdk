@@ -21,6 +21,8 @@ export function createLocalStorageApi(kv: LocalKvStore): LocalStorageApi {
         getJSON: <T>(key: string) => kv.getJSON<T>(key),
         setJSON: <T>(key: string, value: T) => kv.setJSON(key, value),
         remove: (key) => kv.remove(key),
+        // Absent, not a no-op, when the store cannot tell of changes.
+        ...(kv.subscribe && { subscribe: kv.subscribe.bind(kv) }),
     };
 }
 
@@ -85,7 +87,12 @@ if (import.meta.vitest) {
 
         test("exposes exactly the LocalStorageApi surface — no clear()", () => {
             const api = createLocalStorageApi(memoryKvStore());
-            expect(Object.keys(api).sort()).toEqual(["get", "getJSON", "remove", "set", "setJSON"]);
+            const surface = ["get", "getJSON", "remove", "set", "setJSON"];
+            expect(Object.keys(api).sort()).toEqual(surface);
+
+            const subscribe = () => () => {};
+            const watching = createLocalStorageApi({ ...memoryKvStore(), subscribe });
+            expect(Object.keys(watching).sort()).toEqual([...surface, "subscribe"]);
         });
     });
 }

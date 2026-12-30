@@ -75,6 +75,9 @@ jobs:
       - name: Check formatting & linting
         run: pnpm check
 
+      - name: Check every package has an area label
+        run: node ../.github/scripts/issue-areas.mjs --check
+
   build:
     name: "product-sdk: Build"
     needs: changes

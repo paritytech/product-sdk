@@ -63,12 +63,12 @@ jobs:
                     ITERATION="$INPUT_ITERATION"
                     REF="refs/pull/$PR/merge"
                   elif [ "$ACTION" = "labeled" ]; then
-                    if [[ "$LABEL" != dev-publish-* ]]; then
-                      echo "::notice::$LABEL isn't a dev-publish label, so the PR isn't cut"
+                    if [[ "$LABEL" != ci:dev-publish-* ]]; then
+                      echo "::notice::$LABEL isn't a ci:dev-publish label, so the PR isn't cut"
                       exit 0
                     fi
                     PR="$PR_NUMBER"
-                    ITERATION="${LABEL#dev-publish-}"
+                    ITERATION="${LABEL#ci:dev-publish-}"
                     REF="$MERGE_SHA"
                   else
                     PR="$PR_NUMBER"
