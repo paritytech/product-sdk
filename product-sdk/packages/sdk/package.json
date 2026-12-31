@@ -24,6 +24,10 @@
             "import": "./dist/chain/index.js",
             "types": "./dist/chain/index.d.ts"
         },
+        "./coin-payment": {
+            "import": "./dist/coin-payment/index.js",
+            "types": "./dist/coin-payment/index.d.ts"
+        },
         "./contracts": {
             "import": "./dist/contracts/index.js",
             "types": "./dist/contracts/index.d.ts"
@@ -39,6 +43,10 @@
         "./host": {
             "import": "./dist/host/index.js",
             "types": "./dist/host/index.d.ts"
+        },
+        "./merchant-payments": {
+            "import": "./dist/merchant-payments/index.js",
+            "types": "./dist/merchant-payments/index.d.ts"
         },
         "./identity": {
             "import": "./dist/identity/index.js",
@@ -96,6 +104,7 @@
         "@parity/product-sdk-address": "workspace:*",
         "@parity/product-sdk-cloud-storage": "workspace:*",
         "@parity/product-sdk-chain-client": "workspace:*",
+        "@parity/product-sdk-coin-payment": "workspace:*",
         "@parity/product-sdk-contracts": "workspace:*",
         "@parity/product-sdk-crypto": "workspace:*",
         "@parity/product-sdk-descriptors": "workspace:*",
@@ -103,6 +112,7 @@
         "@parity/product-sdk-individuality": "workspace:*",
         "@parity/product-sdk-keys": "workspace:*",
         "@parity/product-sdk-logger": "workspace:*",
+        "@parity/product-sdk-merchant-payments": "workspace:*",
         "@parity/product-sdk-errors": "workspace:*",
         "@parity/result": "workspace:*",
         "@parity/product-sdk-nfts": "workspace:*",
