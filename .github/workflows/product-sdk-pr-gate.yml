@@ -129,20 +129,49 @@ jobs:
             advisory: ${{ needs.decide.outputs.release != 'true' }}
 
     # product-sdk-release.yml publishes the Version Packages PR only when this
-    # check passed on its last commit.
+    # check passed on its last commit, and the Main ruleset requires it, so it
+    # always reports, even when the run is cancelled: on any other PR it passes,
+    # and on the Version Packages PR it passes only once the gate passed on that
+    # commit. A skipped check would count as passed.
     verdict:
         name: "product-sdk: Release PR gate"
         needs: [decide, pack, gate]
-        if: ${{ !cancelled() && needs.decide.outputs.release == 'true' }}
+        if: ${{ always() }}
         runs-on: parity-default
         timeout-minutes: 5
+        permissions:
+            checks: read
         steps:
-            - name: Require the gate to pass
+            - name: Require the gate to pass on the Version Packages PR
               env:
+                  RELEASE: ${{ needs.decide.outputs.release }}
                   PACK: ${{ needs.pack.result }}
                   GATE: ${{ needs.gate.result }}
+                  HEAD_REF: ${{ github.head_ref }}
+                  HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+                  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+                  REPOSITORY: ${{ github.repository }}
+                  CHECK: "product-sdk: Release PR gate"
+                  GH_TOKEN: ${{ github.token }}
               run: |
-                  if [ "$PACK" != success ] || [ "$GATE" != success ]; then
-                    echo "::error::The release gate didn't pass (pack: $PACK, gate: $GATE), so merging this PR doesn't publish anything"
-                    exit 1
+                  set -euo pipefail
+                  if [ "$RELEASE" = true ]; then
+                    if [ "$PACK" != success ] || [ "$GATE" != success ]; then
+                      echo "::error::The release gate didn't pass (pack: $PACK, gate: $GATE), so merging this PR doesn't publish anything"
+                      exit 1
+                    fi
+                    exit 0
                   fi
+                  # Another label on the Version Packages PR doesn't run the gate, so
+                  # it repeats the last verdict on this commit, as the release run reads it.
+                  if { [ "$HEAD_REF" = changeset-release/main ] && [ "$HEAD_REPO" = "$REPOSITORY" ]; } ||
+                     [ "$GITHUB_REF" = refs/heads/changeset-release/main ]; then
+                    last=$(gh api -X GET "repos/$REPOSITORY/commits/${HEAD_SHA:-$GITHUB_SHA}/check-runs" -f check_name="$CHECK" -f filter=all -f per_page=100 \
+                      --jq '[.check_runs[] | select(.status == "completed" and .conclusion != "skipped")] | sort_by(.completed_at) | last | .conclusion // "missing"')
+                    if [ "$last" != success ]; then
+                      echo "::error::The release gate hasn't passed on this commit yet, so this PR can't merge until it does"
+                      exit 1
+                    fi
+                    exit 0
+                  fi
+                  echo "Only the Version Packages PR needs the release gate to pass"
