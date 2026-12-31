@@ -6,7 +6,7 @@
             "wsUrl": "wss://polkadot-people-rpc.polkadot.io",
             "metadata": "../../.papi/metadata/polkadot_individuality.scale",
             "genesis": "0x67fa177a097bfa18f77ea95ab56e9bcdfeb0e5b8a40e46298bb93e16b6fc5008",
-            "codeHash": "0x9d69e29b0ea82d9235ea089f222ed467b186b7afa1ab9cc574aec46e268ee0f0"
+            "codeHash": "0x2fdee723c9afda98d535806fcd1b71cb0f30b1f32cb58bbefde4a2c8db843cdd"
         }
     }
 }
