@@ -41,6 +41,7 @@ export type {
     WaitFor,
     TxResult,
     SubmitOptions,
+    TransactionOptions,
     RetryOptions,
     DevAccountName,
     Weight,
