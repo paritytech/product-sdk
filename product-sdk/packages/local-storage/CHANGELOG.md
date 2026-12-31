@@ -1,5 +1,18 @@
 # @parity/product-sdk-local-storage
 
+## 0.4.0
+
+### Minor Changes
+
+- a9b8cec: `useLocalStorage` and `useLocalStorageString` now follow their key. On a host that keeps storage per wallet (truapi 0.35 and later), a sign-in, sign-out or wallet switch shows the new wallet's value, or the default when it has none, where the hooks kept showing the previous wallet's. A change made elsewhere in the app shows too. For code outside React, `app.localStorage`, the store `createLocalKvStore` returns and `getHostLocalStorage()` gain `subscribe(key, onValue)`, which gives the current value and then each change. It is optional in the types, so a storage you implement yourself still fits without it.
+- 1e4bb80: A failed host call no longer looks like a successful one. `set`, `setJSON` and `remove` on the store `createLocalKvStore` returns, and on `app.localStorage`, reject with the host's error when the write fails, where they logged a warning and resolved. `get` and `getJSON` reject when the read fails, where they resolved to `null`, so `null` now only means the key is missing. `getJSON` also rejects on a stored value that isn't valid JSON, where it resolved to `null`. Code that awaits these calls without a `catch` sees the error. A `SessionKeyManager` from `@parity/product-sdk-keys` on such a store now rejects in `getOrCreate()` when the read fails, where it took the key as missing and stored a new one over it. In the React hooks, a failed read or write now sets `error` on both: `useLocalStorageString` gains the field, and `useLocalStorage`'s field, which the host store never set, now reports failed reads, failed writes and stored values that aren't valid JSON. A failed read shows the default value. Both setters reject when the write fails, so catch them where they are called.
+
+### Patch Changes
+
+- Updated dependencies [a9b8cec]
+- Updated dependencies [59800cd]
+  - @parity/product-sdk-host@0.39.0
+
 ## 0.3.33
 
 ### Patch Changes

@@ -1,6 +1,6 @@
 {
     "name": "@parity/product-sdk-local-storage",
-    "version": "0.3.33",
+    "version": "0.4.0",
     "description": "Key-value local storage abstraction with automatic host/browser backend detection",
     "type": "module",
     "sideEffects": false,

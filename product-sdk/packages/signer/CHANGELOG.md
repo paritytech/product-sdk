@@ -1,5 +1,17 @@
 # @parity/product-sdk-signer
 
+## 0.18.3
+
+### Patch Changes
+
+- 8f46fac: When the host replaces the session with another user's, with no sign-out between, the signer now switches to that user's account. `HostProvider` fetches the product account again each time the host sends `Connected` while signed in, without the name, and reports it only when its address changed, then again with the name once the host gives it. `onConnect` therefore gets that account without its name; the name follows in the manager's state. The same goes for an account that first appears on a repeated `Connected`, so a user with no product account isn't asked for their name each time. The first `Connected` after `connect()` counts too, so a switch while `connect()` waits on the name is noticed, at the cost of one more account request per connect. An account still without a name is asked for it again on each `Connected`, unless the user declined. A new user with no product account, or one the host still refuses as signed out, clears the previous user's account. It also watches the sign-in status from before the ChainSubmit permission request, so a sign-out or new session while that prompt is open counts. `SignerManager` treats a host account list that shares no account with its own as a new user: it selects the first account and fires `onConnect`, aborting the previous user's.
+- 08b4939: The host provider no longer asks for the user's name again while a request for the same account is still open, so a user isn't prompted twice when the host updates its session.
+- Updated dependencies [a9b8cec]
+- Updated dependencies [1e4bb80]
+- Updated dependencies [59800cd]
+  - @parity/product-sdk-host@0.39.0
+  - @parity/product-sdk-keys@0.6.0
+
 ## 0.18.2
 
 ### Patch Changes

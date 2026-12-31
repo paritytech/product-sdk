@@ -1,5 +1,47 @@
 # @parity/product-sdk
 
+## 0.53.0
+
+### Minor Changes
+
+- 8eb036c: Re-pin the descriptors to the live runtime of `paseo-asset-hub`, `paseo-individuality`.
+  Refresh the stack copies of `previewnet` from their links.
+- f86a094: `@parity/product-sdk-descriptors/stacks` exports three more values of each environment's stack: `STACK_PARA_IDS`, the parachain id of its `AssetHub` and `People` chains; `STACK_PAYMENT_ASSETS`, the asset a wallet pays in, by chain, pallet and id; and `STACK_COINAGE`, the chain and pallet instance Coinage runs on. The build fails on a stack that lacks one of them.
+- a9b8cec: `useLocalStorage` and `useLocalStorageString` now follow their key. On a host that keeps storage per wallet (truapi 0.35 and later), a sign-in, sign-out or wallet switch shows the new wallet's value, or the default when it has none, where the hooks kept showing the previous wallet's. A change made elsewhere in the app shows too. For code outside React, `app.localStorage`, the store `createLocalKvStore` returns and `getHostLocalStorage()` gain `subscribe(key, onValue)`, which gives the current value and then each change. It is optional in the types, so a storage you implement yourself still fits without it.
+- 1e4bb80: A failed host call no longer looks like a successful one. `set`, `setJSON` and `remove` on the store `createLocalKvStore` returns, and on `app.localStorage`, reject with the host's error when the write fails, where they logged a warning and resolved. `get` and `getJSON` reject when the read fails, where they resolved to `null`, so `null` now only means the key is missing. `getJSON` also rejects on a stored value that isn't valid JSON, where it resolved to `null`. Code that awaits these calls without a `catch` sees the error. A `SessionKeyManager` from `@parity/product-sdk-keys` on such a store now rejects in `getOrCreate()` when the read fails, where it took the key as missing and stored a new one over it. In the React hooks, a failed read or write now sets `error` on both: `useLocalStorageString` gains the field, and `useLocalStorage`'s field, which the host store never set, now reports failed reads, failed writes and stored values that aren't valid JSON. A failed read shows the default value. Both setters reject when the write fails, so catch them where they are called.
+- 59800cd: **Pair with a truapi 0.35.0 host.** `@parity/truapi` moves from `^0.34.0` to `^0.35.0`. The codec version stays at 3, but `TRUAPI_WIRE_SCHEMA_HASH` moves from `8a3547dc87865cf2` to `e6d88d12107bf8d6`, so the schema a product speaks no longer matches a host still on 0.34.0. Every host surface has to move in the same window: an older host refuses statement submits and `observeOperationStatus` for NFT purses from this release.
+
+  - **Product storage is kept per wallet**, with separate values for the signed-out state. A sign-in, sign-out or wallet switch changes what a key returns, so read values again after one. This also covers what the SDK stores there, such as the selected account and `SessionKeyManager`'s keys. The host gives values stored before the update to one owner, usually the first wallet restored or signed in.
+  - **Breaking:** each `failed` item of an NFT purse operation's `Incomplete` status is now `{ key, reason }` instead of a key. `reason` is `MovedByOtherParty`, `TimedOut`, `Unfunded`, `MovesExhausted` or `Other`. The host package exports `NftPurseFailedItem` and `NftPurseFailureReason`.
+  - On a light-client host, a statement submit succeeds once the statement is handed to the network. A store can still drop it, for instance when the account is full, and the product is not told.
+  - A cheque made by a host on one side of this update cannot be deposited by a host on the other.
+  - `isInsideContainer` finds `__HOST_API_TRANSPORT__` on the global object, so it also works in a worker script. A test that fakes `window` as a separate object has to define the transport on the global object.
+  - The terminal keeps storage per wallet too, and still reads values that earlier releases stored. An earlier release does not read values this one writes.
+
+### Patch Changes
+
+- 33adbff: `useLocalStorage` no longer reads the key over and over when its default is written inline as an object or array, as in `useLocalStorage("list", [])`. A changed default now shows without another read, and an inline object or array default is a new value on each render, so hoist or memoize it if an effect depends on it. When overlapping writes all fail, `error` is the failure of the one called last, in `useLocalStorageString` too.
+- Updated dependencies [8eb036c]
+- Updated dependencies [f86a094]
+- Updated dependencies [8f46fac]
+- Updated dependencies [a9b8cec]
+- Updated dependencies [1e4bb80]
+- Updated dependencies [08b4939]
+- Updated dependencies [59800cd]
+  - @parity/product-sdk-descriptors@0.19.0
+  - @parity/product-sdk-signer@0.18.3
+  - @parity/product-sdk-host@0.39.0
+  - @parity/product-sdk-local-storage@0.4.0
+  - @parity/product-sdk-keys@0.6.0
+  - @parity/product-sdk-renderer@0.16.0
+  - @parity/product-sdk-reputation@0.5.0
+  - @parity/product-sdk-chain-client@0.14.5
+  - @parity/product-sdk-cloud-storage@0.14.5
+  - @parity/product-sdk-individuality@0.13.4
+  - @parity/product-sdk-nfts@0.5.1
+  - @parity/product-sdk-contracts@0.12.5
+  - @parity/product-sdk-tx@0.5.18
+
 ## 0.52.0
 
 ### Minor Changes
