@@ -52,6 +52,7 @@ import type {
 import type { PeopleBalanceReads, peopleAssetBalance, peopleNativeBalance } from "./people.js";
 import type { buildPsmBatch, dryRunPsmBatch, estimatePsmBatchFees } from "./psm-batch.js";
 import type { PsmReads, chooseRoute, mintingOpen, readRedeemCapacity } from "./route.js";
+import type { quoteDepositValue, sizeFunding } from "./sizing.js";
 import type { PeopleNetworkReads, StackDescriptor, conversionNetwork } from "./stack.js";
 import type { PeopleCodecs, PeopleTrapReads, findTrap } from "./trap.js";
 
@@ -105,6 +106,8 @@ type EveryChain = Parameters<typeof conversionNetwork>[0] &
     Parameters<typeof estimateDirectProgramFees>[0]["chain"] &
     Parameters<typeof estimatePsmBatchFees>[0]["chain"] &
     Parameters<typeof estimateDestinationFeeCash>[0]["chain"] &
+    Parameters<typeof sizeFunding>[0]["chain"] &
+    Parameters<typeof quoteDepositValue>[0]["chain"] &
     Parameters<typeof findTrap>[0]["chain"];
 
 function chainClient(_chain: EveryChain): void {}
