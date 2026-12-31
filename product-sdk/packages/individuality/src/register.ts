@@ -46,10 +46,9 @@
  * }
  * ```
  *
- * Only the key-carrying arm is buildable here. A `Suspended` participant
- * resumes with `register(None)` — a different call shape with different
- * guards — and {@link readRegistrationEligibility} reports such a participant
- * as not ready rather than offering a call that would fail.
+ * A `Suspended` participant already has a key, so they resume with
+ * `register(None)`: {@link resumePersonhoodTx}, once {@link readyToResume} says
+ * the score is back. The two arms never pass for the same participant.
  */
 import { err, ok, type Result } from "@parity/result";
 import { AccountId, type SS58String } from "polkadot-api";
@@ -129,7 +128,7 @@ export interface RegisterChain<Tx = unknown> {
                 register(args: {
                     /**
                      * `Some((member_key, proof_of_ownership))` as `0x` hex, or
-                     * absent for the resume arm this package does not build.
+                     * absent to resume a suspended participant.
                      */
                     key?: [string, string];
                 }): Tx;
@@ -188,6 +187,22 @@ export function registerPersonhoodTx<Tx>(
 }
 
 /**
+ * Build `Score.register(None)`, unsigned: a suspended participant resumes their
+ * personhood under the personal id and key they already have. `Pays::No` on
+ * success, and submitted like {@link registerPersonhoodTx}.
+ *
+ * Preconditions on chain, or the dispatch fails: `Score.Participants` has the
+ * signer as `Suspended`, with `reached_personhood || score >= PersonhoodThreshold`.
+ * Check with {@link readRegistrationEligibility}, whose `readyToResume` is both.
+ *
+ * The key goes back to the ring's queue, so a proof under it fails until the ring
+ * is rebuilt: see {@link import("./ring-membership.js").readRingMembership}.
+ */
+export function resumePersonhoodTx<Tx>(chain: RegisterChain<Tx>): Tx {
+    return chain.individuality.tx.Score.register({});
+}
+
+/**
  * The two reads {@link readRegistrationEligibility} folds. Matched by hand
  * against the previewnet descriptors on 2026-08-31:
  *
@@ -236,6 +251,8 @@ export interface RegistrationEligibility {
     personhoodThreshold: number;
     /** {@link readyToRegister} over the two fields above. */
     readyToRegister: boolean;
+    /** {@link readyToResume} over the same two fields. */
+    readyToResume: boolean;
 }
 
 /**
@@ -244,8 +261,8 @@ export interface RegistrationEligibility {
  * `reached_personhood` flag.
  *
  * `Suspended` participants are *not* ready in this sense — they resume with
- * `register(None)`, a different call shape this package does not build — and
- * neither are already-recognized ones.
+ * `register(None)`, see {@link readyToResume} — and neither are
+ * already-recognized ones.
  *
  * Exported separately from the read, so it can run against a participant the
  * caller already holds.
@@ -255,6 +272,24 @@ export function readyToRegister(
     personhoodThreshold: number,
 ): boolean {
     if (participant === null || participant.recognition !== "NotRecognized") {
+        return false;
+    }
+    return participant.reachedPersonhood || participant.score >= personhoodThreshold;
+}
+
+/**
+ * Whether `Score.register` without a key would pass its guards now: the
+ * participant is `Suspended` and has the score, or the `reached_personhood` flag,
+ * again.
+ *
+ * The suspension clears the flag and keeps the score. So a member suspended with
+ * a high score is ready at once, and one below the threshold has to play first.
+ */
+export function readyToResume(
+    participant: PersonhoodParticipant | null,
+    personhoodThreshold: number,
+): boolean {
+    if (participant === null || participant.recognition !== "Suspended") {
         return false;
     }
     return participant.reachedPersonhood || participant.score >= personhoodThreshold;
@@ -299,6 +334,7 @@ async function runRegistrationEligibilityRead(
             participant,
             personhoodThreshold,
             readyToRegister: readyToRegister(participant, personhoodThreshold),
+            readyToResume: readyToResume(participant, personhoodThreshold),
         };
     });
 }
@@ -408,21 +444,21 @@ if (import.meta.vitest) {
         });
     });
 
-    describe("readyToRegister", () => {
-        const participant = (
-            overrides: Partial<PersonhoodParticipant> = {},
-        ): PersonhoodParticipant => ({
-            score: 0,
-            streak: { tag: "Attended", count: 0 },
-            attendanceHistory: 0,
-            reachedPersonhood: false,
-            hasEverReachedPersonhood: false,
-            recognition: "NotRecognized",
-            newlyRecognized: false,
-            lastAttendedGame: null,
-            ...overrides,
-        });
+    const participant = (
+        overrides: Partial<PersonhoodParticipant> = {},
+    ): PersonhoodParticipant => ({
+        score: 0,
+        streak: { tag: "Attended", count: 0 },
+        attendanceHistory: 0,
+        reachedPersonhood: false,
+        hasEverReachedPersonhood: false,
+        recognition: "NotRecognized",
+        newlyRecognized: false,
+        lastAttendedGame: null,
+        ...overrides,
+    });
 
+    describe("readyToRegister", () => {
         test("needs a participant", () => {
             expect(readyToRegister(null, 1)).toBe(false);
         });
@@ -446,6 +482,55 @@ if (import.meta.vitest) {
             ] as const) {
                 expect(readyToRegister(participant({ score: 5, recognition }), 1)).toBe(false);
             }
+        });
+    });
+
+    describe("readyToResume", () => {
+        const suspended = (overrides: Partial<PersonhoodParticipant> = {}) =>
+            participant({ recognition: "Suspended", ...overrides });
+
+        test("needs the threshold score or the flag, as the pallet's guard does", () => {
+            expect(readyToResume(suspended({ score: 3 }), 3)).toBe(true);
+            expect(readyToResume(suspended({ score: 2 }), 3)).toBe(false);
+            expect(readyToResume(suspended({ score: 0, reachedPersonhood: true }), 3)).toBe(true);
+        });
+
+        test("is false for anyone who is not suspended", () => {
+            expect(readyToResume(null, 0)).toBe(false);
+            for (const recognition of [
+                "NotRecognized",
+                "Recognized",
+                "ExternallyRecognized",
+            ] as const) {
+                expect(readyToResume(participant({ score: 5, recognition }), 1)).toBe(false);
+            }
+        });
+    });
+
+    describe("resumePersonhoodTx", async () => {
+        const { decAnyMetadata, unifyMetadata } = await import("@polkadot-api/substrate-bindings");
+        const { getChecksumBuilder, getDynamicBuilder, getLookupFn } = await import(
+            "@polkadot-api/metadata-builders"
+        );
+        const { DESCRIPTOR_PEOPLE_RUNTIMES } = await import("./metadata-harness.js");
+        const runtimes = DESCRIPTOR_PEOPLE_RUNTIMES.flatMap(({ network, metadata }) => {
+            const lookup = getLookupFn(unifyMetadata(decAnyMetadata(metadata)));
+            // null when the runtime has no Score pallet.
+            if (getChecksumBuilder(lookup).buildCall("Score", "register") === null) return [];
+            return [
+                { network, codec: getDynamicBuilder(lookup).buildCall("Score", "register").codec },
+            ];
+        });
+
+        test("some pinned runtime has the call", () => {
+            expect(runtimes).not.toHaveLength(0);
+        });
+
+        test.each(runtimes)("encodes the key as None through $network call codec", ({ codec }) => {
+            const chain: RegisterChain<Uint8Array> = {
+                individuality: { tx: { Score: { register: (args) => codec.enc(args) } } },
+            };
+            expect(Array.from(resumePersonhoodTx(chain))).toEqual([0]);
         });
     });
 
@@ -507,6 +592,14 @@ if (import.meta.vitest) {
             expect(value.personhoodThreshold).toBe(3);
             expect(value.participant?.score).toBe(3);
             expect(value.at).toEqual({ blockHash: `0x${"aa".repeat(32)}`, blockNumber: 42 });
+        });
+
+        test("a suspended participant at the threshold resumes rather than registers", async () => {
+            const { chain } = fakeChain({
+                participant: { ...RAW_READY, recognition: { type: "Suspended", value: 7n } },
+            });
+            const value = unwrapOk(await readRegistrationEligibility(chain, { registrant }));
+            expect([value.readyToRegister, value.readyToResume]).toEqual([false, true]);
         });
 
         test("below the threshold is not ready, and the numbers say by how much", async () => {
