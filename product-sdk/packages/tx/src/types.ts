@@ -22,6 +22,19 @@ export interface TxResult {
     dispatchError?: unknown;
 }
 
+/**
+ * The options polkadot-api creates a transaction with, under its own names. Their types are left
+ * open, since polkadot-api types them per chain and per creator.
+ */
+export interface TransactionOptions {
+    mortality?: unknown;
+    /** The asset the fee is paid in. The chain's native token when absent. */
+    asset?: unknown;
+    nonce?: unknown;
+    tip?: unknown;
+    customSignedExtensions?: unknown;
+}
+
 /** Options for {@link submitAndWatch}. */
 export interface SubmitOptions {
     /** When to resolve the promise. Default: `"best-block"`. */
@@ -32,6 +45,11 @@ export interface SubmitOptions {
     mortalityPeriod?: number;
     /** Called on each lifecycle transition for UI progress indicators. */
     onStatus?: (status: TxStatus) => void;
+    /**
+     * Options handed to the transaction as they are, such as the asset the fee is paid in or a
+     * nonce. A `mortality` given here replaces the one `mortalityPeriod` sets.
+     */
+    txOptions?: TransactionOptions;
 }
 
 /** Options for {@link withRetry}. */
@@ -71,7 +89,7 @@ export interface SubmittableTransaction {
     // so a transaction from any chain fits one structural type.
     createSubmitAndWatch(
         creator: CommonSignerTxCreator,
-        options?: { mortality?: unknown; customSignedExtensions?: unknown },
+        options?: TransactionOptions,
     ): {
         subscribe: (handlers: {
             next: (event: TxEvent) => void;

@@ -8,6 +8,12 @@
 import { type Result, err, normalizeError, ok } from "@parity/result";
 import type { Enum, FixedSizeArray, SizedHex } from "polkadot-api";
 import { CashConversionError, NoPoolPriceError } from "./errors.js";
+import {
+    type ExistentialDepositRead,
+    type NativeAccount,
+    type SendableNativeOptions,
+    sendableNative,
+} from "./native-balance.js";
 
 /** A consensus system a junction names: XCM v5's `NetworkId`. */
 export type NetworkId = Enum<{
@@ -281,15 +287,14 @@ function assetReads(api: AssetHubAssetReads, location: Location) {
 type AssetHolding = { balance: bigint };
 
 /**
- * The balances a deposit is read from on Asset Hub. A typed Asset Hub API satisfies it;
+ * The balances a deposit is read from on Asset Hub, and the existential deposit the native one is
+ * counted with. A typed Asset Hub API satisfies it;
  * `chains.typecheck.ts` checks the descriptors in this repository do.
  */
-export interface AssetHubDepositReads {
+export interface AssetHubDepositReads extends ExistentialDepositRead {
     query: {
         System: {
-            Account: {
-                getValue(who: string, options?: ReadOptions): Promise<{ data: { free: bigint } }>;
-            };
+            Account: { getValue(who: string, options?: ReadOptions): Promise<NativeAccount> };
         };
         Assets: {
             Account: {
@@ -313,23 +318,28 @@ export interface AssetHubDepositReads {
 }
 
 /**
- * What `who` holds of the asset at `location` on Asset Hub: the native's free balance, or the
- * holding in the pallet the location names. All of it reads as the deposit, so `who` is an account
- * that holds nothing of the asset but what it was sent to convert. `0n` when nothing, which is
- * also what an asset the chain does not have reads as. The best block answers unless another is
- * named, and a caller deciding that a deposit has arrived names the finalized one.
+ * What `who` holds of the asset at `location` on Asset Hub. For the native that is what it can
+ * send: the free balance less the larger of what a freeze and the existential deposit hold back.
+ * For any other asset it is the holding in the pallet the location names. All of it reads as the
+ * deposit, so `who` is an account that holds nothing of the asset but what it was sent to convert.
+ * `0n` when nothing, which is also what an asset the chain does not have reads as. The best block
+ * answers unless another is named, and a caller deciding that a deposit has arrived names the
+ * finalized one.
  */
 export async function readDeposit(
     chain: { assetHub: AssetHubDepositReads },
     location: Location,
     who: string,
-    { at = "best" }: ReadOptions = {},
+    { at = "best", keepAlive }: ReadOptions & SendableNativeOptions = {},
 ): Promise<Result<bigint, CashConversionError>> {
     try {
-        const { query } = chain.assetHub;
+        const { query, constants } = chain.assetHub;
         if (isNative(location)) {
-            const account = await query.System.Account.getValue(who, { at });
-            return ok(account.data.free);
+            const [account, existentialDeposit] = await Promise.all([
+                query.System.Account.getValue(who, { at }),
+                constants.Balances.ExistentialDeposit(),
+            ]);
+            return ok(sendableNative(account, existentialDeposit, { keepAlive }));
         }
         const id = localAssetId(location);
         const holding =

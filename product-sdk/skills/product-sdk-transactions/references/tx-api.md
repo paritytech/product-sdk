@@ -156,8 +156,12 @@ class TxTimeoutError extends TxError {
 class TxDispatchError extends TxError {
   readonly dispatchError: unknown;
   readonly formatted: string;
+  readonly txHash?: string;
+  readonly block?: { hash: string; number: number; index: number };
 }
 ```
+
+`txHash` and `block` name the transaction that failed and the block it failed in. `submitAndWatch` sets both.
 
 ### TxSigningRejectedError
 
@@ -219,8 +223,25 @@ interface SubmitOptions {
   timeoutMs?: number;
   mortalityPeriod?: number;
   onStatus?: (status: TxStatus) => void;
+  txOptions?: TransactionOptions;
 }
 ```
+
+`txOptions` is handed to the transaction as it is. A `mortality` in it replaces the one `mortalityPeriod` sets.
+
+### TransactionOptions
+
+```ts
+interface TransactionOptions {
+  mortality?: unknown;
+  asset?: unknown;
+  nonce?: unknown;
+  tip?: unknown;
+  customSignedExtensions?: unknown;
+}
+```
+
+The options polkadot-api creates a transaction with, under its own names. `asset` is the asset the fee is paid in, the chain's native token when absent. Their types are left open, since polkadot-api types them per chain and per creator.
 
 ### BatchMode
 

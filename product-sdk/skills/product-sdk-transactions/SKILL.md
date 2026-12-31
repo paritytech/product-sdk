@@ -108,6 +108,8 @@ if (result.ok) {
 }
 ```
 
+To pay the fee in an asset, or to set a nonce or a tip, pass polkadot-api's own transaction options as `txOptions`, for example `txOptions: { asset }`.
+
 ### 3. Batch Multiple Transactions
 
 Submit multiple transactions as a single atomic batch — one signing prompt, one fee.
